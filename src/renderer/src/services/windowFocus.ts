@@ -12,9 +12,13 @@
  * in-renderer backup) and `document.visibilityState` (covers minimise / hidden).
  *
  * It also owns the BODY-LEVEL idle signal: `<html>` gets the `app-blurred` class
- * whenever the app is not active, which the CSS uses to PAUSE (never remove) the
- * infinite "live/working" animations so an idle background window stops compositing
- * frames. Animations resume instantly on refocus; prefers-reduced-motion still wins.
+ * whenever the app is not active OR has seen no DOM input for INPUT_IDLE_MS, which
+ * the CSS uses to PAUSE (never remove) the infinite "live/working" animations so an
+ * idle or passively-watched window stops compositing frames. The input-idle half is
+ * what makes this work under headless Xvnc, where the window never loses focus and
+ * the main-process powerMonitor idle never trips. Animations resume instantly on any
+ * input/refocus; prefers-reduced-motion still wins. Data pollers are gated on
+ * `active` only (not input-idle), so a passively-watched office keeps refreshing.
  *
  * Listeners are installed ONCE at module load (not per hook), so the body signal is
  * always maintained even when no component subscribes.
@@ -40,17 +44,39 @@ let docVisible = hasDom ? document.visibilityState !== 'hidden' : true
 // is present. Resets to false the instant input resumes (window:idle false).
 let systemIdle = false
 let active = focused && docVisible && !systemIdle
+// `inputIdle` — the Xvnc-proof presence signal, used ONLY to pause the infinite
+// "live/working" CSS animations (never to gate data pollers, so a passively-watched
+// office keeps refreshing). powerMonitor.getSystemIdleTime() — which feeds
+// `systemIdle` — returns 0 under headless Xvnc (no XScreenSaver), so on those boxes
+// `systemIdle` never trips and those animations composite forever at pure software-
+// raster CPU cost. This flag instead watches real DOM input (VNC forwards it to X,
+// so the renderer does receive it) and goes true after INPUT_IDLE_MS with no
+// pointer/key/wheel/touch; the next input clears it. It drives `animPaused` below.
+let inputIdle = false
+// Whether the idle-animation pause (<html>.app-blurred) is currently applied. A
+// superset of "not active": animations also pause on input-idle, which the poller
+// gate (`active`) deliberately ignores.
+let animPaused = !active
 
 const listeners = new Set<() => void>()
 
-/** Reflect the active state onto <html> (CSS idle-animation pause) + wake subs. */
+/**
+ * Reflect state onto <html> + wake subscribers. Two distinct verdicts:
+ *  • `animPaused` (→ `app-blurred`) pauses the infinite CSS animations — tripped by
+ *    blur/hide/systemIdle OR input-idle, so it engages even on an always-focused
+ *    Xvnc window where only input-idle ever moves.
+ *  • `active` gates the data pollers — focus + visible + !systemIdle only, so a
+ *    passively-watched office keeps refreshing even while its animations are paused.
+ */
 function recompute(): void {
-  const next = focused && docVisible && !systemIdle
-  if (next === active) return
-  active = next
-  if (hasDom) {
-    try { document.documentElement.classList.toggle('app-blurred', !active) } catch { /* ignore */ }
+  const nextActive = focused && docVisible && !systemIdle
+  const nextPaused = !nextActive || inputIdle
+  if (hasDom && nextPaused !== animPaused) {
+    animPaused = nextPaused
+    try { document.documentElement.classList.toggle('app-blurred', animPaused) } catch { /* ignore */ }
   }
+  if (nextActive === active) return
+  active = nextActive
   listeners.forEach((cb) => cb())
 }
 
@@ -68,8 +94,26 @@ if (hasDom) {
     docVisible = document.visibilityState !== 'hidden'
     recompute()
   })
+  // Renderer-side input-idle detector (drives `inputIdle` → animation pause). VNC
+  // forwards real input to the X server, so these DOM events fire on a headless box
+  // where the main-process powerMonitor idle never does. Capture + passive so it
+  // observes every event cheaply without affecting handling.
+  const INPUT_IDLE_MS = 60_000
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  const armIdle = (): void => {
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => { if (!inputIdle) { inputIdle = true; recompute() } }, INPUT_IDLE_MS)
+  }
+  const onUserInput = (): void => {
+    if (inputIdle) { inputIdle = false; recompute() }
+    armIdle()
+  }
+  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const) {
+    window.addEventListener(ev, onUserInput, { passive: true, capture: true })
+  }
+  armIdle() // start the countdown so a never-touched window idles on its own
   // Apply the initial body signal.
-  try { document.documentElement.classList.toggle('app-blurred', !active) } catch { /* ignore */ }
+  try { document.documentElement.classList.toggle('app-blurred', animPaused) } catch { /* ignore */ }
 }
 
 /** Imperative read — "is the window focused AND the document visible?" */
