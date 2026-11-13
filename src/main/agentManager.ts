@@ -1504,8 +1504,18 @@ export class AgentManager extends EventEmitter {
         // loop re-attaches to the warm session. SIGKILL the LOOP ONLY as a last
         // resort if SIGTERM doesn't land. Then, unless this is a keep-leader
         // restart, reap the (now-orphaned) leader+keepalive by pid via leader-stop.
+        // On a keep-leader RESTART we SIGTERM only the loop and leave its warm
+        // session (leader/keepalive) alive. On a FULL teardown (user Stop) we ALSO
+        // reap the loop's descendant tree: the in-flight grok TURN is a loop
+        // descendant, and leaving it to run to its own boundary is why Stop looked
+        // like it "kept working for minutes". Capture descendants BEFORE signaling
+        // (they reparent to init the instant the loop dies).
+        const dead = (!keepLeader && child.pid) ? this._descendantPids([child.pid]) : []
         try { child.kill('SIGTERM') } catch { /* ignore */ }
-        setTimeout(() => { try { child.kill('SIGKILL') } catch { /* ignore */ } }, 4000).unref()
+        setTimeout(() => {
+          try { child.kill('SIGKILL') } catch { /* ignore */ }
+          for (const d of dead) { try { process.kill(d, 'SIGKILL') } catch { /* ignore */ } }
+        }, 4000).unref()
         if (!keepLeader) this._reapLeader(path)
         return
       }
@@ -1541,9 +1551,18 @@ export class AgentManager extends EventEmitter {
       // ALWAYS-OPEN, external loop: SIGTERM the loop pid(s) only (no descendant
       // reap that would take the detached leader with it), then reap the leader by
       // pid unless this is a keep-leader restart.
+      // Full teardown (user Stop) also reaps the loops' descendant tree so the
+      // in-flight grok turn dies now instead of running to its boundary (minutes);
+      // a keep-leader restart preserves the warm session (no descendant reap).
+      const dead = !keepLeader ? this._descendantPids(pids) : []
       for (const pid of pids) {
-        this.emit('log', { path, line: `\n[stopping external loop pid=${pid} (keep-leader)]\n` })
+        this.emit('log', { path, line: `\n[stopping external loop pid=${pid}${keepLeader ? ' (keep-leader)' : ''}]\n` })
         try { process.kill(pid, 'SIGTERM') } catch { /* ignore */ }
+      }
+      if (dead.length) {
+        setTimeout(() => {
+          for (const pid of [...pids, ...dead]) { try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ } }
+        }, 4000).unref()
       }
       if (!keepLeader) this._reapLeader(path)
       return
