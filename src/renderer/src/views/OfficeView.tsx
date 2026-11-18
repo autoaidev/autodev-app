@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, IconButton, Icon, Modal } from '@renderer/ui'
+import { Button, IconButton, Icon, Modal, Splitter, usePersistedSize } from '@renderer/ui'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
 import { OfficeCard } from '../components/office/OfficeCard'
@@ -112,6 +112,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [showAddChar, setShowAddChar] = useState(false)
   // Whether the live Events side-panel is shown (Team tab). Toggleable + persisted
   // per-viewer; defaults ON. localStorage is best-effort (private windows throw).
+  // User-resizable panels (drag the hairlines; double-click resets). Persisted per machine.
+  const [railW, setRailW] = usePersistedSize('autodev.office.railW', 282, 200, 520)
+  const [gridH, setGridH] = usePersistedSize('autodev.office.gridH', 260, 72, 1200)
+  const [eventsW, setEventsW] = usePersistedSize('autodev.office.eventsW', 320, 220, 720)
+  const gridRef = useRef<HTMLDivElement>(null)
   const [showEvents, setShowEvents] = useState<boolean>(() => {
     try { return localStorage.getItem('autodev.showEvents') !== '0' } catch { return true }
   })
@@ -992,7 +997,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       {/* ── office rail ── */}
       <div
         style={{
-          width: 'var(--w-office-rail)',
+          width: railW,
           flex: 'none',
           borderRight: '1px solid var(--bd-2)',
           background: 'var(--bg-sidebar)',
@@ -1165,6 +1170,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           )}
         </div>
       </div>
+
+      <Splitter direction="col" label="Resize office list" getSize={() => railW} onResize={setRailW} defaultSize={282} />
 
       {/* ── office detail ── */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
@@ -1356,13 +1363,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
             {/* character grid — a Team-view concern (hidden in the Room stream) */}
             <div
+              ref={gridRef}
               style={{
                 display: officeTab === 'team' && officeViewMode === 'cards' ? 'grid' : 'none',
                 gridTemplateColumns: 'repeat(4, 1fr)',
                 gap: 16,
                 padding: '12px 18px',
                 borderBottom: '1px solid var(--bd-2)',
-                maxHeight: 260,
+                maxHeight: gridH,
+                flex: 'none',
                 overflow: 'auto'
               }}
             >
@@ -1415,6 +1424,19 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   engine/model + face), distinct from the "Generate team" wizard. */}
               <NewCharacterTile officeName={selectedGroup.name} onClick={() => setShowAddChar(true)} />
             </div>
+
+            {/* Drag to trade card-grid height for terminal/stream height. Starts from the
+                grid's RENDERED height so a short grid (few cards) resizes from what you see. */}
+            {officeTab === 'team' && officeViewMode === 'cards' && (
+              <Splitter
+                direction="row"
+                label="Resize character cards"
+                getSize={() => gridRef.current?.getBoundingClientRect().height ?? gridH}
+                // Always leave room for the terminal tab strip + a few lines below.
+                onResize={(h) => setGridH(Math.min(h, (gridRef.current?.parentElement?.clientHeight ?? 2000) - 180))}
+                defaultSize={260}
+              />
+            )}
 
             {/* lower area: TEAM (focused stream / live terminals) or the unified ROOM.
                 The Team container is kept MOUNTED (display-toggled) so switching to the
@@ -1494,7 +1516,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   rightmost flex child in BOTH Cards and Chat layouts. Shown in Team view
                   regardless of Cards/Chat mode whenever the user keeps events on. */}
               {officeTab === 'team' && showEvents && (
-                <EventsPanel agent={focusedChar ?? null} officeSlug={selectedGroup.slug} active={visible && officeTab === 'team'} />
+                <>
+                  <Splitter direction="col" sign={-1} label="Resize events panel" getSize={() => eventsW} onResize={setEventsW} defaultSize={320} />
+                  <EventsPanel agent={focusedChar ?? null} officeSlug={selectedGroup.slug} active={visible && officeTab === 'team'} width={eventsW} />
+                </>
               )}
             </div>
           </>

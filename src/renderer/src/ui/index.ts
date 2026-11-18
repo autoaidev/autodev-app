@@ -65,3 +65,6 @@ export type { CommandPaletteProps, Command } from './CommandPalette'
 
 export { InfoTip } from './InfoTip'
 export type { InfoTipProps } from './InfoTip'
+
+export { Splitter, usePersistedSize } from './Splitter'
+export type { SplitterProps } from './Splitter'

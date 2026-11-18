@@ -120,13 +120,16 @@ export function EventsPanel({
   active,
   officeSlug: officeSlugProp,
   lockAgent = false,
-  embedded = false
+  embedded = false,
+  width = 320
 }: {
   agent: OfficeAgent | null
   active: boolean
   officeSlug?: string
   lockAgent?: boolean
   embedded?: boolean
+  /** Rail width in px (the office view makes it user-resizable). */
+  width?: number
 }): React.JSX.Element {
   const [mode, setMode] = useState<Mode>(lockAgent ? 'agent' : 'all')
   const [events, setEvents] = useState<EventRow[]>([])
@@ -255,7 +258,7 @@ export function EventsPanel({
       style={{
         ...(embedded
           ? { width: '100%', flex: 1 }
-          : { width: 320, flex: 'none', borderLeft: '1px solid var(--bd-2)' }),
+          : { width, flex: 'none', borderLeft: '1px solid var(--bd-2)' }),
         display: 'flex', flexDirection: 'column', minHeight: 0,
         background: 'var(--bg-panel)'
       }}
