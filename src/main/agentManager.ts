@@ -376,6 +376,30 @@ const MODEL_SETTING_KEY: Record<string, string> = {
  * state from its `.autodev/*` files, and starts/stops the autonomous loop by
  * spawning the `autodev` CLI as a child process (one per running agent).
  */
+/**
+ * Every MCP entry of a workspace: the enabled ones from `.mcp.json` plus the
+ * disabled ones the CLI keeps (with their credentials) in the owner-only
+ * `.autodev/mcp-disabled.json` — disabled servers are never written to
+ * `.mcp.json`, because Claude/grok would load them anyway. Disabled entries
+ * come back tagged `enabled:false`. Throws if `.mcp.json` is unreadable JSON.
+ */
+function readWorkspaceMcpEntries(path: string): Record<string, any> {
+  const p = join(path, '.mcp.json')
+  const cfg = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {}
+  const out: Record<string, any> = { ...(cfg?.mcpServers ?? {}) }
+  try {
+    const d = join(path, '.autodev', 'mcp-disabled.json')
+    if (existsSync(d)) {
+      const disabled = JSON.parse(readFileSync(d, 'utf8'))?.mcpServers ?? {}
+      for (const [name, e] of Object.entries<any>(disabled)) {
+        if (out[name] && out[name].enabled !== false) continue
+        if (e && typeof e === 'object') out[name] = { ...e, enabled: false }
+      }
+    }
+  } catch { /* a broken side store only hides disabled rows */ }
+  return out
+}
+
 export class AgentManager extends EventEmitter {
   private _paths: string[] = []
   private _procs = new Map<string, ChildProcess>()
@@ -1769,10 +1793,8 @@ export class AgentManager extends EventEmitter {
    */
   async mcpStatus(path: string): Promise<{ servers: McpServerStatus[] } | { error: string }> {
     let cfg: { mcpServers?: Record<string, any> }
-    try {
-      const p = join(path, '.mcp.json')
-      cfg = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {}
-    } catch (e: any) { return { error: e?.message ?? 'Failed to read .mcp.json' } }
+    try { cfg = { mcpServers: readWorkspaceMcpEntries(path) } }
+    catch (e: any) { return { error: e?.message ?? 'Failed to read .mcp.json' } }
 
     const entries = Object.entries(cfg.mcpServers ?? {})
     const servers = await Promise.all(entries.map(async ([name, e]: [string, any]): Promise<McpServerStatus> => {
@@ -1807,10 +1829,8 @@ export class AgentManager extends EventEmitter {
    */
   async mcpTools(path: string, name: string): Promise<McpToolsResult> {
     let cfg: { mcpServers?: Record<string, any> }
-    try {
-      const p = join(path, '.mcp.json')
-      cfg = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {}
-    } catch (e: any) { return { error: e?.message ?? 'Failed to read .mcp.json' } }
+    try { cfg = { mcpServers: readWorkspaceMcpEntries(path) } }
+    catch (e: any) { return { error: e?.message ?? 'Failed to read .mcp.json' } }
 
     const e = cfg.mcpServers?.[name]
     if (!e) return { error: `Server "${name}" not found in .mcp.json` }
