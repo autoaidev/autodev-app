@@ -1,5 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
-import { join, sep } from 'path'
+import { join, isAbsolute } from 'path'
 import { AgentManager } from './agentManager'
 import { SessionManager } from './sessionManager'
 import { PtyManager } from './ptyManager'
@@ -18,7 +18,14 @@ import {
   parseOpenFolderArg,
   isWindows
 } from './shellIntegration'
-import { readFileSync, existsSync, mkdirSync } from 'fs'
+import { readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
+import { homedir } from 'os'
+import * as ws from './workspaceRoot'
+import { getDiskUsage, cancelDiskUsage, clearDiskUsageCache, type DiskUsageResult } from './diskUsage'
+import {
+  runWorkspaceMove, recoverInterruptedMove, waitForProcessesGone, migrateProviderSessions, processesWithCwdInside, forceRemove,
+  agentDirRemaps, type RestartItem, type StopOutcome, type WorkspaceMoveProgress, type PathRemap
+} from './workspaceMove'
 
 /** One provider family's model catalog, as emitted by `autodev models --json`. */
 interface ModelCatalogEntry {
@@ -409,17 +416,22 @@ ipcMain.handle('agents:list', () => manager.list())
 // Same-host loops NOT in the registry (Part A): lets the renderer mark a locally-
 // running office loop this app didn't spawn as LOCAL, not "on another PC".
 ipcMain.handle('agents:discoverLocal', () => manager.discoverLocalLoops())
-// Office slugs with an on-disk workspace under ~/.autodev-app/offices — lets the
-// office rail keep "On this machine" to offices actually materialized here.
+// Office slugs with an on-disk workspace under any known workspace root (custom,
+// legacy, default — see workspaceRoot.ts) — lets the office rail keep "On this
+// machine" to offices actually materialized here.
 ipcMain.handle('agents:localOfficeSlugs', () => manager.listLocalOfficeSlugs())
 ipcMain.handle('agents:add', (_e, path: string) => manager.add(path))
 ipcMain.handle('workspace:info', (_e, path: string) => manager.workspaceInfo(path))
 ipcMain.handle('agents:remove', (_e, path: string) => { manager.remove(path); return true })
 // Remove from the list AND delete the workspace folder from disk (guarded to a
 // registered/`.autodev`-bearing path, never a filesystem/home root).
-ipcMain.handle('agents:removeFolder', (_e, path: string) => manager.removeFolder(path))
+ipcMain.handle('agents:removeFolder', (_e, path: string) =>
+  moveInFlight && ws.isInsideKnownRoot(path) ? { error: MOVE_BUSY } : manager.removeFolder(path))
 ipcMain.handle('agent:state', (_e, path: string) => manager.readState(path))
-ipcMain.handle('agent:start', (_e, path: string, provider?: string) => manager.start(path, provider))
+ipcMain.handle('agent:start', (_e, path: string, provider?: string) =>
+  // While offices are being moved, don't let a Start race the copy/swap of a
+  // workspace inside a known root (the move restarts what it stopped itself).
+  moveInFlight && ws.isInsideKnownRoot(path) ? { error: MOVE_BUSY } : manager.start(path, provider))
 ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
   // A locally-operated office character (Change 1) has no loop to stop — map Stop
   // to closing its Operate PTY (owned by the renderer's term registry, keyed by
@@ -568,6 +580,12 @@ ipcMain.handle('pty:kill', (_e, id: string) => { ptys.kill(id); return true })
 // After a fresh login / token re-verify, immediately refresh office presence so
 // the Agents list reflects online characters without waiting for the 8s poll.
 ipcMain.handle('office:login', async (_e, baseUrl: string, email: string, password: string) => {
+  // A previous sign-out still owes clean-up: the OLD account's keys must be gone
+  // before this login provisions anything (folder purge skipped — the user is back).
+  if (office.hasPendingPurge()) {
+    if (moveInFlight || officeOpsInFlight > 0) return { error: 'Finishing the previous sign-out — wait for the workspace folder change to finish, then sign in again.' }
+    try { office.stripDeferredKeys() } catch { /* best effort */ }
+  }
   const r = await office.login(baseUrl, email, password)
   if ((r as { ok?: boolean }).ok) { startOfficePolling(); void refreshOfficePresence() }
   return r
@@ -608,28 +626,48 @@ ipcMain.handle('app:consumeOpenFolder', () => {
   pendingOpenFolder = null
   return p
 })
-ipcMain.handle('office:logout', () => { office.logout(); return true })
+// Sign-out ALWAYS drops the token/jar and strips office keys right away. While a
+// workspace move/recovery (or an office op) is running, the keys inside workspace
+// roots and the folder purge are deferred until it ends (runPendingLogoutPurge).
+ipcMain.handle('office:logout', () => {
+  try {
+    if (moveInFlight || officeOpsInFlight > 0) {
+      const roots = ws.cleanupWorkspaceRoots()
+      // Persists the owed purge (userData/logout-pending.json) — it runs when the
+      // move / office ops end, or after startup recovery if the app quits first.
+      office.logout({ deferDir: (d) => roots.some((r) => ws.isSameOrInside(d, r)), purge: false })
+      return { ok: true as const, deferred: true as const }
+    }
+    office.logout()
+    clearDiskUsageCache()
+    return true
+  } catch (e) { return { error: `Signed out, but cleaning up local office keys failed — ${String((e as Error)?.message ?? e)}` } }
+})
 ipcMain.handle('office:agents', () => office.listAgents())
 // Open the character's working folder in the OS file manager. Resolves the SAME
-// scratch dir the office loop/operate uses (~/.autodev-app/offices/<slug>/<agentSlug>
-// via resolveOperateCwd) so "Open folder" always lands on the character's real cwd.
+// scratch dir the office loop/operate uses (<workspace root>/<slug>/<agentSlug>
+// via resolveOperateCwd → workspaceRoot.resolveAgentDir) so "Open folder" always lands on the character's real cwd.
 // The folder may not exist yet (never spawned/operated) — create it (1-click default,
 // matching how operate/spawn materialize it on demand) so the reveal never dead-ends.
-ipcMain.handle('office:openFolder', async (_e, officeSlug: string, agentSlug: string, agentId: string) => {
-  const dir = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
-  if (!dir) return { error: 'Invalid office or character identifier.' }
+ipcMain.handle('office:openFolder', officeOp(async (_e: unknown, officeSlug: string, agentSlug: string, agentId: string) => {
+  const want = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
+  if (!want) return { error: 'Invalid office or character identifier.' }
   try {
-    const created = !existsSync(dir)
-    if (created) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const created = !existsSync(want)
+    // Create through the ONE office-creation path (office marker; refuses an
+    // unavailable custom root instead of silently creating it on the system disk).
+    const made = created ? ws.ensureAgentDir(officeSlug, agentSlug || agentId) : { ok: true as const, dir: want }
+    if (!('ok' in made)) return { error: made.error }
+    const dir = made.dir
     // shell.openPath resolves to '' on success or a non-empty error string.
     const err = await shell.openPath(dir)
     if (err) return { error: err }
     return { ok: true as const, dir, created }
   } catch (e) { return { error: String((e as Error)?.message ?? e) } }
-})
-ipcMain.handle('office:operate', async (_e, officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => {
+}))
+ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => {
   // MUTUAL EXCLUSION: operating a character and running its tracked LOOP both use
-  // the SAME scratch dir (~/.autodev-app/offices/<slug>/<agentSlug>). Running both
+  // the SAME scratch dir (<workspace root>/<slug>/<agentSlug>). Running both
   // launches TWO grok/claude processes in that one dir, fighting over the single
   // office connection + provider session (task_already_running / "Grok stopped
   // before this turn finished" / endless retry). So BEFORE launching the Operate
@@ -659,7 +697,7 @@ ipcMain.handle('office:operate', async (_e, officeSlug: string, agentId: string,
     } catch { /* tracking is best-effort — never fail the operate launch */ }
   }
   return r
-})
+}))
 // Spawn an ENTIRE office as TRACKED autodev-cli LOOPS (not interactive PTYs).
 // pixelOffice.spawnOffice does the office-side prep (BLOCK-IF-ANY-ONLINE, scratch
 // dir + presence/MCP bind + provider) and returns the prepared workspaces; here we
@@ -667,7 +705,7 @@ ipcMain.handle('office:operate', async (_e, officeSlug: string, agentId: string,
 // grouped under the office, count toward runningCount (Stop all activates), stream
 // to `agent:log`, and survive backgrounding. Idempotent: manager.add skips an
 // already-tracked path and manager.start no-ops an already-running loop.
-ipcMain.handle('office:spawnOffice', async (_e, officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>) => {
+ipcMain.handle('office:spawnOffice', officeOp(async (_e: unknown, officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>) => {
   const prep = await office.spawnOffice(officeSlug, overrides)
   if ('error' in prep) return prep
   for (const a of prep.agents) {
@@ -683,7 +721,7 @@ ipcMain.handle('office:spawnOffice', async (_e, officeSlug: string, overrides?: 
   // Reflect the freshly-online characters without waiting for the 8s poll.
   void refreshOfficePresence()
   return { ok: true as const, agents: prep.agents }
-})
+}))
 // Stop an entire office: STOP every tracked agent bound to that office (its
 // workspaces all live under the office scratch root) WITHOUT deleting anything.
 // Stop must be non-destructive — the scratch dirs (and their work/session) are
@@ -698,7 +736,7 @@ ipcMain.handle('office:stopOffice', async (_e, officeSlug: string) => {
   if (!root) return { error: 'Invalid office identifier.' }
   const paths = manager.list()
     .map((s) => s.path)
-    .filter((p) => p === root || p.startsWith(root + sep))
+    .filter((p) => ws.isSameOrInside(p, root))
   for (const p of paths) {
     if (manager.isOperating(p)) {
       let killed = false
@@ -721,13 +759,15 @@ ipcMain.handle('office:stopOffice', async (_e, officeSlug: string) => {
 // are stopped via their PTY first (removeFolder refuses operate paths), then their
 // scratch dir is deprovisioned; loops go straight through removeFolder (stop +
 // delete). Does NOT delete the office itself in the pixel-office backend — only
-// the local scratch workspaces this app created under ~/.autodev-app/offices.
+// the local scratch workspaces this app created under the office's ACTUAL folder
+// (officeLoopRoot → workspaceRoot.resolveOfficeDir — sticky across roots).
 ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
+  if (moveInFlight) return { error: MOVE_BUSY }
   const root = office.officeLoopRoot(officeSlug)
   if (!root) return { error: 'Invalid office identifier.' }
   const paths = manager.list()
     .map((s) => s.path)
-    .filter((p) => p === root || p.startsWith(root + sep))
+    .filter((p) => ws.isSameOrInside(p, root))
   let removed = 0
   for (const p of paths) {
     // Operate characters must have their PTY killed + be de-registered FIRST —
@@ -744,6 +784,10 @@ ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
     const r = manager.removeFolder(p)
     if ('ok' in r) removed++
   }
+  // Nothing but the office marker left → remove the office folder too, so it no
+  // longer counts as "On this machine".
+  ws.removeOfficeDirIfEmpty(root)
+  clearDiskUsageCache()
   void refreshOfficePresence()
   return { ok: true as const, removed }
 })
@@ -763,7 +807,8 @@ ipcMain.handle('office:events', (_e, officeSlug: string, limit?: number, before?
 // Ensure a character's Operate/loop scratch workspace exists (+ its office-MCP key)
 // and return its path — the per-character MCP editor scopes to this dir so its
 // changes land in the SAME .mcp.json the loop/operate launch uses. No launch.
-ipcMain.handle('office:ensureWorkspace', (_e, officeSlug: string, agentId: string, agentSlug: string, provider?: string) => office.ensureWorkspace(officeSlug, agentId, agentSlug, provider))
+ipcMain.handle('office:ensureWorkspace', officeOp((_e: unknown, officeSlug: string, agentId: string, agentSlug: string, provider?: string) =>
+  office.ensureWorkspace(officeSlug, agentId, agentSlug, provider)))
 ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => office.createCharacter(officeId, name, opts))
 ipcMain.handle('office:offices', () => office.offices())
 ipcMain.handle('office:setupUrl', (_e, officeSlug: string, agentId: string) => office.setupUrl(officeSlug, agentId))
@@ -781,9 +826,375 @@ ipcMain.handle('office:deleteAgent', (_e, officeSlug: string, agentId: string) =
 // updates on the next presence poll and the next spawn/operate uses the new engine.
 ipcMain.handle('office:updateCharacter', (_e, agentId: string, patch: { provider?: string; model?: string; name?: string; fileBrowserEnabled?: boolean }) => office.updateCharacter(agentId, patch))
 
+// --- Workspace root (where office workspaces live) + disk usage --------------
+// See workspaceRoot.ts (resolver), workspaceMove.ts (safe move), diskUsage.ts.
+const MOVE_BUSY = 'Your workspace folder is being changed — try again when it finishes.'
+let moveInFlight = false
+/** Office ops (operate / spawn / ensure-workspace / open-folder) currently running —
+ *  they create folders after network awaits, so a root change waits for them. */
+let officeOpsInFlight = 0
+/** Startup recovery was pre-empted by a root change — run it when that ends. */
+let recoveryOwed = false
+
+/** Wrap an office IPC handler: refused while a move runs, counted while in flight. */
+function officeOp<A extends unknown[], R>(fn: (...a: A) => R | Promise<R>): (...a: A) => Promise<R | { error: string }> {
+  return async (...a: A) => {
+    if (moveInFlight) return { error: MOVE_BUSY }
+    officeOpsInFlight++
+    try { return await fn(...a) } finally {
+      officeOpsInFlight--
+      if (officeOpsInFlight === 0) runPendingLogoutPurge()
+    }
+  }
+}
+
+/** Run a sign-out's owed workspace clean-up once nothing touches the folders. */
+function runPendingLogoutPurge(): void {
+  if (moveInFlight || officeOpsInFlight > 0) return
+  try {
+    if (!office.hasPendingPurge()) return
+    office.purgeWorkspaces()
+  } catch { /* best effort */ }
+  clearDiskUsageCache()
+}
+
+/** Kill a locally-operated character's Operate PTY (+ its whole tree) and drop its row. */
+function closeOperate(p: string): number[] {
+  const pids: number[] = []
+  for (const [id, cwd] of operatePtyCwd) if (ws.samePath(cwd, p)) {
+    const pid = ptys.pidOf(id)
+    if (pid) pids.push(pid)
+    ptys.kill(id)
+    killTree(pid)
+  }
+  manager.endOperate(p)
+  return pids
+}
+
+/** Is `pid` still alive? (signal 0 — works on every platform). */
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true } catch (e) { return (e as { code?: string })?.code === 'EPERM' }
+}
+
+/** Tracked agents (loops / operate sessions) actually running under `dir`. */
+function runningUnder(dir: string, officeSlug: string): Array<{ path: string; name: string; officeSlug: string }> {
+  return manager.list()
+    .filter((s) => ws.isSameOrInside(s.path, dir) && (manager.isOperating(s.path) || manager.isRunning(s.path)))
+    .map((s) => ({ path: s.path, name: s.name, officeSlug }))
+}
+
+/** What is still live under `dir` right now (tracked loops, operate PTYs and — on
+ *  Linux — any process whose cwd is inside it). Null = quiet. */
+async function busyReason(dir: string): Promise<string | null> {
+  const tracked = manager.list().map((s) => s.path).filter((p) => ws.isSameOrInside(p, dir))
+  const live = tracked.filter((p) => manager.isOperating(p) || manager.isRunningFresh(p))
+  if (live.length) return `an agent is still running in ${live[0]}`
+  for (const cwd of operatePtyCwd.values()) if (ws.isSameOrInside(cwd, dir)) return `an Operate session is still open in ${cwd}`
+  const procs = processesWithCwdInside(dir)
+  if (procs.length) return `a process is still running inside ${dir}`
+  return null
+}
+
+/**
+ * FULL stop of everything tracked under an office dir before it is moved: pending
+ * crash-retries cancelled for every tracked path, operate PTYs killed (and their
+ * processes awaited), loops get a plain stop (NO keepLeader → grok always-open
+ * leaders are reaped via leader-stop). Waits ≤20s; if anything is STILL running at
+ * the deadline the office is reported `blocked` and is not moved. On success the
+ * office is marked moving in AgentManager (start/stop/writes refused under it).
+ */
+async function stopForMove(dir: string): Promise<StopOutcome> {
+  const restart: RestartItem[] = []
+  manager.cancelRetriesUnder(dir)
+  const paths = manager.list().map((s) => s.path).filter((p) => ws.isSameOrInside(p, dir))
+  const ptyPids: number[] = []
+  for (const p of paths) {
+    if (manager.isOperating(p)) { ptyPids.push(...closeOperate(p)); continue }
+    if (!manager.isRunningFresh(p)) continue
+    restart.push({ path: p, provider: manager.readState(p).provider })
+    manager.stop(p)
+  }
+  // Operate PTYs whose row was already dropped but whose session still runs here.
+  for (const [id, cwd] of [...operatePtyCwd]) if (ws.isSameOrInside(cwd, dir)) {
+    const pid = ptys.pidOf(id)
+    if (pid) ptyPids.push(pid)
+    ptys.kill(id)
+    killTree(pid)
+  }
+  const stillRunning = (): string[] => [
+    ...paths.filter((p) => manager.isOperating(p) || manager.isRunningFresh(p)),
+    ...ptyPids.filter(pidAlive).map((pid) => `Operate session (pid ${pid})`)
+  ]
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline && stillRunning().length) {
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  const left = stillRunning()
+  if (left.length) {
+    return {
+      restart,
+      blocked: {
+        error: `Couldn't stop everything in ${dir} within 20 seconds (${left[0]}${left.length > 1 ? ` and ${left.length - 1} more` : ''}). The office was not moved.`,
+        hint: 'Stop it from the Agents list (or close its terminal) and try again.'
+      }
+    }
+  }
+  manager.beginMove(dir)
+  manager.suspendWatchingUnder(dir) // re-armed by remapPaths / resumeWatching
+  return { restart }
+}
+
+/** App/global state that is keyed by an office's absolute path, re-based after it
+ *  moved from `from` to `to`: the agents registry, the provisioned-key manifest,
+ *  Claude/grok folder trust, and per-cwd provider session stores. */
+function onOfficeMoved(from: string, to: string): PathRemap[] {
+  // Tell the renderer which agent folders moved (old → new) so it can retarget
+  // anything keyed by path (log tabs, selections) without waiting for presence.
+  const remaps = agentDirRemaps(from, to)
+  broadcast('workspace:pathsRemapped', remaps)
+  manager.remapPaths(from, to)
+  office.remapProvisioned(from, to)
+  const grokSessionsDir = join(process.env['GROK_HOME'] || join(homedir(), '.grok'), 'sessions')
+  const claudeProjectsDir = join(homedir(), '.claude', 'projects')
+  try {
+    for (const e of readdirSync(to, { withFileTypes: true })) {
+      if (!e.isDirectory() || e.name.startsWith('.')) continue
+      const agentDir = join(to, e.name)
+      try { office.trustAppOwnedDir(agentDir) } catch { /* best effort */ }
+      try { migrateProviderSessions(join(from, e.name), agentDir, { claudeProjectsDir, grokSessionsDir }) } catch { /* best effort */ }
+    }
+  } catch { /* unreadable — trust prompts just show once */ }
+  clearDiskUsageCache()
+  return remaps
+}
+
+function setRootResult(r: Partial<{ ok: boolean; moved: string[]; kept: Array<{ slug: string; root: string }>; failed: Array<{ slug: string; error: string; hint?: string }>; restarted: number; error: string; hint: string; warnings: string[]; remapped: PathRemap[] }>) {
+  return { ok: r.ok ?? false, root: ws.getWorkspaceRoot(), moved: r.moved ?? [], kept: r.kept ?? [], failed: r.failed ?? [], restarted: r.restarted ?? 0, ...(r.error ? { error: r.error } : {}), ...(r.hint ? { hint: r.hint } : {}), ...(r.warnings && r.warnings.length ? { warnings: r.warnings } : {}), ...(r.remapped && r.remapped.length ? { remapped: r.remapped } : {}) }
+}
+
+async function workspaceRootInfo() {
+  // User-facing: re-probe every root instead of trusting a cached "missing".
+  await ws.probeRootsFresh()
+  const root = ws.getWorkspaceRoot()
+  return {
+    root,
+    defaultRoot: ws.DEFAULT_WORKSPACE_ROOT(),
+    isDefault: ws.isDefaultWorkspaceRoot(),
+    customRoot: ws.isDefaultWorkspaceRoot() ? null : ws.getCustomWorkspaceRoot(),
+    // Verdicts from the fresh async probe above — no sync stat of a dead share.
+    legacyRoots: ws.getLegacyWorkspaceRoots().filter((r) => ws.cachedRootAvailability(r) === true),
+    space: await ws.diskSpace(root),
+    offices: ws.listLocalOffices()
+  }
+}
+/** Tell the renderer the effective root / office set changed (after any successful setRoot). */
+async function broadcastRootChanged(): Promise<void> {
+  try { broadcast('workspace:rootChanged', await workspaceRootInfo()) } catch { /* window gone */ }
+}
+ipcMain.handle('workspace:rootInfo', () => workspaceRootInfo())
+ipcMain.handle('workspace:diskSpace', (_e, p: string) => {
+  const s = String(p ?? '')
+  return s && isAbsolute(s) ? ws.diskSpace(s) : null
+})
+ipcMain.handle('workspace:characterDir', (_e, officeSlug: string, agentSlug: string, agentId: string) =>
+  office.resolveOperateCwd(officeSlug, agentSlug, agentId))
+ipcMain.handle('workspace:pickRoot', async () => {
+  const r = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose the folder for agent workspaces',
+    defaultPath: (await ws.nearestExistingAncestorAsync(ws.getWorkspaceRoot())) ?? homedir(),
+    properties: ['openDirectory', 'createDirectory']
+  })
+  return r.canceled ? null : (r.filePaths[0] ?? null)
+})
+ipcMain.handle('workspace:checkRoot', async (_e, candidate: string) => {
+  await ws.probeRootsFresh() // user-facing: never trust a stale cached "missing"
+  const v = ws.validateWorkspaceRoot(String(candidate ?? ''), { currentRoot: ws.getWorkspaceRoot(), knownRoots: ws.allConfiguredRoots(), create: false, workspaces: manager.list().map((s) => s.path) })
+  if (!v.ok) return v
+  const offices = ws.listLocalOffices().filter((o) => !ws.samePath(o.root, v.path))
+  const running = offices.flatMap((o) => runningUnder(o.dir, o.slug))
+  // Size of what a move would copy — a quick, bounded walk per office (cached 60s,
+  // so the Settings re-check is free); null when it couldn't finish in time.
+  const movable = await Promise.all(offices.map(async (o) => {
+    const u = await getDiskUsage(o.dir, { timeoutMs: 4000 }).catch(() => null)
+    return { ...o, bytes: u && !u.partial ? u.bytes : null }
+  }))
+  const movableBytes = movable.some((m) => m.bytes === null) ? null : movable.reduce((t, m) => t + (m.bytes ?? 0), 0)
+  const space = await ws.diskSpace(v.path)
+  // Same drive ⇒ every move is a rename (no extra space). Otherwise compare.
+  const anc = await ws.nearestExistingAncestorAsync(v.path) // the folder may not exist yet
+  const targetDev = anc ? await fsp.stat(anc).then((st) => st.dev, () => null) : null
+  const devs = await Promise.all(movable.map((m) => fsp.stat(m.dir).then((st) => (targetDev === null ? null : st.dev === targetDev), () => null)))
+  let enoughSpace: boolean | null
+  if (movable.length === 0 || devs.every((d) => d === true)) enoughSpace = true
+  else if (devs.some((d) => d === null)) enoughSpace = null
+  else {
+    const crossBytes = movable.filter((_m, i) => devs[i] === false).map((m) => m.bytes)
+    enoughSpace = crossBytes.some((b) => b === null) || !space ? null : space.free >= (crossBytes as number[]).reduce((a, b) => a + b, 0)
+  }
+  return { ok: true as const, path: v.path, willCreate: v.willCreate, sameAsCurrent: v.sameAsCurrent, space, movable, movableBytes, enoughSpace, running }
+})
+ipcMain.handle('workspace:setRoot', async (_e, candidate: string | null, mode: 'move' | 'new-only') => {
+  if (moveInFlight) return setRootResult({ error: 'A workspace folder change is already running.', hint: 'Wait for it to finish, then try again.' })
+  if (officeOpsInFlight > 0) return setRootResult({ error: 'An office is being set up right now.', hint: 'Try again in a moment.' })
+  moveInFlight = true
+  const progress = (p: WorkspaceMoveProgress): void => broadcast('workspace:moveProgress', p)
+  try {
+    const def = ws.DEFAULT_WORKSPACE_ROOT()
+    const target = candidate == null || String(candidate).trim() === '' ? def : String(candidate)
+    await ws.probeRootsFresh()
+    const v = ws.validateWorkspaceRoot(target, { currentRoot: ws.getWorkspaceRoot(), knownRoots: ws.allConfiguredRoots(), create: true, workspaces: manager.list().map((s) => s.path) })
+    if (!v.ok) return setRootResult({ error: v.error, hint: v.hint })
+    const newRoot = v.path
+    // Stamp the folder as ours (offices are only recognized inside a marked root).
+    try { ws.markWorkspaceRoot(newRoot) } catch (e) { return setRootResult({ error: `Couldn't prepare ${newRoot} — ${String((e as Error)?.message ?? e)}` }) }
+    const custom = ws.samePath(newRoot, def) ? null : newRoot
+    const outside = ws.listLocalOffices().filter((o) => !ws.samePath(o.root, newRoot))
+    // Persist FIRST (crash-safe): the new root becomes current and every root that
+    // still holds an office stays known (legacy), so sticky resolution finds each
+    // office wherever it is at any instant of the move.
+    appSettings.setWorkspaceRoots(custom, [...ws.getLegacyWorkspaceRoots(), ...outside.map((o) => o.root)])
+    if (mode !== 'move' || outside.length === 0) {
+      progress({ phase: 'done', officeCount: 0 })
+      broadcast('agents:changed', null)
+      void broadcastRootChanged()
+      return setRootResult({ ok: true, kept: outside.map((o) => ({ slug: o.slug, root: o.root })) })
+    }
+    const r = await runWorkspaceMove(outside, newRoot, {
+      stopOffice: stopForMove,
+      lingering: (dir) => waitForProcessesGone(dir, 15_000),
+      quietCheck: busyReason,
+      onOfficeMoved,
+      restart: async (items) => {
+        manager.endAllMoves() // lift the per-office guards before restarting
+        // Signed out mid-move: the owed purge will clean these folders — don't
+        // restart loops into them.
+        if (office.hasPendingPurge()) return 0
+        let n = 0
+        for (const it of items) {
+          if (!manager.list().some((s) => s.path === it.path)) manager.add(it.path)
+          const res = await manager.start(it.path, it.provider).catch(() => ({ error: 'start failed' }))
+          if ('ok' in res) n++
+        }
+        return n
+      },
+      onProgress: progress,
+      freeSpace: async (p) => (await ws.diskSpace(p))?.free ?? null
+    })
+    // Legacy roots = roots (other than the new one) that still hold un-moved offices.
+    const keep = ws.getLegacyWorkspaceRoots().filter((root) => !ws.samePath(root, newRoot) && ws.listOfficesIn(root).length > 0)
+    appSettings.setWorkspaceRoots(custom, keep)
+    clearDiskUsageCache()
+    broadcast('agents:changed', null)
+    void refreshOfficePresence()
+    const failedN = r.failed.length
+    // The root itself was applied (and some offices may have moved) even when an
+    // office failed — the renderer must refresh either way.
+    void broadcastRootChanged()
+    return setRootResult({
+      ok: failedN === 0,
+      moved: r.moved,
+      kept: r.kept,
+      failed: r.failed,
+      restarted: r.restarted,
+      error: failedN ? `${failedN} office${failedN === 1 ? '' : 's'} couldn't be moved and stayed where ${failedN === 1 ? 'it was' : 'they were'} (still working).` : undefined,
+      // First warning stays in `hint` for back-compat; all of them in `warnings`.
+      hint: r.warnings.length ? r.warnings[0] : (failedN ? r.failed.map((f) => f.hint).filter(Boolean)[0] : undefined),
+      warnings: r.warnings,
+      remapped: r.remapped
+    })
+  } catch (e) {
+    progress({ phase: 'error', message: String((e as Error)?.message ?? e) })
+    return setRootResult({ error: `Changing the workspace folder failed — ${String((e as Error)?.message ?? e)}` })
+  } finally {
+    moveInFlight = false
+    manager.endAllMoves()
+    manager.resumeWatching()
+    runPendingLogoutPurge()
+    if (recoveryOwed) void recoverInterruptedMoves()
+  }
+})
+ipcMain.handle('workspace:officeTarget', async (_e, officeSlug: string) => {
+  const dir = ws.resolveOfficeDir(officeSlug)
+  const root = dir ? ws.rootOfOfficeDir(dir) : ws.getWorkspaceRoot()
+  return {
+    slug: String(officeSlug ?? ''),
+    dir: dir ?? '',
+    root,
+    exists: !!dir && existsSync(dir),
+    isDefault: ws.samePath(root, ws.DEFAULT_WORKSPACE_ROOT()),
+    space: await ws.diskSpace(root)
+  }
+})
+const missingUsage = (p: string): DiskUsageResult => ({ path: p, bytes: 0, files: 0, dirs: 0, top: [], partial: false, reason: 'missing', ms: 0, computedAt: Date.now(), cached: false })
+ipcMain.handle('workspace:diskUsage', async (_e, p: string, opts?: { refresh?: boolean }) => {
+  const path = String(p ?? '')
+  const tracked = manager.list().some((s) => ws.samePath(s.path, path))
+  if (!path || (!tracked && !ws.isInsideKnownRoot(path))) return { error: 'Only agent workspace folders can be measured.' }
+  return getDiskUsage(path, { refresh: opts?.refresh === true })
+})
+ipcMain.handle('workspace:characterDiskUsage', async (_e, officeSlug: string, agentSlug: string, agentId: string, opts?: { refresh?: boolean }) => {
+  const dir = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
+  if (!dir) return { error: 'Invalid office or character identifier.' }
+  if (!existsSync(dir)) return missingUsage(dir)
+  return getDiskUsage(dir, { refresh: opts?.refresh === true })
+})
+ipcMain.handle('workspace:officeDiskUsage', async (_e, officeSlug: string, opts?: { refresh?: boolean }) => {
+  const dir = office.officeLoopRoot(officeSlug)
+  if (!dir) return { error: 'Invalid office identifier.' }
+  if (!existsSync(dir)) return missingUsage(dir)
+  return getDiskUsage(dir, { refresh: opts?.refresh === true })
+})
+ipcMain.handle('workspace:cancelDiskUsage', (_e, p: string) => cancelDiskUsage(String(p ?? '')))
+
+/** Finish/roll back a move interrupted by a crash or quit (journal in each root).
+ *  Async + deferred until after the window is up, so startup never looks hung; the
+ *  move guard is held meanwhile so nothing spawns into a half-recovered office. */
+async function recoverInterruptedMoves(): Promise<void> {
+  // A root change got there first: don't skip recovery for the session — run it
+  // when that change finishes (setRoot's finally re-invokes us).
+  if (moveInFlight) { recoveryOwed = true; return }
+  // Let any office op that started first finish (they create folders).
+  // Wait until in-flight office ops drain (no cap — this is async and the ops
+  // finish on their own); then take the guard so no new op starts meanwhile.
+  while (officeOpsInFlight > 0) await new Promise((r) => setTimeout(r, 100))
+  if (moveInFlight) { recoveryOwed = true; return }
+  recoveryOwed = false
+  moveInFlight = true
+  try {
+    // Every root ever used (incl. ones that dropped off legacy): journals there are
+    // validated + finished/rolled back, then exact-name move leftovers are swept.
+    const roots = ws.cleanupWorkspaceRoots()
+    for (const root of roots) {
+      try {
+        if (!(await ws.rootAvailable(root))) continue
+        for (const r of await recoverInterruptedMove(root, { configuredRoots: roots, home: homedir(), isBusy: busyReason })) {
+          console.log('[workspace] recovered interrupted move:', r.slug, r.action, r.warning ?? '')
+          if (r.action === 'completed') onOfficeMoved(r.from, r.to)
+        }
+        // A journal we refused (foreign machine / tampered) may describe someone
+        // else's move in a synced folder — leave its leftovers alone.
+        if (existsSync(join(root, '.autodev-move.json')) || existsSync(join(root, '.autodev-move.json.ignored'))) continue
+        for (const d of ws.moveLeftoversIn(root)) {
+          if (await busyReason(d)) continue
+          try { await forceRemove(d) } catch { /* best effort */ }
+        }
+      } catch { /* best effort — never block startup */ }
+    }
+  } finally {
+    moveInFlight = false
+    runPendingLogoutPurge()
+  }
+  broadcast('agents:changed', null)
+}
+
 app.whenReady().then(() => {
+  // Resolver config (custom/legacy roots) + CLI mirror, then finish any move a
+  // crash/quit interrupted — before the window lists offices.
+  try { appSettings.applyWorkspaceRootSettings({ startup: true }) } catch { /* default root */ }
   createWindow()
   createTray()
+  // Finish any move a crash/quit interrupted — after the window exists, async.
+  setTimeout(() => { void recoverInterruptedMoves() }, 0)
   // Windows shell integration: if the user enabled the "Open as AutoDev agent"
   // right-click menu, (re)install it now so it self-heals after an update changed
   // the exe path; if disabled, clear any stale entries. No-op off-Windows / in dev.

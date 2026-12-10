@@ -18,6 +18,7 @@ import { ChatTab } from './ChatTab'
 import { TerminalTab } from './TerminalTab'
 import { AttachButton, AttachChips } from './AttachControl'
 import { useAttachments, withAttachmentRefs } from './useAttachments'
+import { DiskUsageInline } from '@renderer/components/DiskUsageButton'
 
 /**
  * AgentDetail — the center column of the Agent-detail screen (2a). One surface
@@ -341,8 +342,15 @@ export function AgentDetail({
             </Button>
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 9 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, rowGap: 6, marginTop: 9, flexWrap: 'wrap', minWidth: 0 }}>
           <PathChip agent={agent} onOpen={onOpenFolder} />
+          {/* On-demand folder size (keyed by path so switching agents resets it). */}
+          <DiskUsageInline
+            key={agent.path}
+            fetcher={(opts) => window.api.diskUsage(agent.path, opts)}
+            knownPath={agent.path}
+            hint="Measure how much disk space this agent’s folder uses"
+          />
           <ProviderChip provider={agent.provider} />
           {/* id-hash chip — an expert identifier for support/bug reports; Advanced only. */}
           {advanced && (

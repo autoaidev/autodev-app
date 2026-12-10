@@ -626,6 +626,16 @@
   animation: ad-caret 1.05s steps(1) infinite;
 }
 
+/* 4 — SPINNER + INDETERMINATE BAR: short-lived loading motion (disk usage walk,
+ * workspace move). Only ever applied while something is actually in flight. */
+@keyframes ad-spin { to { transform: rotate(360deg); } }
+.ad-spin { animation: ad-spin .9s linear infinite; transform-origin: center; }
+@keyframes ad-indet {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
+}
+.ad-indet { animation: ad-indet 1.3s ease-in-out infinite; }
+
 /*
  * IDLE PAUSE — when the app window is blurred or hidden, <html> gets `.app-blurred`
  * (set by services/windowFocus.ts). Software-GPU compositing of these INFINITE

@@ -7,6 +7,8 @@ import { providerAccent } from '@renderer/services/identity'
 import { runModeLabel } from '@renderer/lib/providers'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
+import { useDiskUsage, DiskUsageIconButton } from '@renderer/components/DiskUsageButton'
+import type { DiskUsageResult } from '@renderer/lib/workspace'
 import { OfficeAgent, tickFor } from './officeTypes'
 
 /**
@@ -69,6 +71,11 @@ export interface CharacterCardProps {
   /** Reveal the character's working folder (its office loop/operate cwd) in the OS
    *  file manager. Absent → the folder button is hidden. */
   onOpenFolder?: () => void
+  /** Measure the character's working folder on demand (same folder Open folder
+   *  reveals). Absent → the disk-usage button is hidden. */
+  onDiskUsage?: (opts?: { refresh?: boolean }) => Promise<DiskUsageResult | { error: string }>
+  /** Resolve that folder's path (never creates it) so a running measurement can be stopped. */
+  onResolveDir?: () => Promise<string | null>
   /** Open the per-character EVENTS modal (the enriched EventsPanel scoped to this
    *  agent, with search + paging). Absent → the events button is hidden. */
   onOpenEvents?: () => void
@@ -148,6 +155,8 @@ function elapsedSince(since?: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
+const noDiskUsage = async (): Promise<{ error: string }> => ({ error: 'Not available' })
+
 export function CharacterCard({
   agent,
   selected,
@@ -162,6 +171,8 @@ export function CharacterCard({
   onRename,
   onDelete,
   onOpenFolder,
+  onDiskUsage,
+  onResolveDir,
   onOpenEvents,
   latestEvent,
   needsAuth = false,
@@ -236,6 +247,10 @@ export function CharacterCard({
     return () => clearInterval(id)
   }, [showAgo])
   const idleAgo = showAgo ? agoLabel(lastActivity) : ''
+
+  // On-demand disk usage of this character's folder. Nothing is measured until the
+  // user clicks; the breakdown floats in a popover, so the card never grows.
+  const disk = useDiskUsage(onDiskUsage ?? noDiskUsage, undefined, onResolveDir)
 
   // ── ⋯ "More actions" menu (Rename / Delete) ──────────────────────────────
   // Shown whenever at least one management action is wired (the office is one the
@@ -346,7 +361,7 @@ export function CharacterCard({
         </div>
         </div>
         {/* ROW 2 — action controls on their own row so ROW 1's name is never clipped. */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
         {/* PIN / favourite star — client-side per-user preference. Filled accent when
             pinned (which also lifts the card to the top of the grid), hollow outline
             when not. stopPropagation so toggling the pin never selects the card. */}
@@ -388,6 +403,7 @@ export function CharacterCard({
             }}
           />
         )}
+        {onDiskUsage && <DiskUsageIconButton du={disk} name={agent.name} />}
         {onSettings && (
           <IconButton
             label={`Settings for ${agent.name}`}

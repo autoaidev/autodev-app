@@ -15,6 +15,8 @@ import { markGrokFolderTrusted } from './grokTrust'
 import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider } from './operateCommand'
 import { isOfficeAgentPresent } from './officePresence'
+import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
+import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 
 /** Concise main-process tracing for the pixel-office flow. Always on (low
  *  volume) so the "can't see my agents" path is diagnosable from app logs. */
@@ -409,7 +411,7 @@ function writeMcpTrust(dir: string): void {
  * Operate per agent hangs while the UI already claims the character is
  * MCP-connected. `hasTrustDialogAccepted` is Claude Code's real per-project key.
  *
- * Only ever call this for dirs WE created under ~/.autodev-app/offices. Fails
+ * Only ever call this for dirs WE created under a workspace root (workspaceRoot.ts). Fails
  * safe: if an existing ~/.claude.json can't be parsed we ABORT rather than risk
  * overwriting the user's real global config, and the write is atomic (tmp+rename)
  * so a concurrent `claude` never observes a partial file.
@@ -483,6 +485,10 @@ export class PixelOfficeClient {
   private jar = new Jar()
   private base = ''
   private _authed = false
+  /** Bumped on every logout/login: a request that STARTED under an older epoch must
+   *  never re-authenticate or re-save the token (an in-flight office action can't
+   *  resurrect the signed-out account). */
+  private _epoch = 0
   private _email = ''
   private readonly _cfg = join(app.getPath('userData'), 'pixel-office.json')
   // Every dir a live office API key was written into (operate scratch dirs AND the
@@ -490,6 +496,8 @@ export class PixelOfficeClient {
   // those keys back out — the offices scratch root rm alone never reaches a
   // connectSession dir, which lives in an arbitrary git repo.
   private readonly _manifest = join(app.getPath('userData'), 'provisioned.json')
+  // A sign-out whose workspace half is still owed (persisted: survives quit/crash).
+  private readonly _logoutPending = join(app.getPath('userData'), 'logout-pending.json')
 
   private recordProvisioned(dir: string): void {
     try {
@@ -600,20 +608,24 @@ export class PixelOfficeClient {
     this.jar = new Jar()
     this._authed = false
     this._email = email
+    const ep = ++this._epoch
     try {
       const r1 = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json' } })
+      if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
       this.jar.store(r1)
       const r2 = await fetchT(`${this.base}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: this.jar.header() },
         body: JSON.stringify({ email, password })
       })
+      if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
       this.jar.store(r2)
       const j = (await r2.json().catch(() => ({}))) as { success?: boolean; error?: string; data?: { user?: unknown } }
       if (!r2.ok || !j.success) {
         dbg('login failed', r2.status, j.error, 'cookies:', this.jar.size())
         return { error: j.error || `Login failed (${r2.status})` }
       }
+      if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
       this._authed = true
       this.saveToken() // persist the durable cookie/token, not the password
       dbg('login ok', this._email, 'cookies:', this.jar.size())
@@ -632,10 +644,13 @@ export class PixelOfficeClient {
     this._email = c.email
     this.jar = new Jar()
     this.jar.load(c.cookies)
+    const ep = ++this._epoch
     try {
       const r = await fetchRetry(`${this.base}/api/auth/me`, { headers: { Accept: 'application/json', Cookie: this.jar.header() } })
+      if (ep !== this._epoch) return false // signed out meanwhile
       this.jar.store(r) // capture any session/remember cookie rotated by /me
       const j = (await r.json().catch(() => ({}))) as { success?: boolean }
+      if (ep !== this._epoch) return false
       this._authed = !!(r.ok && j.success)
       if (this._authed) this.saveToken() // refresh rotated cookies
       dbg('autoConnect', this._authed ? 'ok' : `failed (${r.status})`, this._email)
@@ -643,26 +658,118 @@ export class PixelOfficeClient {
     } catch (e) { dbg('autoConnect error', e); return false }
   }
 
-  logout(): void {
+  /**
+   * Sign out. The AUTH part (token file, cookie jar, stripping office keys from
+   * every provisioned dir) always runs immediately; `deferDir(dir)` = true keeps a
+   * dir's key strip for later (a workspace move is copying it right now) — those
+   * stay in the manifest for `purgeWorkspaces()`. Pass `purge:false` to skip the
+   * workspace-folder purge (the caller runs `purgeWorkspaces()` once the move ends).
+   */
+  logout(opts: { deferDir?: (dir: string) => boolean; purge?: boolean } = {}): void {
+    this._epoch++
     this._authed = false
     this.jar = new Jar()
     // Remove the token file entirely rather than leaving a stale (readable) one.
     try { if (existsSync(this._cfg)) unlinkSync(this._cfg) } catch { /* */ }
     // operate()/connectSession() write each agent's live office API key in
     // plaintext into a `.mcp.json` (it must be readable by the spawned claude).
-    // operate() uses ~/.autodev-app/offices/<slug>/<agent>/, so rming that scratch
-    // root purges those. But connectSession() writes into the caller's REAL project
-    // cwd — an arbitrary git repo NOT under the scratch root — so the rm alone would
-    // leave those still-valid keys behind on logout / account switch, harvestable by
-    // any later local read. Walk the provisioned manifest and strip our office
-    // server (+ scoped trust) out of every recorded dir, then drop the manifest.
+    // connectSession() writes into the caller's REAL project cwd — an arbitrary git
+    // repo NOT under any workspace root — so walk the provisioned manifest and strip
+    // our office server (+ scoped trust) out of every recorded dir.
+    try {
+      let dirs: string[] = []
+      try { const p = JSON.parse(readFileSync(this._manifest, 'utf8')); if (Array.isArray(p)) dirs = p.filter((x) => typeof x === 'string') } catch { /* none */ }
+      const deferred: string[] = []
+      for (const d of dirs) {
+        if (opts.deferDir?.(d)) deferred.push(d)
+        else this.deprovisionDir(d)
+      }
+      if (deferred.length) {
+        writeFileSync(this._manifest, JSON.stringify(deferred, null, 2), { mode: 0o600 })
+        try { chmodSync(this._manifest, 0o600) } catch { /* best effort */ }
+      } else {
+        try { if (existsSync(this._manifest)) unlinkSync(this._manifest) } catch { /* */ }
+      }
+      // Persist the debt BEFORE returning, so a quit/crash can't lose it.
+      if (opts.purge === false) writeLogoutPending(this._logoutPending, deferred)
+    } catch { /* best effort */ }
+    if (opts.purge !== false) this.purgeWorkspaces()
+  }
+
+  /** A sign-out's workspace clean-up is still owed (persisted). */
+  hasPendingPurge(): boolean { return readLogoutPending(this._logoutPending) !== null }
+
+  /**
+   * Account switch while a purge is owed: strip the OLD account's office keys from
+   * every deferred dir right now (they must never survive into the new session),
+   * then drop the debt. The default-root folder purge is skipped on purpose — the
+   * user is signing back in and may want those workspaces.
+   */
+  stripDeferredKeys(): void {
+    const pending = readLogoutPending(this._logoutPending)
+    if (!pending) return
+    for (const d of pending.dirs) this.deprovisionDir(d)
+    // …and every marked office agent dir in the roots (keys written by paths that
+    // never reached the manifest) — keys only, nothing is deleted.
+    try { for (const d of logoutPlan().deprovision) this.deprovisionDir(d) } catch { /* best effort */ }
+    try {
+      let list: string[] = []
+      try { const p = JSON.parse(readFileSync(this._manifest, 'utf8')); if (Array.isArray(p)) list = p.filter((x) => typeof x === 'string') } catch { /* none */ }
+      const left = list.filter((d) => !pending.dirs.includes(d))
+      if (left.length) writeFileSync(this._manifest, JSON.stringify(left, null, 2), { mode: 0o600 })
+      else if (existsSync(this._manifest)) unlinkSync(this._manifest)
+    } catch { /* best effort */ }
+    clearLogoutPending(this._logoutPending)
+  }
+
+  /**
+   * The workspace-folder half of logout: strip keys from any still-recorded dirs,
+   * then — default root: purge its office dirs (historic behavior); any OTHER root:
+   * never delete anything, only strip the office keys from recognized (marked)
+   * office agent dirs; move leftovers (`.X.autodev-moving` / `.X.autodev-old`, they
+   * hold keys too) are removed only when they sit directly in a root ever used.
+   */
+  purgeWorkspaces(): void {
     try {
       let dirs: string[] = []
       try { const p = JSON.parse(readFileSync(this._manifest, 'utf8')); if (Array.isArray(p)) dirs = p.filter((x) => typeof x === 'string') } catch { /* none */ }
       for (const d of dirs) this.deprovisionDir(d)
       try { if (existsSync(this._manifest)) unlinkSync(this._manifest) } catch { /* */ }
     } catch { /* best effort */ }
-    try { rmSync(join(homedir(), '.autodev-app', 'offices'), { recursive: true, force: true }) } catch { /* best effort */ }
+    const pending = readLogoutPending(this._logoutPending)
+    for (const d of pending?.dirs ?? []) this.deprovisionDir(d)
+    const plan = logoutPlan()
+    for (const d of plan.deprovision) this.deprovisionDir(d)
+    for (const d of plan.purge) {
+      try { rmSync(d, { recursive: true, force: true }) } catch { /* best effort */ }
+    }
+    clearLogoutPending(this._logoutPending)
+  }
+
+  /** Re-base provisioned-manifest entries under `from` onto `to` after a workspace
+   *  move, so logout still strips the office keys from the moved dirs. */
+  remapProvisioned(from: string, to: string): void {
+    try {
+      let list: string[] = []
+      try { const p = JSON.parse(readFileSync(this._manifest, 'utf8')); if (Array.isArray(p)) list = p.filter((x) => typeof x === 'string') } catch { return }
+      let changed = false
+      const next = list.map((d) => {
+        const r = rebasePath(d, from, to) // case-insensitive on Windows
+        if (r === null) return d
+        changed = true
+        return r
+      })
+      if (!changed) return
+      writeFileSync(this._manifest, JSON.stringify([...new Set(next)], null, 2), { mode: 0o600 })
+      try { chmodSync(this._manifest, 0o600) } catch { /* best effort */ }
+    } catch { /* best effort */ }
+  }
+
+  /** Pre-accept the Claude + grok folder-trust prompts for an app-owned workspace
+   *  dir (used after a workspace move re-homes an agent dir). */
+  trustAppOwnedDir(dir: string): void {
+    markFolderTrusted(dir)
+    markGrokFolderTrusted(dir)
   }
 
   /**
@@ -674,7 +781,10 @@ export class PixelOfficeClient {
    * stored it) means the next poll replays a server-invalidated session → 401 →
    * premature forced logout, long before the remember-token actually expires.
    */
-  private absorbCookies(before: string, r: Response): void {
+  private absorbCookies(before: string, r: Response, ep: number): void {
+    // A response to a request from an older session (signed out / switched since)
+    // must not touch the current jar or re-save a token.
+    if (ep !== this._epoch) return
     this.jar.store(r)
     if (this._authed && this.jar.header() !== before) this.saveToken()
   }
@@ -689,10 +799,14 @@ export class PixelOfficeClient {
    */
   private async reauth(): Promise<boolean> {
     try {
+      const ep = this._epoch
+      if (!this.base || this.jar.size() === 0) return false // signed out — nothing to re-auth
       const before = this.jar.header()
       const r = await fetchRetry(`${this.base}/api/auth/me`, { headers: { Accept: 'application/json', Cookie: before } })
+      if (ep !== this._epoch) return false
       this.jar.store(r)
       const j = (await r.json().catch(() => ({}))) as { success?: boolean }
+      if (ep !== this._epoch) return false
       const ok = !!(r.ok && j.success)
       if (ok) { this._authed = true; this.saveToken() }
       return ok
@@ -725,45 +839,49 @@ export class PixelOfficeClient {
 
   private async getJson(path: string): Promise<any> {
     const before = this.jar.header()
+    const ep = this._epoch
     const r = await fetchRetry(`${this.base}${path}`, { headers: { Accept: 'application/json', Cookie: before } })
-    if (r.status === 401) { this._authed = false; throw new Error('Session expired — reconnect.') }
+    if (r.status === 401) { if (ep === this._epoch) this._authed = false; throw new Error('Session expired — reconnect.') }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
-    this.absorbCookies(before, r)
+    this.absorbCookies(before, r, ep)
     return r.json()
   }
 
   /** One POST attempt with the jar's current CSRF token + cookies. */
   private async doPost(path: string, body: unknown): Promise<Response> {
     const before = this.jar.header()
+    const ep = this._epoch
     const r = await fetchT(`${this.base}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: before },
       body: JSON.stringify(body)
     })
-    this.absorbCookies(before, r)
+    this.absorbCookies(before, r, ep)
     return r
   }
 
   /** One DELETE attempt with the jar's current CSRF token + cookies. */
   private async doDelete(path: string): Promise<Response> {
     const before = this.jar.header()
+    const ep = this._epoch
     const r = await fetchT(`${this.base}${path}`, {
       method: 'DELETE',
       headers: { Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: before }
     })
-    this.absorbCookies(before, r)
+    this.absorbCookies(before, r, ep)
     return r
   }
 
   /** One PATCH attempt with the jar's current CSRF token + cookies. */
   private async doPatch(path: string, body: unknown): Promise<Response> {
     const before = this.jar.header()
+    const ep = this._epoch
     const r = await fetchT(`${this.base}${path}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: before },
       body: JSON.stringify(body)
     })
-    this.absorbCookies(before, r)
+    this.absorbCookies(before, r, ep)
     return r
   }
 
@@ -773,8 +891,9 @@ export class PixelOfficeClient {
     if (r.status === 419) {
       try {
         const before = this.jar.header()
+        const ep = this._epoch
         const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
-        this.absorbCookies(before, cr)
+        this.absorbCookies(before, cr, ep)
       } catch { /* keep the original 419 below */ }
       r = await this.doPatch(path, body)
     }
@@ -792,8 +911,9 @@ export class PixelOfficeClient {
     if (r.status === 419) {
       try {
         const before = this.jar.header()
+        const ep = this._epoch
         const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
-        this.absorbCookies(before, cr)
+        this.absorbCookies(before, cr, ep)
       } catch { /* keep the original 419 below */ }
       r = await this.doDelete(path)
     }
@@ -814,8 +934,9 @@ export class PixelOfficeClient {
     if (r.status === 419) {
       try {
         const before = this.jar.header()
+        const ep = this._epoch
         const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
-        this.absorbCookies(before, cr)
+        this.absorbCookies(before, cr, ep)
       } catch { /* keep the original 419 below */ }
       r = await this.doPost(path, body)
     }
@@ -1350,15 +1471,16 @@ export class PixelOfficeClient {
       // URL on this office's own origin, else fall back to the derived endpoint.
       const url = safeMcpUrl(creds.mcpUrl, this.base, `${this.base}/api/office-mcp`)
       if (!key) return { error: 'No API key returned for this agent — it may lack office-MCP access.' }
-      // officeSlug/agentSlug/agentId are server-controlled — sanitize each path
-      // segment and confirm the result stays inside the offices sandbox root so a
-      // hostile slug (e.g. "../../.config/autostart") can't escape it.
-      const root = join(homedir(), '.autodev-app', 'offices')
-      const dir = join(root, safeSeg(officeSlug), safeSeg(agentSlug || agentId))
-      if (resolve(dir) !== root && !resolve(dir).startsWith(resolve(root) + sep)) {
-        return { error: 'Invalid office/agent identifier.' }
-      }
-      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      // officeSlug/agentSlug/agentId are server-controlled — the shared resolver
+      // sanitizes each path segment and confirms the result stays inside its
+      // workspace root so a hostile slug (e.g. "../../.config/autostart") can't
+      // escape it. Sticky: an existing office keeps its folder; a new one goes
+      // under the configured workspace root.
+      // ensureAgentDir: the ONE office-creation path — stamps the office marker and
+      // refuses an unavailable custom root (never silently falls back to C:).
+      const made = ensureAgentDir(officeSlug, agentSlug || agentId)
+      if (!('ok' in made)) return { error: made.error }
+      const dir = made.dir
       // Strip any stale cozempic-installed SessionStart hook from the GLOBAL
       // ~/.claude/settings.json (and this scratch dir's local settings) BEFORE the
       // PTY launches. An operate-only grok/claude character has no loop/profile
@@ -1434,7 +1556,7 @@ export class PixelOfficeClient {
   /**
    * The scratch dir a "Connect & operate" launch for this character resolves to —
    * IDENTICAL to the dir `operate()` computes and to the loop dir `spawnOffice()`
-   * writes (`~/.autodev-app/offices/<slug>/<agentSlug|agentId>`). Exposed so the
+   * writes (`<workspace root>/<slug>/<agentSlug|agentId>`, via workspaceRoot.ts). Exposed so the
    * `office:operate` handler can find + STOP a same-character LOOP running in this
    * exact dir BEFORE launching the interactive grok/claude PTY — otherwise a loop
    * and an operate session fight over the one office connection + grok session
@@ -1442,10 +1564,7 @@ export class PixelOfficeClient {
    * Returns null when the sanitized dir would escape the offices sandbox root.
    */
   resolveOperateCwd(officeSlug: string, agentSlug: string, agentId: string): string | null {
-    const root = join(homedir(), '.autodev-app', 'offices')
-    const dir = join(root, safeSeg(officeSlug), safeSeg(agentSlug || agentId))
-    if (resolve(dir) !== root && !resolve(dir).startsWith(resolve(root) + sep)) return null
-    return dir
+    return resolveAgentDir(officeSlug, agentSlug || agentId)
   }
 
   /**
@@ -1460,10 +1579,10 @@ export class PixelOfficeClient {
    */
   async ensureWorkspace(officeSlug: string, agentId: string, agentSlug: string, provider = ''): Promise<{ ok: true; cwd: string } | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
-    const dir = this.resolveOperateCwd(officeSlug, agentSlug, agentId)
-    if (!dir) return { error: 'Invalid office/agent identifier.' }
+    const made = ensureAgentDir(officeSlug, agentSlug || agentId)
+    if (!('ok' in made)) return { error: made.error }
+    const dir = made.dir
     try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 })
       // Write the office-MCP server (its key) so the character's MCP list starts
       // from its real office connection — best-effort: a failed credentials fetch
       // still leaves a usable dir the editor can add servers to.
@@ -1481,18 +1600,13 @@ export class PixelOfficeClient {
   }
 
   /**
-   * The sanitized scratch ROOT for an office's spawned loops
-   * (`~/.autodev-app/offices/<slug>`), or null when the slug would escape the
-   * sandbox. index.ts uses it to find + stop every tracked loop bound to an
+   * The sanitized scratch ROOT for an office's spawned loops (`<root>/<slug>` —
+   * the office's ACTUAL folder: sticky across legacy roots, see workspaceRoot.ts),
+   * or null when the slug is empty or would escape the sandbox. index.ts uses it to find + stop every tracked loop bound to an
    * office (stopOffice) — the office scratch dirs all live under this root.
    */
   officeLoopRoot(officeSlug: string): string | null {
-    const slug = String(officeSlug ?? '').trim()
-    if (!slug) return null
-    const root = join(homedir(), '.autodev-app', 'offices')
-    const dir = join(root, safeSeg(slug))
-    if (resolve(dir) !== root && !resolve(dir).startsWith(resolve(root) + sep)) return null
-    return dir
+    return resolveOfficeDir(officeSlug)
   }
 
   /**
@@ -1660,7 +1774,8 @@ export class PixelOfficeClient {
    * BLOCKS (with no side effects) if ANY character is already online — returns
    * `{ error, online:[names] }` — so we never double-drive a live character.
    * Otherwise, per character: creates an app-owned scratch workspace
-   * (`~/.autodev-app/offices/<slug>/<agentSlug>`), BINDS it to the office
+   * (`<workspace root>/<slug>/<agentSlug>` — new offices land under the configured
+   * workspace root, existing ones stay where they are), BINDS it to the office
    * character (bindWorkspaceToOffice — presence binding + office-MCP + scoped
    * trust + file-browser), records the chosen provider (override → the roster
    * provider), and pre-accepts the folder-trust dialog. Returns the ordered list
@@ -1707,7 +1822,6 @@ export class PixelOfficeClient {
         if (o && o.agentId && o.provider) overrideMap.set(String(o.agentId), String(o.provider))
       }
 
-      const root = join(homedir(), '.autodev-app', 'offices')
       const out: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }> = []
       for (const a of selected) {
         const agentId = String(a.id)
@@ -1716,13 +1830,13 @@ export class PixelOfficeClient {
         // Normalize the office provider ("grok"/"claude") to the CLI's -p id
         // ("grok-tui"/"claude-cli") — the loop rejects the bare family name.
         const provider = toAutodevProvider(overrideMap.get(agentId) ?? String(a.provider ?? 'claude'))
-        // Sanitize each server-controlled path segment and confirm the scratch dir
-        // stays inside the offices sandbox root before any write.
-        const dir = join(root, safeSeg(officeSlug), safeSeg(agentSlug))
-        if (resolve(dir) !== root && !resolve(dir).startsWith(resolve(root) + sep)) {
-          return { error: `Invalid office/agent identifier for "${name}".` }
-        }
-        mkdirSync(dir, { recursive: true, mode: 0o700 })
+        // The shared resolver sanitizes each server-controlled path segment and
+        // confirms the scratch dir stays inside its workspace root before any write.
+        // OFFICE GENERATION: a brand-new office is created under the configured
+        // workspace root; an office that already has a folder keeps it (sticky).
+        const made = ensureAgentDir(officeSlug, agentSlug)
+        if (!('ok' in made)) return { error: made.error.startsWith('Invalid') ? `Invalid office/agent identifier for "${name}".` : made.error }
+        const dir = made.dir
         // BIND: writes the `.autodev/settings.json` presence binding + merges the
         // pixel-office mcp-operate server (with file-browser) + scoped trust +
         // gitignore + recordProvisioned — everything `autodev start` needs to come

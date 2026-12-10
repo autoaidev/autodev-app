@@ -14,6 +14,8 @@ import { BulkMcpModal } from '@renderer/modals/BulkMcpModal'
 import { MAIN_NAV, SETTINGS_NAV, type NavId } from '@renderer/nav'
 import { useAppActions } from '@renderer/services/appActions'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
+import { onPathRemap } from '@renderer/services/pathRemap'
+import { remapPath } from '@renderer/lib/workspace'
 
 /**
  * AgentsView — screen 2a. Three columns: the AgentRail (262), the AgentDetail
@@ -42,6 +44,17 @@ export function AgentsView(): React.JSX.Element {
   const agents = useAgents()
   const [selected, setSelected] = React.useState<string | undefined>(undefined)
   const [checked, setChecked] = React.useState<Set<string>>(new Set())
+  // A workspace-folder move renames agent folders — keep the same agent selected
+  // (and bulk-checked) under its new path instead of dropping the selection.
+  React.useEffect(() => onPathRemap((map) => {
+    setSelected((cur) => remapPath(cur, map) ?? cur)
+    setChecked((cur) => {
+      let changed = false
+      const next = new Set<string>()
+      for (const p of cur) { const q = remapPath(p, map); if (q) changed = true; next.add(q ?? p) }
+      return changed ? next : cur
+    })
+  }), [])
   const [detailTab, setDetailTab] = React.useState<DetailTab>('activity')
 
   const [configPath, setConfigPath] = React.useState<string | null>(null)

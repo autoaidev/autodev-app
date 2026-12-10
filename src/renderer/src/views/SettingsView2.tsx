@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Pill, StatusDot, InfoTip, Icon } from '@renderer/ui'
+import { Button, Pill, StatusDot, InfoTip, Icon, IconButton } from '@renderer/ui'
 import {
   PROVIDER_GROUPS,
   providerLabel,
@@ -14,6 +14,25 @@ import { summarize, type McpServerStatus } from '@renderer/components/mcp/mcpSta
 import { useDefaultMcp, saveDefaultMcp, CORE_BUILTIN_MCP, CORE_BUILTIN_IDS, type DefaultMcpEntry } from '@renderer/lib/mcp'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
+import { TailPath } from '@renderer/components/TailPath'
+import { applyPathRemap } from '@renderer/services/pathRemap'
+import {
+  localizeHint,
+  formatBytes,
+  formatCount,
+  formatSpace,
+  spaceLevel,
+  spaceColor,
+  spaceWarning,
+  samePath,
+  takeSettingsFocus,
+  onSettingsFocus,
+  type DiskSpace,
+  type WorkspaceRootInfo,
+  type WorkspaceRootCheckOk,
+  type WorkspaceMoveProgress,
+  type WorkspaceSetRootResult
+} from '@renderer/lib/workspace'
 
 /**
  * 2h — Settings, sectioned (replaces the legacy SettingsView).
@@ -549,16 +568,23 @@ export function SettingsView2(): JSX.Element {
     }
   }, [])
 
-  // Tracked workspaces (real folders) for Storage + the MCP picker.
+  // Tracked workspaces (real folders) for Storage + the MCP picker. Settings is a
+  // keep-alive layer, so re-read whenever the fleet changes (spawn / add / remove)
+  // or the workspace folder moves — otherwise the list goes stale while open.
   useEffect(() => {
-    void (async () => {
+    let alive = true
+    const reload = async (): Promise<void> => {
       try {
         const a = (await window.api.listAgents()) as AgentLite[]
-        setAgents(Array.isArray(a) ? a : [])
+        if (alive) setAgents(Array.isArray(a) ? a : [])
       } catch {
-        setAgents([])
+        if (alive) setAgents([])
       }
-    })()
+    }
+    void reload()
+    const offAgents = window.api.onAgentsChanged(() => void reload())
+    const offRoot = window.api.onWorkspaceRootChanged(() => void reload())
+    return () => { alive = false; offAgents(); offRoot() }
   }, [])
 
   // Persist the whole default-MCP list, then re-read truth (replace semantics).
@@ -1848,33 +1874,34 @@ export function SettingsView2(): JSX.Element {
             id="storage"
             innerRef={setRef('storage')}
             title="Storage & logs"
-            subtitle="Where this app keeps workspaces and diagnostic logs on this machine."
+            subtitle="Where agent folders are created on this machine, plus the workspaces and logs the app keeps."
           >
+            <WorkspaceFolderRow />
             {/* REAL tracked workspaces from listAgents() — each is a folder on disk
                 you added. Replaces the former single fabricated root. */}
             <div style={{ padding: '14px 0', borderBottom: '1px solid var(--bd-2)' }}>
               <div style={S.rowLabel}>Agent workspaces</div>
               <div style={S.rowDesc}>
-                The folders the app tracks — each agent lives in the workspace you added for it.
+                Every agent folder the app is tracking right now — office agents and the ones you added on the Agents tab.
               </div>
               {agents.length === 0 ? (
                 <div style={{ ...S.usageMuted, marginTop: 8 }}>
-                  No workspaces yet — add an agent on the Agents tab.
+                  None yet — they appear here once an office agent starts on this computer or you add one on the Agents tab.
                 </div>
               ) : (
                 <div style={S.pathList}>
                   {agents.map((a) => (
-                    <button
-                      key={a.path}
-                      type="button"
-                      className="sv2-path"
-                      title={`Open ${a.path}`}
-                      onClick={() => void window.api.openPath(a.path)}
-                      style={S.pathRow}
-                    >
+                    <div key={a.path} style={{ ...S.pathRow, cursor: 'default' }}>
                       <Icon name="folder" size={12} />
-                      <span style={S.pathText}>{a.path}</span>
-                    </button>
+                      <TailPath path={a.path} style={{ fontSize: 10.5, flex: 1 }} />
+                      <IconButton
+                        label={`Open this folder in your file manager — ${a.path}`}
+                        icon="external"
+                        size={20}
+                        iconSize={10}
+                        onClick={() => void window.api.openPath(a.path)}
+                      />
+                    </div>
                   ))}
                 </div>
               )}
@@ -2067,6 +2094,613 @@ function SettingRow(props: {
       <div style={{ width: 210, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
         {props.children}
       </div>
+    </div>
+  )
+}
+
+/* ── Workspace folder (where office agent workspaces are created) ─────────── */
+
+type WsResult = {
+  tone: 'ok' | 'partial' | 'error'
+  title: string
+  hint?: string
+  failed?: Array<{ slug: string; error: string; hint?: string }>
+  warnings?: string[]
+  /** The effective root this result describes — a later change elsewhere clears it. */
+  root?: string
+}
+
+/** Phase → plain-English progress line + an overall fraction (null = indeterminate). */
+/** Phase → plain-English progress line, a per-office step ("Office 2 of 3") and an
+ *  overall fraction (null = indeterminate). officeIndex is 1-based. */
+function moveProgressText(p: WorkspaceMoveProgress | null): { text: string; step?: string; sub?: string; frac: number | null } {
+  if (!p) return { text: 'Getting ready…', frac: null }
+  const count = p.officeCount && p.officeCount > 0 ? p.officeCount : 0
+  const idx = count && p.officeIndex ? Math.min(Math.max(p.officeIndex, 1), count) : 0
+  const step = count > 1 && idx ? `Office ${idx} of ${count}` : undefined
+  const name = p.office ? `‘${p.office}’` : 'the office'
+  const part = p.bytesTotal && p.bytesTotal > 0
+    ? Math.min(1, (p.bytesDone ?? 0) / p.bytesTotal)
+    : p.filesTotal && p.filesTotal > 0
+      ? Math.min(1, (p.filesDone ?? 0) / p.filesTotal)
+      : null
+  // Overall progress across offices: finished offices + this one's share.
+  const overall = (within: number | null): number | null =>
+    within == null ? (count && idx ? (idx - 1) / count : null) : count && idx ? ((idx - 1) + within) / count : within
+  const amount = p.bytesTotal && p.bytesTotal > 0
+    ? ` — ${formatBytes(p.bytesDone ?? 0)} of ${formatBytes(p.bytesTotal)}`
+    : p.filesTotal && p.filesTotal > 0
+      ? ` — ${formatCount(p.filesDone ?? 0)} of ${formatCount(p.filesTotal)} files`
+      : ''
+  // The office is named once, in the main line — never echo it via a message that
+  // just repeats the line.
+  const sub = p.message && p.message.trim() ? p.message.trim() : undefined
+  switch (p.phase) {
+    case 'stopping': return p.office
+      ? { text: `Stopping agents in ${name}…`, step, sub, frac: overall(0) || null }
+      : { text: sub || 'Stopping running agents…', frac: null }
+    case 'scanning': return { text: `Measuring ${name}…`, step, sub, frac: overall(0) || null }
+    case 'copying': return { text: `Copying ${name}${amount}`, step, sub, frac: overall(part) }
+    case 'verifying': return { text: `Checking the copied files of ${name}${amount}`, step, sub, frac: overall(part ?? 1) }
+    case 'fixing': return { text: 'Updating saved folder locations…', sub, frac: p.office ? overall(1) : null }
+    case 'removing-source': return { text: `Removing the old copy of ${name}…`, step, sub, frac: overall(1) }
+    case 'rolling-back': return { text: `Something went wrong — putting ${name} back where it was…`, step, sub, frac: null }
+    case 'restarting': return p.office
+      ? { text: `Restarting agents in ${name}…`, step, frac: 1 }
+      // Global restart: main's own line ("Restarting 3 agents…"), no office/counter.
+      : { text: sub || 'Restarting your agents…', frac: 1 }
+    case 'done': return { text: 'Finishing up…', frac: 1 }
+    case 'error': return { text: p.message || 'Something went wrong.', frac: null }
+    default: return { text: p.message || 'Working…', step, frac: null }
+  }
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+function summarizeSetRoot(r: WorkspaceSetRootResult, mode: 'move' | 'new-only', prevRoot: string): WsResult {
+  const core = summarizeSetRootCore(r, mode, prevRoot)
+  // Main's example paths are Windows-style; show a home-folder example elsewhere.
+  const base: WsResult = {
+    ...core,
+    root: r.root,
+    title: localizeHint(core.title),
+    hint: localizeHint(core.hint),
+    failed: core.failed?.map((f) => ({ ...f, error: localizeHint(f.error), hint: localizeHint(f.hint) }))
+  }
+  const warnings = (r.warnings ?? []).filter(Boolean).map((w) => localizeHint(w))
+  if (!warnings.length) return base
+  // `hint` mirrors the first warning on success (back-compat) — don't print it twice.
+  const hint = base.tone !== 'error' && base.hint && warnings.includes(base.hint) ? undefined : base.hint
+  return { ...base, hint, warnings, tone: base.tone === 'ok' ? 'partial' : base.tone }
+}
+
+function summarizeSetRootCore(r: WorkspaceSetRootResult, mode: 'move' | 'new-only', prevRoot: string): WsResult {
+  const moved = r.moved.length
+  const failedN = r.failed.length
+  const where = r.root
+  if (failedN > 0 && moved > 0) {
+    return {
+      tone: 'partial',
+      title: `Moved ${moved} of ${moved + failedN} offices. New agents will be created in ${where}. The offices below stayed in the old folder and keep working there:`,
+      failed: r.failed
+    }
+  }
+  if (!r.ok || failedN > 0) {
+    const unchanged = samePath(where, prevRoot)
+    return {
+      tone: 'error',
+      title: (r.error || (failedN ? 'Couldn’t move the agent workspaces.' : 'Couldn’t change the workspace folder.')) +
+        (unchanged ? ' Nothing was changed — your agents keep working in the old folder.' : ''),
+      hint: r.hint,
+      failed: r.failed
+    }
+  }
+  const restarted = r.restarted > 0 ? ` Restarted ${plural(r.restarted, 'agent')}.` : ''
+  if (mode === 'move' && moved > 0) {
+    return { tone: 'ok', title: `Moved ${plural(moved, 'office')}. New agents will be created in ${where}.${restarted}`, hint: r.hint }
+  }
+  if (mode === 'new-only' && r.kept.length > 0) {
+    return { tone: 'ok', title: `Done. New agents will be created in ${where}. Existing agents stay where they are.`, hint: r.hint }
+  }
+  return { tone: 'ok', title: `Done. New agents will be created in ${where}.${restarted}`, hint: r.hint }
+}
+
+/** Result line at the button: green / amber / red, with the per-office failures. */
+function WsResultView({ r, onDismiss }: { r: WsResult; onDismiss: () => void }): JSX.Element {
+  const color = r.tone === 'ok' ? 'var(--st-good-ink)' : r.tone === 'partial' ? 'var(--st-warn-ink)' : 'var(--st-error-bright)'
+  const bg = r.tone === 'ok' ? 'var(--st-good-tint)' : r.tone === 'partial' ? 'var(--st-warn-tint)' : 'var(--st-error-wash)'
+  return (
+    <div role={r.tone === 'ok' ? 'status' : 'alert'} style={{ marginTop: 10, padding: '9px 11px', borderRadius: 7, background: bg, border: `1px solid ${color}`, fontSize: 11.5, lineHeight: 1.5, color: 'var(--tx-1)' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
+        <span style={{ color, flex: 'none', marginTop: 2 }}><Icon name={r.tone === 'ok' ? 'check' : 'warn'} size={12} /></span>
+        <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+          {r.title}
+          {r.hint && <div style={{ color: 'var(--tx-3)', marginTop: 3 }}>{r.hint}</div>}
+          {r.warnings && r.warnings.length > 0 && (
+            <div style={{ marginTop: 5 }}>
+              <div style={{ fontWeight: 600, color: 'var(--st-warn-ink)' }}>Worth a look:</div>
+              <ul style={{ margin: '2px 0 0', paddingLeft: 16 }}>
+                {r.warnings.map((w, i) => <li key={i} style={{ marginTop: 2 }}>{w}</li>)}
+              </ul>
+            </div>
+          )}
+          {r.failed && r.failed.length > 0 && (
+            <ul style={{ margin: '5px 0 0', paddingLeft: 16 }}>
+              {r.failed.map((f) => (
+                <li key={f.slug} style={{ marginTop: 2 }}>
+                  <strong style={{ fontWeight: 700 }}>{f.slug}</strong> — {f.error}
+                  {f.hint && <span style={{ color: 'var(--tx-3)' }}> {f.hint}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <button type="button" onClick={onDismiss} aria-label="Dismiss" title="Dismiss" style={{ flex: 'none', padding: 2, background: 'transparent', border: 'none', color: 'var(--tx-4)', cursor: 'pointer', display: 'flex' }}>
+          <Icon name="close" size={10} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Free-space line + thin drive-fill bar, tinted amber/red when the drive is low. */
+function DriveSpace({ space }: { space: DiskSpace | null | undefined }): JSX.Element {
+  const level = spaceLevel(space)
+  if (level === 'unknown' || !space) {
+    return <div style={{ ...S.usageMuted, marginTop: 6 }}>Free space on this drive is unknown.</div>
+  }
+  const usedPct = space.total > 0 ? Math.min(100, Math.max(0, ((space.total - space.free) / space.total) * 100)) : 0
+  // Same thresholds as the text, plus a nearly-full drive by percentage.
+  const barLevel = level === 'critical' || usedPct >= 97 ? 'critical' : level === 'low' || usedPct >= 90 ? 'low' : 'ok'
+  const tint = barLevel === 'critical' ? 'var(--st-error)' : barLevel === 'low' ? 'var(--st-warn-ink)' : 'var(--accent)'
+  const warn = spaceWarning(space)
+  return (
+    <div style={{ marginTop: 7 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ fontSize: 11, color: spaceColor(level), fontWeight: level === 'ok' ? 500 : 700, whiteSpace: 'nowrap' }}>
+          {formatSpace(space)}
+        </span>
+        {space.total > 0 && (
+          <span
+            role="img"
+            aria-label={`${Math.round(usedPct)}% of this drive is used`}
+            title={`${Math.round(usedPct)}% used`}
+            style={{ flex: 1, maxWidth: 180, height: 6, borderRadius: 3, background: 'var(--st-track)', boxShadow: 'inset 0 0 0 1px var(--bd-1)', overflow: 'hidden' }}
+          >
+            <span style={{ display: 'block', height: '100%', width: `${Math.max(usedPct, usedPct > 0 ? 2 : 0)}%`, background: tint, opacity: barLevel === 'ok' ? 0.7 : 1, borderRadius: 3 }} />
+          </span>
+        )}
+      </div>
+      {warn && (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, marginTop: 4, fontSize: 11, color: spaceColor(level), lineHeight: 1.45 }}>
+          <Icon name="warn" size={11} style={{ marginTop: 2 }} /> <span>{warn}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** One choice in the move/new-only radio pair. */
+function WsChoice(props: {
+  checked: boolean
+  disabled: boolean
+  onSelect: () => void
+  title: string
+  badge?: string
+  children: React.ReactNode
+}): JSX.Element {
+  return (
+    <label
+      style={{
+        display: 'flex', alignItems: 'flex-start', gap: 9, padding: '9px 11px', borderRadius: 7,
+        border: `1px solid ${props.checked ? 'var(--bd-accent)' : 'var(--bd-1)'}`,
+        background: props.checked ? 'var(--bg-accent-soft)' : 'transparent',
+        cursor: props.disabled ? 'default' : 'pointer'
+      }}
+    >
+      <input type="radio" name="ws-mode" checked={props.checked} disabled={props.disabled} onChange={props.onSelect} style={{ marginTop: 2, accentColor: 'var(--accent)', flex: 'none' }} />
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', fontSize: 12, fontWeight: 600, color: 'var(--tx-1)' }}>
+          {props.title}
+          {props.badge && <Pill variant="green" style={{ fontSize: 9.5 }}>{props.badge}</Pill>}
+        </span>
+        <span style={{ display: 'block', ...S.rowDesc }}>{props.children}</span>
+      </span>
+    </label>
+  )
+}
+
+/**
+ * Settings → Storage → "Workspace folder". Shows where office agent folders are
+ * created (+ free space on that drive) and lets the user pick another folder — e.g.
+ * D:\AutoDev when C: is full — optionally MOVING existing agent workspaces there
+ * (copy → check → only then delete from the old drive; running agents are stopped
+ * and restarted for them). Every step reports at the button.
+ */
+function WorkspaceFolderRow(): JSX.Element {
+  const [info, setInfo] = useState<WorkspaceRootInfo | null>(null)
+  const [infoErr, setInfoErr] = useState('')
+  const [checking, setChecking] = useState<'pick' | 'reset' | 'legacy' | null>(null)
+  const [pickMsg, setPickMsg] = useState<{ tone: 'error' | 'info'; text: string; hint?: string } | null>(null)
+  const [cand, setCand] = useState<{ check: WorkspaceRootCheckOk; reset: boolean } | null>(null)
+  const [mode, setMode] = useState<'move' | 'new-only'>('move')
+  const [applying, setApplying] = useState(false)
+  const [progress, setProgress] = useState<WorkspaceMoveProgress | null>(null)
+  const [result, setResult] = useState<WsResult | null>(null)
+  const [flash, setFlash] = useState(false)
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  const applyingRef = useRef(false)
+
+  const load = useCallback(async () => {
+    try {
+      const i = await window.api.workspaceRootInfo()
+      setInfo(i)
+      setInfoErr('')
+    } catch (e) {
+      setInfoErr(String((e as Error)?.message ?? e) || 'Couldn’t read the workspace folder.')
+    }
+  }, [])
+
+  // Re-read whenever the row is shown again (Settings is a keep-alive layer, and
+  // free space / the folder may have changed since) — never mid-move.
+  useEffect(() => {
+    void load()
+    const el = rowRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    let wasVisible = true
+    const obs = new IntersectionObserver((entries) => {
+      const vis = entries.some((e) => e.isIntersecting)
+      if (vis && !wasVisible && !applyingRef.current) {
+        void load()
+        // Coming back to the section: an old success note is no longer news.
+        setResult((r) => (r && r.tone === 'ok' ? null : r))
+      }
+      wasVisible = vis
+    })
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [load])
+
+  // "Change in Settings" from the Office / Make-app screens lands here.
+  useEffect(() => {
+    const go = (): void => {
+      takeSettingsFocus()
+      window.setTimeout(() => {
+        rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        setFlash(true)
+        window.setTimeout(() => setFlash(false), 1800)
+      }, 90)
+    }
+    if (takeSettingsFocus()) go()
+    return onSettingsFocus(go)
+  }, [])
+
+  useEffect(() => window.api.onWorkspaceMoveProgress((p) => {
+    if (!applyingRef.current) return
+    // Carry the current office forward when an event omits it, so the line never
+    // falls back to a generic "Stopping…" mid-move; a new office index resets it.
+    setProgress((prev) => {
+      // Only per-office phases inherit; global ones (stop-all, fix paths, restart,
+      // done) never borrow an office name or counter.
+      const perOffice = p.phase === 'scanning' || p.phase === 'copying' || p.phase === 'verifying' ||
+        p.phase === 'removing-source' || p.phase === 'rolling-back'
+      if (!prev || !perOffice || p.office || p.officeIndex != null) return p
+      return { ...p, office: prev.office, officeIndex: prev.officeIndex, officeCount: p.officeCount ?? prev.officeCount }
+    })
+  }), [])
+  // A root change from anywhere refreshes the row; a result banner about a DIFFERENT
+  // root is now stale ("Moved … to X" after something else switched to Y) — drop it.
+  useEffect(() => window.api.onWorkspaceRootChanged((i) => {
+    setInfo(i)
+    setInfoErr('')
+    if (applyingRef.current) return
+    setResult((r) => (r && r.root && !samePath(r.root, i.root) ? null : r))
+  }), [])
+
+  const begin = useCallback(async (path: string, kind: 'pick' | 'reset' | 'legacy') => {
+    setPickMsg(null)
+    setResult(null)
+    setCand(null)
+    setChecking(kind)
+    try {
+      const c = await window.api.workspaceCheckRoot(path)
+      if (!c.ok) { setPickMsg({ tone: 'error', text: localizeHint(c.error), hint: localizeHint(c.hint) }); return }
+      if (c.sameAsCurrent && c.movable.length === 0 && kind !== 'reset') {
+        setPickMsg({ tone: 'info', text: kind === 'legacy' ? 'Nothing left to move — every office is already in the current folder.' : 'That’s already your workspace folder — nothing to change.' })
+        return
+      }
+      setMode(c.movable.length > 0 ? 'move' : 'new-only')
+      setCand({ check: c, reset: kind === 'reset' })
+    } catch (e) {
+      setPickMsg({ tone: 'error', text: String((e as Error)?.message ?? e) || 'Couldn’t check that folder.' })
+    } finally {
+      setChecking(null)
+    }
+  }, [])
+
+  const onChange = useCallback(async () => {
+    setPickMsg(null)
+    const p = await window.api.workspacePickRoot()
+    if (!p) return // picker cancelled — nothing to say
+    await begin(p, 'pick')
+  }, [begin])
+
+  const apply = useCallback(async () => {
+    if (!cand || applyingRef.current) return
+    const m: 'move' | 'new-only' = cand.check.movable.length > 0 ? mode : 'new-only'
+    const prevRoot = info?.root ?? ''
+    applyingRef.current = true
+    setApplying(true)
+    setProgress(null)
+    setResult(null)
+    try {
+      const r = await window.api.workspaceSetRoot(cand.reset ? null : cand.check.path, m)
+      // Re-point open log panes / selections at the moved folders (the IPC event
+      // does the same; applying twice is harmless).
+      applyPathRemap(r.remapped)
+      const s = summarizeSetRoot(r, m, prevRoot)
+      setResult(s)
+      // Close the confirm panel unless nothing happened at all (then keep it so the
+      // user can retry, pick the other option, or cancel — the error sits right there).
+      if (s.tone !== 'error') setCand(null)
+    } catch (e) {
+      setResult({ tone: 'error', title: `Couldn’t change the workspace folder: ${String((e as Error)?.message ?? e)}` })
+    } finally {
+      applyingRef.current = false
+      setApplying(false)
+      setProgress(null)
+      void load()
+    }
+  }, [cand, mode, info, load])
+
+  const busy = applying || checking != null
+  const officesIn = (root: string): number => info?.offices.filter((o) => samePath(o.root, root)).length ?? 0
+
+  // ── confirm-panel copy ──
+  const c = cand?.check
+  const movable = c?.movable ?? []
+  const consolidate = !!c && c.sameAsCurrent && !cand?.reset // pulling legacy offices into the current folder
+  const showChoice = movable.length > 0 && !consolidate
+  const effMode: 'move' | 'new-only' = movable.length > 0 ? (consolidate ? 'move' : mode) : 'new-only'
+  const running = c?.running ?? []
+  // Going back to the built-in default (via Reset, or by picking that folder).
+  const toDefault = !!c && (!!cand?.reset || (!!info && samePath(c.path, info.defaultRoot)))
+  // Room for a move on the new drive: false = definitely not enough (block the move,
+  // new-agents-only still works), null = couldn't tell (warn), true = fine.
+  const noRoom = effMode === 'move' && movable.length > 0 && c?.enoughSpace === false
+  const roomUnknown = effMode === 'move' && movable.length > 0 && c?.enoughSpace == null
+  const primaryLabel = !c
+    ? ''
+    : effMode === 'move'
+      ? consolidate
+        ? `Move ${plural(movable.length, 'office')} here`
+        : `Move ${plural(movable.length, 'office')} & ${cand?.reset ? 'reset' : 'switch'}`
+      : cand?.reset
+        ? (movable.length > 0 ? 'Reset for new agents' : 'Reset to default')
+        : (movable.length > 0 ? 'Use for new agents' : 'Use this folder')
+  const prog = moveProgressText(progress)
+  const resultInPanel = !!cand && !!result
+
+  return (
+    <div
+      ref={rowRef}
+      style={{
+        padding: '14px 0', borderBottom: '1px solid var(--bd-2)',
+        // brief highlight when another screen sent the user here
+        boxShadow: flash ? '0 0 0 2px var(--accent)' : 'none', borderRadius: flash ? 6 : 0,
+        transition: 'box-shadow .3s ease'
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={S.rowLabel}>Workspace folder</span>
+        {info?.isDefault && <Pill variant="neutral" style={{ fontSize: 9.5 }}>Default</Pill>}
+        {info && !info.isDefault && <Pill variant="accent" style={{ fontSize: 9.5 }}>Custom</Pill>}
+      </div>
+      <div style={S.rowDesc}>
+        Where your office agents’ folders are created — their code, packages and files.
+        Each office gets its own folder inside. If this drive is filling up, pick an empty folder
+        (or create a new one) on a roomier drive.
+      </div>
+
+      {/* current folder + free space */}
+      <div style={{ marginTop: 10, padding: '10px 12px', background: 'var(--bg-panel)', border: '1px solid var(--bd-nav)', borderRadius: 8 }}>
+        {infoErr ? (
+          <div style={S.errText}>{infoErr}</div>
+        ) : !info ? (
+          <div style={S.usageMuted}>Checking…</div>
+        ) : (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+              <Icon name="folder" size={13} color="var(--tx-dim)" />
+              <TailPath path={info.root} style={{ fontSize: 11.5, color: 'var(--tx-1)', flex: 1 }} />
+              <button type="button" className="sv2-link" onClick={() => void window.api.openPath(info.root)} title={`Open ${info.root}`} style={{ ...S.linkBtn, padding: '2px 7px', flex: 'none' }}>
+                Open <Icon name="external" size={9} />
+              </button>
+            </div>
+            <DriveSpace space={info.space} />
+          </>
+        )}
+      </div>
+
+      {/* actions — feedback lands right here */}
+      {!cand && (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10, flexWrap: 'wrap' }}>
+            <Button size="sm" variant="secondary" onClick={() => void onChange()} disabled={busy || !info}>
+              {checking === 'pick' ? 'Checking folder…' : <><Icon name="folder" size={11} /> Change folder…</>}
+            </Button>
+            {info && !info.isDefault && (
+              <button
+                type="button"
+                onClick={() => void begin(info.defaultRoot, 'reset')}
+                disabled={busy}
+                title={`Go back to ${info.defaultRoot}`}
+                style={{ padding: 0, background: 'transparent', border: 'none', color: 'var(--accent)', fontSize: 11.5, fontWeight: 600, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1 }}
+              >
+                {checking === 'reset' ? 'Checking…' : 'Reset to default'}
+              </button>
+            )}
+          </div>
+          {!pickMsg && !result && (
+            <div style={{ ...S.usageMuted, marginTop: 6 }}>Pick an empty folder (or create a new one), ideally on a drive with plenty of free space.</div>
+          )}
+          {pickMsg && (
+            <div role={pickMsg.tone === 'error' ? 'alert' : 'status'} style={{ marginTop: 8, fontSize: 11.5, lineHeight: 1.5, color: pickMsg.tone === 'error' ? 'var(--st-error-bright)' : 'var(--tx-3)' }}>
+              {pickMsg.tone === 'error' && <Icon name="warn" size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />}
+              {pickMsg.text}
+              {pickMsg.hint && <div style={{ color: 'var(--tx-3)', marginTop: 2 }}>{pickMsg.hint}</div>}
+            </div>
+          )}
+          {result && !resultInPanel && <WsResultView r={result} onDismiss={() => setResult(null)} />}
+        </>
+      )}
+
+      {/* confirm panel — the new folder, its free space, and what happens to existing agents */}
+      {cand && c && (
+        <div style={{ marginTop: 12, padding: '13px 14px', background: 'var(--bg-panel)', border: '1px solid var(--bd-accent)', borderRadius: 9 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--tx-hi)' }}>
+            {consolidate ? 'Bring older offices into this folder' : toDefault ? 'Go back to the default folder' : 'Switch to this folder'}
+          </div>
+          <div style={{ marginTop: 9, display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            <Icon name="folder" size={13} color="var(--accent)" />
+            <TailPath path={c.path} style={{ fontSize: 11.5, color: 'var(--tx-1)', flex: '0 1 auto' }} />
+            {c.willCreate && <Pill variant="neutral" style={{ fontSize: 9.5, flex: 'none' }}>will be created</Pill>}
+          </div>
+          <DriveSpace space={c.space} />
+
+          {showChoice && (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--tx-2)', marginBottom: 7 }}>
+                You have {plural(movable.length, 'office')} with agent folders elsewhere. What should happen to {movable.length === 1 ? 'it' : 'them'}?
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <WsChoice checked={mode === 'move'} disabled={applying} onSelect={() => setMode('move')} title={toDefault ? 'Move existing agent workspaces back to the default folder' : 'Move existing agent workspaces to the new folder'} badge="Recommended">
+                  Frees up the old drive. Files are copied, checked, and only then removed from the old folder.
+                </WsChoice>
+                <WsChoice checked={mode === 'new-only'} disabled={applying} onSelect={() => setMode('new-only')} title={toDefault ? 'Only use the default folder for new agents' : 'Only use the new folder for new agents'}>
+                  Existing agents stay where they are and keep working. Nothing is moved.
+                </WsChoice>
+              </div>
+            </div>
+          )}
+          {consolidate && (
+            <div style={{ ...S.rowDesc, marginTop: 10 }}>
+              {plural(movable.length, 'office')} still {movable.length === 1 ? 'lives' : 'live'} in an older folder. Files are copied here, checked, and only then removed from the old folder.
+            </div>
+          )}
+          {movable.length === 0 && (
+            <div style={{ ...S.rowDesc, marginTop: 10 }}>
+              No existing agent folders need moving — new agents will simply be created here.
+            </div>
+          )}
+
+          {effMode === 'move' && movable.length > 0 && (
+            <div style={{ marginTop: 10, fontSize: 11, color: 'var(--tx-3)', lineHeight: 1.5 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--tx-2)' }}>
+                <strong style={{ fontWeight: 700 }}>{c.movableBytes != null ? `About ${formatBytes(c.movableBytes)} to move` : 'Size to move unknown'}</strong>
+                {formatSpace(c.space) ? <span style={{ color: 'var(--tx-3)' }}> · {formatBytes(c.space?.free)} free there</span> : null}
+              </div>
+              <div style={{ marginTop: 3 }}>
+                <span style={{ color: 'var(--tx-2)', fontWeight: 600 }}>Moving: </span>
+                {movable.map((o) => (o.bytes != null ? `${o.slug} (about ${formatBytes(o.bytes)})` : o.slug)).join(', ')}
+              </div>
+              {noRoom && (
+                <div role="alert" style={{ display: 'flex', alignItems: 'flex-start', gap: 5, marginTop: 6, padding: '7px 9px', borderRadius: 6, background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', color: 'var(--st-error-bright)', fontSize: 11.5 }}>
+                  <Icon name="warn" size={11} style={{ marginTop: 2 }} />
+                  <span>
+                    Not enough free space on that drive to move {movable.length === 1 ? 'this office' : 'these offices'}.
+                    {' '}Pick a folder on a bigger drive{showChoice ? `, or choose “Only use the ${toDefault ? 'default' : 'new'} folder for new agents”` : ''}.
+                  </span>
+                </div>
+              )}
+              {roomUnknown && (
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, marginTop: 6, color: 'var(--st-warn-ink)' }}>
+                  <Icon name="warn" size={11} style={{ marginTop: 2 }} />
+                  <span>Couldn’t measure everything in time — make sure the new drive has room before moving. If it runs out, nothing is lost: offices that don’t fit stay in the old folder.</span>
+                </div>
+              )}
+              {running.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, marginTop: 5, color: 'var(--st-warn-ink)' }}>
+                  <Icon name="restart" size={11} style={{ marginTop: 2 }} />
+                  <span>
+                    {running.length === 1 ? '1 running agent' : `${running.length} running agents`} will be stopped and restarted automatically
+                    <span style={{ color: 'var(--tx-3)' }}> ({running.map((a) => a.name).join(', ')})</span>.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {applying && (
+            <div style={{ marginTop: 14 }} role="status" aria-live="polite">
+              <div style={{ height: 6, borderRadius: 3, background: 'var(--st-track)', boxShadow: 'inset 0 0 0 1px var(--bd-1)', overflow: 'hidden', position: 'relative' }}>
+                {prog.frac == null ? (
+                  <span className="ad-indet" style={{ position: 'absolute', top: 0, bottom: 0, width: '30%', background: 'var(--accent)', borderRadius: 3 }} />
+                ) : (
+                  <span style={{ display: 'block', height: '100%', width: `${Math.max(2, prog.frac * 100)}%`, background: 'var(--accent)', borderRadius: 3, transition: 'width .3s ease' }} />
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 6 }}>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: 'var(--tx-2)', overflowWrap: 'anywhere' }}>{prog.text}</span>
+                {prog.step && <span style={{ flex: 'none', fontSize: 10.5, fontWeight: 600, color: 'var(--tx-4)', fontFeatureSettings: 'var(--fvn-tabular)' }}>{prog.step}</span>}
+              </div>
+              {prog.sub && <div style={{ marginTop: 2, fontSize: 10.5, color: 'var(--tx-5)', overflowWrap: 'anywhere' }}>{prog.sub}</div>}
+            </div>
+          )}
+
+          {resultInPanel && result && <WsResultView r={result} onDismiss={() => setResult(null)} />}
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
+            {applying ? (
+              // Busy, not "disabled": a readable label + spinner from the very first
+              // frame, inert (aria-disabled, no click) — and no Cancel while files move.
+              <Button size="sm" variant="secondary" aria-disabled aria-busy onClick={() => undefined} style={{ cursor: 'progress', color: 'var(--tx-1)' }}>
+                <Icon name="spinner" size={11} className="ad-spin" />
+                {effMode === 'move' ? 'Moving… keep the app open' : 'Switching…'}
+              </Button>
+            ) : (
+              <>
+                <Button size="sm" variant="primary" onClick={() => void apply()} disabled={noRoom} title={noRoom ? 'Not enough free space on that drive for a move' : undefined}>
+                  {primaryLabel}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => { setCand(null); setResult(null) }}>
+                  Cancel
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* older roots still holding offices ("only new agents" was chosen before) */}
+      {info && info.legacyRoots.length > 0 && !cand && (
+        <div style={{ marginTop: 12, fontSize: 11, color: 'var(--tx-3)', lineHeight: 1.5 }}>
+          <div style={{ fontWeight: 600, color: 'var(--tx-2)' }}>Older folders still in use:</div>
+          {info.legacyRoots.map((r) => {
+            const n = officesIn(r)
+            return (
+              <div key={r} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: 3 }}>
+                <Icon name="folder" size={11} color="var(--tx-dim)" />
+                <TailPath path={r} style={{ fontSize: 10.5, flex: '0 1 auto' }} />
+                {n > 0 && <span style={{ flex: 'none', color: 'var(--tx-5)' }}>· {plural(n, 'office')}</span>}
+              </div>
+            )
+          })}
+          <div style={{ color: 'var(--tx-5)', marginTop: 4 }}>
+            Some existing agents still live here and keep working as before.{' '}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void begin(info.root, 'legacy')}
+              style={{ padding: 0, background: 'transparent', border: 'none', color: 'var(--accent)', fontSize: 11, fontWeight: 600, cursor: busy ? 'default' : 'pointer' }}
+            >
+              {checking === 'legacy' ? 'Checking…' : 'Move them into the current folder…'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

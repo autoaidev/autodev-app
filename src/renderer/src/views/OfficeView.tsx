@@ -14,6 +14,8 @@ import { EventsPanel } from '../components/office/EventsPanel'
 import { OfficeRoom } from '../components/office/OfficeRoom'
 import { OfficeChat } from '../components/office/OfficeChat'
 import { SignInForm } from '../components/office/SignInForm'
+import { OfficeTargetLine, NewOfficeFolderHint, ChangeFolderLink } from '../components/office/OfficeTargetLine'
+import { isWorkspaceFolderError, localizeHint } from '../lib/workspace'
 import {
   OfficeAgent,
   OfficeGroup,
@@ -28,6 +30,7 @@ import {
 import * as officeService from '../services/officeService'
 import * as localLoopsService from '../services/localLoopsService'
 import * as termRegistry from '../services/termRegistry'
+import { onPathRemap } from '../services/pathRemap'
 import { useAgents } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
 import { useAdvancedMode } from '../services/advancedMode'
@@ -139,6 +142,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // ── spawn / operate (progress + action-level errors) ──
   const [operatingId, setOperatingId] = useState('')
   const [spawningOffice, setSpawningOffice] = useState('')
+  // Bumped after a spawn / remove so the "Agents will be created in …" strip re-reads
+  // (folder now exists, free space changed).
+  const [targetRev, setTargetRev] = useState(0)
   const [stoppingOffice, setStoppingOffice] = useState('')
   // Destructive "Remove office" busy flag — kept separate from stoppingOffice so a
   // remove-in-flight never wedges the Stop-all button (and vice-versa).
@@ -148,6 +154,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // keep-alive notices come from officeService (`listError`) and the reap notice from
   // termRegistry (`notice`); all three share the rail's error box.
   const [actionErr, setActionErr] = useState('')
+  // Create-office failure, shown inline at the Create button (e.g. the workspace
+  // folder's drive isn't connected) instead of in the rail's connection box.
+  const [createErr, setCreateErr] = useState('')
 
   // ── new office (inline) ──
   const [showNewOffice, setShowNewOffice] = useState(false)
@@ -188,6 +197,33 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const live = new Set(allTerms.filter((t) => t.kind === 'log' && t.path).map((t) => t.path as string))
     for (const p of logsRef.current.keys()) if (!live.has(p)) logsRef.current.delete(p)
   }, [allTerms, office.agents])
+
+  // Explicit old→new map from a workspace-folder move (authoritative; the registry
+  // re-points the panes itself) — carry each log's text over to its new key so the
+  // pane keeps its history above the restarted loop's output.
+  useEffect(() => onPathRemap((map) => {
+    for (const { from, to } of map) {
+      const old = logsRef.current.get(from)
+      if (old == null) continue
+      logsRef.current.set(to, old + (logsRef.current.get(to) || ''))
+      logsRef.current.delete(from)
+    }
+    logListeners.current.forEach((cb) => cb())
+  }), [])
+
+  // Fallback when no explicit map arrived: after a workspace-folder move (Settings) the office loops restart in NEW folders.
+  // Re-point any open log pane at its character's current tracked path (matched by
+  // office slug + office agent id) so the restarted loop's output keeps streaming
+  // instead of the pane freezing on the old folder's "loop exited" line.
+  const trackedAgents = useAgents()
+  useEffect(() => {
+    const byKey = new Map<string, string>()
+    for (const a of trackedAgents) {
+      if (a.officeSlug && a.officeAgentId) byKey.set(`${a.officeSlug.toLowerCase()}\u0000${a.officeAgentId.toLowerCase()}`, a.path)
+    }
+    if (!byKey.size) return
+    termRegistry.retargetLogs((slug, agentId) => byKey.get(`${slug.toLowerCase()}\u0000${String(agentId).toLowerCase()}`))
+  }, [trackedAgents])
 
   // ── IMMEDIATE local working signal ───────────────────────────────────────
   // The office character grid is fed by the 8s office-presence poll (office.agents),
@@ -727,7 +763,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       const msg = String((e as Error)?.message ?? e)
       if (isAuthError(msg)) handleAuthExpiry()
       else setActionErr(msg)
-    } finally { setSpawningOffice('') }
+    } finally { setSpawningOffice(''); setTargetRev((n) => n + 1) }
   }, [spawningOffice, handleAuthExpiry])
 
   const stopOffice = useCallback(async (g: OfficeGroup) => {
@@ -774,6 +810,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       setSpawnedOffices((prev) => { const n = new Set(prev); n.delete(g.slug); return n })
       termRegistry.closeLogsForOffice(g.slug)
       actions.toast(`Removed ${r.removed} workspace${r.removed === 1 ? '' : 's'}`)
+      setTargetRev((n) => n + 1)
       void officeService.refresh()
     } catch (e) {
       const msg = String((e as Error)?.message ?? e)
@@ -831,6 +868,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const name = newOfficeName.trim()
     if (!name || creatingOffice) return
     setCreatingOffice(true)
+    setCreateErr('')
     try {
       const desc = newOfficeDesc.trim()
       const r = (await window.api.officeCreateOffice(name, desc)) as { ok?: boolean; office?: { slug: string; id: number }; error?: string }
@@ -855,8 +893,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         await officeService.refresh()
         if (r.office.slug) { setSelectedSlug(r.office.slug); setOfficeTab('team') }
         actions.toast(seeded ? `Office “${name}” created with a starter team` : `Office “${name}” created — add its first agent`)
-      } else setActionErr(r?.error || 'Could not create the office')
-    } catch (e) { setActionErr(String((e as Error)?.message ?? e)) }
+      } else setCreateErr(r?.error || 'Could not create the office')
+    } catch (e) { setCreateErr(String((e as Error)?.message ?? e)) }
     finally { setCreatingOffice(false) }
   }, [newOfficeName, newOfficeDesc, genStarter, creatingOffice, actions])
 
@@ -1096,11 +1134,21 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   <span style={{ display: 'block', color: 'var(--tx-dim)' }}>Otherwise the office starts empty. Uses your description, or the office name.</span>
                 </span>
               </label>
+              <NewOfficeFolderHint onOpenSettings={() => actions.navigate('settings')} />
+              {createErr && (
+                <div role="alert" style={{ fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)', lineHeight: 1.45 }}>
+                  <Icon name="warn" size={11} style={{ verticalAlign: '-1px', marginRight: 4 }} />
+                  {localizeHint(createErr)}
+                  {isWorkspaceFolderError(createErr) && (
+                    <> <ChangeFolderLink onNavigate={() => actions.navigate('settings')} /></>
+                  )}
+                </div>
+              )}
               <div style={{ display: 'flex', gap: 6 }}>
                 <Button variant="primary" size="sm" type="submit" disabled={creatingOffice || !newOfficeName.trim()}>
                   {creatingOffice ? (genStarter ? 'Creating & generating…' : 'Creating…') : 'Create office'}
                 </Button>
-                <Button variant="secondary" size="sm" type="button" disabled={creatingOffice} onClick={() => { setShowNewOffice(false); setNewOfficeDesc(''); setGenStarter(false) }}>
+                <Button variant="secondary" size="sm" type="button" disabled={creatingOffice} onClick={() => { setShowNewOffice(false); setNewOfficeDesc(''); setGenStarter(false); setCreateErr('') }}>
                   Cancel
                 </Button>
               </div>
@@ -1111,11 +1159,20 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         <div style={{ flex: 1, overflow: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
           {boxErr && (
             <div role="alert" style={{ padding: '9px 11px', background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', borderRadius: 'var(--r-card)', color: 'var(--st-error-bright)', fontSize: 'var(--fs-meta)' }}>
-              {boxErr}
-              <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
-                <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
-                <Button variant="secondary" size="sm" danger onClick={onReconnect}>Reconnect</Button>
-              </div>
+              {localizeHint(boxErr)}
+              {isWorkspaceFolderError(boxErr) ? (
+                // A workspace-folder problem (drive unplugged, folder unusable) — the fix
+                // is in Settings, not a reconnect.
+                <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, fontSize: 'var(--fs-desc)' }}>
+                  <ChangeFolderLink onNavigate={() => actions.navigate('settings')} strong />
+                  <Button variant="ghost" size="sm" onClick={() => setActionErr('')}>Dismiss</Button>
+                </div>
+              ) : (
+                <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
+                  <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
+                  <Button variant="secondary" size="sm" danger onClick={onReconnect}>Reconnect</Button>
+                </div>
+              )}
             </div>
           )}
           {office.loading && !office.loaded && <div style={{ padding: 16, fontSize: 'var(--fs-meta)', color: 'var(--tx-4)' }}>Loading…</div>}
@@ -1315,6 +1372,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               )}
             </div>
 
+            {/* Where this office's agent folders are / will be created (+ free space),
+                shown BEFORE Connect/Spawn creates them, with a link to change it. */}
+            <OfficeTargetLine
+              slug={selectedGroup.slug}
+              visible={visible}
+              refreshKey={`${targetRev}:${online}`}
+              error={isWorkspaceFolderError(actionErr) ? actionErr : ''}
+              onOpenSettings={() => actions.navigate('settings')}
+            />
+
             {/* team management toolbar — bulk-select + the two single-office actions
                 (Add one character, Set model across the selection). A Team-view concern. */}
             <div
@@ -1423,6 +1490,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   onRename={() => { setFocusedId(a.id); setRenameCharId(a.id) }}
                   onDelete={() => setDeleteCharId(a.id)}
                   onOpenFolder={() => void openCharFolder(a)}
+                  onDiskUsage={(opts) => window.api.characterDiskUsage(a.officeSlug, a.slug, a.id, opts)}
+                  onResolveDir={() => window.api.characterWorkspaceDir(a.officeSlug, a.slug, a.id)}
                   modelLabel={modelNameFor(a)}
                   selectable={advanced}
                   checked={bulkSelected.has(a.id)}

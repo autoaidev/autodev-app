@@ -577,13 +577,18 @@ export async function connect(
  * the intent). Kept separate so a logout can never silently SIGKILL a live shell.
  */
 export async function disconnect(): Promise<void> {
+  // The main process always drops the token + office keys immediately (folder
+  // clean-up may be deferred while a workspace move runs); surface any failure
+  // instead of silently showing a clean sign-out.
+  let err = ''
   try {
-    await api().officeLogout()
-  } catch {
-    /* ignore */
+    const r = (await api().officeLogout()) as { error?: unknown } | boolean | null
+    if (r && typeof r === 'object' && typeof r.error === 'string' && r.error) err = r.error
+  } catch (e) {
+    err = `Signing out failed — ${String((e as Error)?.message ?? e)}`
   }
   optimisticChars.clear()
-  emit({ connected: false, agents: [], offices: [], officeMeta: [], loaded: false, listError: '', authError: '' })
+  emit({ connected: false, agents: [], offices: [], officeMeta: [], loaded: false, listError: '', authError: err })
 }
 
 /**

@@ -9,6 +9,7 @@ import { resolveCliJs, nodeRunner } from './cli'
 import { killTree } from './killTree'
 import { reapGrokLeader } from './leaderStop'
 import { getAlwaysOpenSessions } from './appSettings'
+import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
 
 // Activity is defined (and unit-tested) in the pure ./hookActivity module; re-export
@@ -302,7 +303,7 @@ export interface AgentState {
   officeColor?: string
   /** This tracked row is an office character being OPERATED locally — an
    *  interactive "Connect & operate" PTY running in an app-owned office scratch
-   *  dir (`~/.autodev-app/offices/…`), NOT a normal loop workspace. The Agents tab
+   *  dir (`<workspace root>/<office>/<agent>`, see workspaceRoot.ts), NOT a normal loop workspace. The Agents tab
    *  guards the destructive folder-delete Remove for these and maps stop to
    *  closing the Operate session instead of spawning/killing a loop. Ephemeral:
    *  the row is registered when operate() runs and de-registered when the PTY exits. */
@@ -501,32 +502,104 @@ export class AgentManager extends EventEmitter {
   }
 
   // --- office-operate tracking (Change 1) ----------------------------------
-  /** The offices scratch ROOT (`~/.autodev-app/offices`) — every locally-operated
-   *  office character's scratch dir lives under here. */
-  private _officesRoot(): string { return join(homedir(), '.autodev-app', 'offices') }
+  /**
+   * Office slugs that have a LOCAL workspace dir on THIS machine — a non-empty
+   * `<root>/<slug>` under ANY known workspace root (the current root, legacy roots
+   * still holding offices, and the default `~/.autodev-app/offices`; see
+   * workspaceRoot.ts) — i.e. an office this app has already spawned or operated
+   * here, so it has a genuine on-disk footprint. The office rail uses this to keep
+   * "On this machine" truthful: offices are account-wide, so an OFFLINE account
+   * office with no local dir (and no live/tracked loop) is NOT actually here — it's
+   * merely spawnable here — and belongs in a separate rail section. Only non-empty
+   * slug dirs count. Best-effort: [] when no root is readable.
+   */
+  async listLocalOfficeSlugs(): Promise<string[]> {
+    // Async + time-boxed per root (an unplugged / unreachable network root must
+    // never stall this polled call or the main process).
+    try { return (await listLocalOfficesAsync()).map((o) => o.slug) } catch { return [] }
+  }
 
   /**
-   * Office slugs that have a LOCAL workspace dir on THIS machine
-   * (`~/.autodev-app/offices/<slug>`) — i.e. an office this app has already spawned
-   * or operated here, so it has a genuine on-disk footprint. The office rail uses
-   * this to keep "On this machine" truthful: offices are account-wide, so an OFFLINE
-   * account office with no local dir (and no live/tracked loop) is NOT actually here
-   * — it's merely spawnable here — and belongs in a separate rail section, not under
-   * "On this machine". Only non-empty slug dirs count (a bare dir with no agent
-   * scratch inside is treated as absent). Best-effort: [] when the root is missing or
-   * unreadable, and non-Linux hosts that never spawn locally simply get [].
+   * Re-base every tracked path under `from` onto `to` after a workspace move (the
+   * office folder now lives at `to`). Drops watchers/caches keyed by the old path,
+   * persists the registry and re-watches the new paths. Returns how many changed.
    */
-  listLocalOfficeSlugs(): string[] {
-    const root = this._officesRoot()
-    try {
-      if (!existsSync(root)) return []
-      return readdirSync(root, { withFileTypes: true })
-        .filter((d) => d.isDirectory())
-        .map((d) => d.name)
-        .filter((name) => {
-          try { return readdirSync(join(root, name)).length > 0 } catch { return false }
-        })
-    } catch { return [] }
+  remapPaths(from: string, to: string): number {
+    // A loop child of ours keeps its OLD path in its exit-handler closure — re-keying
+    // it would orphan state. The move stops everything first, so this is an invariant.
+    for (const p of this._procs.keys()) {
+      if (isSameOrInside(p, from)) throw new Error(`a loop is still running in ${p}`)
+    }
+    let n = 0
+    this._paths = this._paths.map((p) => {
+      const next = rebasePath(p, from, to)
+      if (next === null) return p
+      this._unwatch(p)
+      this._extPidCache.delete(p)
+      this._lastExit.delete(p)
+      this._streamState.delete(p)
+      const t = this._retryTimers.get(p)
+      if (t) { clearTimeout(t); this._retryTimers.delete(p) }
+      this._crashRetries.delete(p)
+      this._spawnedAt.delete(p)
+      this._intentionalStop.delete(p)
+      const op = this._operating.get(p)
+      if (op) { this._operating.delete(p); this._operating.set(next, op) }
+      n++
+      return next
+    })
+    if (n) {
+      this._paths = [...new Set(this._paths)]
+      this._scanCache = null
+      this._save()
+      for (const p of this._paths) this._watch(p)
+      this.emit('changed')
+    }
+    return n
+  }
+
+  /** Drop the fs watchers for every tracked path under `dir` (a Windows directory
+   *  watch handle can block renaming/deleting the folder during a workspace move).
+   *  `resumeWatching()` re-arms them (idempotent). */
+  suspendWatchingUnder(dir: string): void {
+    for (const p of this._paths) {
+      if (!isSameOrInside(p, dir)) continue
+      const w = this._watchers.get(p)
+      if (w) { try { w.close() } catch { /* ignore */ } this._watchers.delete(p) }
+    }
+  }
+
+  resumeWatching(): void { for (const p of this._paths) this._watch(p) }
+
+  // ── workspace-move guard ───────────────────────────────────────────────────
+  /** Office dirs currently being moved. While a path is under one, nothing may
+   *  start/stop/write into it (start, stop marker, messages, MCP, attachments,
+   *  folder delete) — the copy/swap must see a quiet tree. */
+  private _moving: string[] = []
+  beginMove(dir: string): void { if (!this._moving.some((d) => isSameOrInside(d, dir) && isSameOrInside(dir, d))) this._moving.push(dir) }
+  endMove(dir: string): void { this._moving = this._moving.filter((d) => !(isSameOrInside(d, dir) && isSameOrInside(dir, d))) }
+  endAllMoves(): void { this._moving = [] }
+  isMoving(path: string): boolean { return !!path && this._moving.some((d) => isSameOrInside(path, d)) }
+  private static readonly MOVING_ERR = 'This agent’s folder is being moved to the new workspace folder — try again when that finishes.'
+
+  /** Cancel pending crash-retry timers for EVERY tracked path under `dir` (not
+   *  only running ones) so nothing auto-restarts into an office mid-move. */
+  cancelRetriesUnder(dir: string): void {
+    for (const p of this._paths) {
+      if (!isSameOrInside(p, dir)) continue
+      const t = this._retryTimers.get(p)
+      if (t) { clearTimeout(t); this._retryTimers.delete(p) }
+      this._crashRetries.delete(p)
+    }
+  }
+
+  /** Local truth, bypassing the /proc caches: our own child OR an external
+   *  `autodev start` loop whose cwd is this workspace. Used by the workspace move to
+   *  wait until a stopped loop is really gone. */
+  isRunningFresh(path: string): boolean {
+    if (this._procs.has(path)) return true
+    this._extPidCache.delete(path)
+    return this._externalPids(path, true).length > 0
   }
 
   /** True when `path` is currently tracked as a locally-operated office character. */
@@ -593,6 +666,12 @@ export class AgentManager extends EventEmitter {
     if (resolved === '/' || forbidden.has(resolved) || resolved.split(sep).filter(Boolean).length < 2) {
       return { error: 'Refusing to delete a filesystem or home root.' }
     }
+    // Never wipe a whole workspace root (custom or default) — only folders inside it.
+    // Never wipe a workspace root (custom or default) or any folder that CONTAINS one.
+    if (knownWorkspaceRoots().some((r) => isSameOrInside(r, resolved))) {
+      return { error: 'Refusing to delete the workspace folder itself.' }
+    }
+    if (this.isMoving(p)) return { error: AgentManager.MOVING_ERR }
     // SAFETY (Change 1): never folder-delete a locally-operated office character's
     // scratch dir — that would nuke the app-owned office scratch tree out from
     // under a live Operate session. The Agents tab hides Remove for these, but
@@ -1309,6 +1388,7 @@ export class AgentManager extends EventEmitter {
 
   // --- loop control --------------------------------------------------------
   async start(path: string, provider?: string, isRetry = false): Promise<{ ok: true; alreadyRunning?: boolean } | { error: string }> {
+    if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
     // A locally-operated office character (Change 1) is driven by its Operate PTY,
     // not an `autodev start` loop — never spawn a second loop in its scratch dir
     // (that would fight the operate session for the same office slug). It is always
@@ -1368,7 +1448,14 @@ export class AgentManager extends EventEmitter {
     // never leaks. When the toggle is OFF (or non-grok) the var is absent → the
     // CLI's default no-leader behavior, byte-for-byte unchanged.
     const leaderEnv = this._leaderMode(path, provider) ? { AUTODEV_GROK_LEADER: '1' } : {}
-    const child = spawn(cmd, args, { cwd: path, env: { ...baseEnv, ...leaderEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
+    // AUTODEV_WORKSPACE_ROOT: the effective workspace root (custom or default), so
+    // anything the loop spawns that resolves `<root>/<office-slug>` agrees with
+    // the app's resolver (workspaceRoot.ts) — same value mirrored into the CLI's
+    // ~/.autodev/config.json for terminal `autodev office`.
+    // Only when a CUSTOM root is set — default users' loop env is unchanged.
+    const custom = isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot()
+    const rootEnv: Record<string, string> = custom ? { AUTODEV_WORKSPACE_ROOT: custom } : {}
+    const child = spawn(cmd, args, { cwd: path, env: { ...baseEnv, ...leaderEnv, ...rootEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
     this._procs.set(path, child)
     this._spawnedAt.set(path, Date.now())
     const onData = (buf: Buffer) => {
@@ -1494,6 +1581,9 @@ export class AgentManager extends EventEmitter {
    * opts) is a FULL teardown: it also reaps the leader via `autodev leader-stop`.
    */
   stop(path: string, opts?: { keepLeader?: boolean }): void {
+    // Mid-move the office is already fully stopped by the move itself; a stray stop
+    // must not write markers into a tree that is being copied/swapped.
+    if (this.isMoving(path)) return
     // A locally-operated office character (Change 1) has no `autodev start` loop to
     // stop — its lifecycle is the Operate PTY, killed by the office:operate/pty
     // wiring in the main process (which calls endOperate on exit). Do NOT write a
@@ -1646,6 +1736,9 @@ export class AgentManager extends EventEmitter {
   private _stopMarkerPath(path: string): string { return join(path, '.autodev', 'stopped') }
 
   private _markUserStopped(path: string): void {
+    // Never resurrect a folder that's gone (e.g. an office that was just moved —
+    // mkdir here would leave a ghost office at the old location).
+    if (!existsSync(path) || this.isMoving(path)) return
     try {
       const p = this._stopMarkerPath(path)
       mkdirSync(join(path, '.autodev'), { recursive: true })
@@ -1690,6 +1783,7 @@ export class AgentManager extends EventEmitter {
    * on it the next time it's started. (A task is a single `- [ ] …` line.)
    */
   sendMessage(path: string, text: string): { ok: true } | { error: string } {
+    if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
     const msg = String(text ?? '').replace(/\r?\n+/g, ' ').trim()
     if (!msg) return { error: 'Message is empty.' }
     if (!existsSync(join(path, '.autodev', 'settings.json')) && !existsSync(join(path, 'TODO.md'))) {
@@ -1728,6 +1822,7 @@ export class AgentManager extends EventEmitter {
    * workspace's `attachments/` dir before any bytes are written.
    */
   saveAttachment(path: string, filename: string, dataBase64: string): { ok: true; relPath: string } | { error: string } {
+    if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
     if (!existsSync(join(path, '.autodev', 'settings.json')) && !existsSync(join(path, 'TODO.md'))) {
       return { error: 'Not an AutoDev workspace.' }
     }
@@ -1773,6 +1868,7 @@ export class AgentManager extends EventEmitter {
 
   /** Write the workspace's .mcp.json (validates JSON first). Restart to apply. */
   writeMcp(path: string, content: string): { ok: true } | { error: string } {
+    if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
     try { JSON.parse(content) } catch (e: any) { return { error: 'Invalid JSON: ' + (e?.message ?? '') } }
     try {
       writeFileSync(join(path, '.mcp.json'), content, 'utf8')

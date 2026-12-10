@@ -61,6 +61,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 import type { OpenTerm } from '../TerminalTabs'
 import { providerToCommand } from '../components/office/officeTypes'
 import type { OfficeAgent } from '../components/office/officeTypes'
+import { remapPath, type PathRemap } from '../lib/workspace'
 
 /**
  * Consecutive polls an office owning a live Operate PTY must be absent from the
@@ -352,6 +353,63 @@ export function setActiveTerm(id: string): void {
 }
 
 /** Mark a term's PTY as exited (its pane stays mounted; TerminalTabs greys it). */
+/**
+ * Point existing log panes at new workspace paths (after a workspace-folder move the
+ * same office character's loop restarts under a different folder). `pathFor` maps a
+ * log term (office slug + agent id) to its CURRENT tracked path, or undefined to
+ * leave it. A retargeted pane is un-ended so the restarted loop's output shows.
+ */
+export function retargetLogs(pathFor: (officeSlug: string, agentId: string) => string | undefined): void {
+  let changed = false
+  const revived: string[] = []
+  const next = terms.map((t) => {
+    if (t.kind !== 'log' || !t.path) return t
+    const slug = ownerSlug(t.id)
+    if (!slug) return t
+    const p = pathFor(slug, t.agentId)
+    if (!p || p === t.path) return t
+    changed = true
+    revived.push(t.id)
+    return { ...t, path: p }
+  })
+  if (!changed) return
+  terms = next
+  dropEnded(revived)
+  emit()
+}
+
+/**
+ * Apply an explicit old→new path map from a workspace-folder move (authoritative —
+ * no office presence needed): log panes follow their loop's new folder (and are
+ * un-ended so the restarted loop's output shows); Operate panes' recorded cwd
+ * follows too (display + any re-open). Exact path match first, then parent folder.
+ */
+export function remapPaths(map: readonly PathRemap[]): void {
+  if (!map.length) return
+  let changed = false
+  const revived: string[] = []
+  const next = terms.map((t) => {
+    if (t.kind === 'log' && t.path) {
+      const p = remapPath(t.path, map)
+      if (!p || p === t.path) return t
+      changed = true
+      revived.push(t.id)
+      return { ...t, path: p }
+    }
+    if (t.kind === 'pty' && t.cwd) {
+      const c = remapPath(t.cwd, map)
+      if (!c || c === t.cwd) return t
+      changed = true
+      return { ...t, cwd: c }
+    }
+    return t
+  })
+  if (!changed) return
+  terms = next
+  dropEnded(revived)
+  emit()
+}
+
 export function markEnded(id: string): void {
   if (endedIds.has(id)) return
   endedIds = new Set(endedIds).add(id)

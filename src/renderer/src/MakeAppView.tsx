@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useCallback } from 'react'
+import { Fragment, useEffect, useRef, useState, useCallback } from 'react'
 import OfficeSelector from './OfficeSelector'
 import FileBrowserCheckbox from './FileBrowserCheckbox'
 import { SignInForm } from './components/office/SignInForm'
@@ -7,6 +7,8 @@ import { InfoTip, Button, Pill, Icon } from '@renderer/ui'
 import { useAppActions } from '@renderer/services/appActions'
 import { useCliStatus } from '@renderer/services/cliStatus'
 import { useAgents } from '@renderer/services/agentStore'
+import { FreeSpaceText, ChangeFolderLink } from './components/office/OfficeTargetLine'
+import { samePath, joinPath, spaceWarning, spaceLevel, spaceColor, isWorkspaceFolderError, localizeHint, type OfficeTarget, type DiskSpace } from '@renderer/lib/workspace'
 import { PROVIDER_GROUPS, modelKeyFor, useModelCatalog, modelsForFamily, slugify, providerAuthFor, fetchDefaultModels, defaultModelFor } from '@renderer/lib/providers'
 
 interface RosterAgent { id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; personality?: string; skills?: string[] }
@@ -116,6 +118,19 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   const [office, setOffice] = useState<{ slug: string; id: number; name: string } | null>(null)
   const [edits, setEdits] = useState<AgentEdit[] | null>(null)
   const [folder, setFolder] = useState(initialFolder ?? '')
+  // Where the selected office's agents live under the configured workspace root
+  // (Settings → Workspace folder). When the folder field is empty we prefill it with
+  // this, so generated agents land in the same <root>/<office>/<agent> folders that
+  // ⚡ Spawn office uses — on the drive the user chose. `autoFolderRef` remembers the
+  // value WE filled so switching office can update it without clobbering a folder
+  // the user picked or typed.
+  const [officeTarget, setOfficeTarget] = useState<OfficeTarget | null>(null)
+  // Free space on the drive of whatever folder is typed/picked (debounced lookup).
+  const [anySpace, setAnySpace] = useState<{ path: string; space: DiskSpace | null } | null>(null)
+  // Bumped when the workspace folder changes in Settings → re-read the office target.
+  const [rootRev, setRootRev] = useState(0)
+  useEffect(() => window.api.onWorkspaceRootChanged(() => setRootRev((n) => n + 1)), [])
+  const autoFolderRef = useRef('')
   const [sharedFolder, setSharedFolder] = useState(false) // Bug 2: one folder, all agents in a single .mcp.json
   const [fileBrowser, setFileBrowser] = useState(false)   // enable the office file-browser for EVERY spawned agent (both modes)
   const [spawning, setSpawning] = useState(false)
@@ -255,6 +270,48 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     }
   }, [initialFolder])
 
+  // Resolve the selected office's target folder (+ free space) and prefill the
+  // folder field when it's empty (or still holds our previous prefill). Never
+  // overrides an explicit initialFolder or a user-chosen folder.
+  useEffect(() => {
+    let alive = true
+    if (!office?.slug) {
+      setOfficeTarget(null)
+      // Leaving the office path: drop our office-folder prefill (keep anything typed).
+      if (autoFolderRef.current) {
+        const prev = autoFolderRef.current
+        autoFolderRef.current = ''
+        setFolder((f) => (f === prev ? '' : f))
+      }
+      return () => { alive = false }
+    }
+    void window.api.workspaceOfficeTarget(office.slug).then((t) => {
+      if (!alive) return
+      setOfficeTarget(t)
+      if (initialFolder) return
+      setFolder((f) => {
+        if (f.trim() && f !== autoFolderRef.current) return f
+        autoFolderRef.current = t.dir
+        return t.dir
+      })
+    }).catch(() => { if (alive) setOfficeTarget(null) })
+    return () => { alive = false }
+  }, [office?.slug, initialFolder, rootRev])
+
+  // Free space for ANY folder in the field (not just the office's), looked up after
+  // typing settles. The office's own folder already carries its space.
+  useEffect(() => {
+    const f = folder.trim()
+    if (!f || (officeTarget && samePath(f, officeTarget.dir))) return
+    let alive = true
+    const t = window.setTimeout(() => {
+      window.api.workspaceDiskSpace(f)
+        .then((space) => { if (alive) setAnySpace({ path: f, space }) })
+        .catch(() => { if (alive) setAnySpace({ path: f, space: null }) })
+    }, 400)
+    return () => { alive = false; window.clearTimeout(t) }
+  }, [folder, officeTarget])
+
   // Seed the login form's base/email from the shared office session (the
   // composable owns `connected`; this only fills in display defaults).
   useEffect(() => {
@@ -351,6 +408,13 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // The single-shared-folder toggle only makes sense when the roster agents are
   // office characters (they carry the id/slug + MCP key we wire into .mcp.json).
   const canShareFolder = !!office
+  // The folder field holds the office's own folder under the workspace root.
+  const intoOfficeTarget = !!officeTarget && !!folder.trim() && samePath(folder, officeTarget.dir)
+  // Free space for the folder field: known for the office folder, or anything inside
+  // the workspace root (same drive). Unknown for arbitrary folders elsewhere.
+  const folderSpace = intoOfficeTarget
+    ? officeTarget?.space ?? null
+    : anySpace && folder.trim() && anySpace.path === folder.trim() ? anySpace.space : null
   const shareMode = sharedFolder && canShareFolder
 
   // Spawn the edited roster into the chosen folder. Two modes:
@@ -410,7 +474,12 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     const fails: string[] = [] // capture the first stderr/error per failed agent (no silent `continue`)
     for (let i = 0; i < edits.length; i++) {
       const e = edits[i]
-      const path = `${folder.replace(/\/+$/, '')}/${slugify(e.name, i)}`
+      // In the office's own folder, name each workspace by the character's slug so
+      // it's the exact folder ⚡ Spawn office uses (<root>/<office>/<agent>); any
+      // other folder keeps the name-based layout.
+      const path = intoOfficeTarget && e.slug
+        ? joinPath(folder, e.slug)
+        : `${folder.replace(/\/+$/, '')}/${slugify(e.name, i)}`
       const args = ['init', path, '--provider', e.provider]
       if (e.name.trim()) args.push('--session-name', e.name.trim())
       const r = await window.api.runCli(args)
@@ -465,7 +534,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     setSpawnMsg(run
       ? `Spawned ${ok}/${edits.length}${connectedNote}, started ${started} agent${started === 1 ? '' : 's'} into ${cleanFolder}. ${where} They’re running in your sidebar.`
       : `Spawned ${ok}/${edits.length}${connectedNote} agent${edits.length === 1 ? '' : 's'} into ${cleanFolder}. ${where} They’re in your sidebar — Start them there.`)
-  }, [edits, folder, office, shareMode, fileBrowser, cliMissing])
+  }, [edits, folder, office, shareMode, fileBrowser, cliMissing, intoOfficeTarget])
 
   // After a shared-folder wire, register that ONE folder as a single startable
   // workspace in the left sidebar. `autodev init` only writes TODO.md +
@@ -646,7 +715,12 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
           </div>
         </div>
 
-        {err && <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 'var(--fs-desc)', margin: '10px 0 0' }}>{err}</div>}
+        {err && (
+          <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 'var(--fs-desc)', margin: '10px 0 0', lineHeight: 1.5 }}>
+            {localizeHint(err)}
+            {isWorkspaceFolderError(err) && <> <ChangeFolderLink onNavigate={() => app.navigate('settings')} strong /></>}
+          </div>
+        )}
 
         {!edits && (
           <Button variant="primary" block style={{ marginTop: 12 }} disabled={creating || (blankMode && !desc.trim())} onClick={make}>
@@ -730,6 +804,45 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                   <input className="makeapp-input" value={folder} onChange={(e) => { setFolder(e.target.value); setWired(false) }} placeholder="/path/to/folder" style={{ ...inp, margin: 0, flex: 1 }} disabled={spawning} />
                   <Button variant="secondary" onClick={pickFolder} disabled={spawning}>Browse</Button>
                 </div>
+                {/* Where this lands + free space there, BEFORE anything is created. */}
+                {(intoOfficeTarget || folderSpace || (officeTarget && folder.trim() && !intoOfficeTarget)) && (
+                  <div style={{ marginTop: 6, fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
+                    {intoOfficeTarget ? (
+                      <>
+                        {shareMode ? 'This office’s folder inside your workspace folder' : 'This office’s folder — each agent gets its own sub-folder inside'}
+                        <FreeSpaceText space={folderSpace} />
+                        {' · '}
+                        <ChangeFolderLink onNavigate={() => app.navigate('settings')} label="Change in Settings" />
+                      </>
+                    ) : (
+                      <>
+                        {folderSpace ? <FreeSpaceText space={folderSpace} prefix="" /> : null}
+                        {officeTarget && folder.trim() && (
+                          <>
+                            {folderSpace ? ' · ' : ''}
+                            <button
+                              type="button"
+                              disabled={spawning}
+                              onClick={() => { autoFolderRef.current = officeTarget.dir; setFolder(officeTarget.dir); setWired(false) }}
+                              title={officeTarget.dir}
+                              style={{ padding: 0, background: 'transparent', border: 'none', color: 'var(--accent)', fontFamily: 'var(--font-sans)', fontSize: 'inherit', fontWeight: 600, cursor: spawning ? 'default' : 'pointer' }}
+                            >
+                              Use the office’s folder instead
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+                    {spaceLevel(folderSpace) === 'low' || spaceLevel(folderSpace) === 'critical' ? (
+                      <div style={{ color: spaceColor(spaceLevel(folderSpace)), marginTop: 2 }}>
+                        {spaceWarning(folderSpace)}{' '}
+                        {intoOfficeTarget
+                          ? <ChangeFolderLink onNavigate={() => app.navigate('settings')} strong label="Use another drive" />
+                          : 'Browse to a folder on another drive.'}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
                 {/* A1: quick-pick a folder that already houses a team (local office),
                     so you can spawn the new agents right alongside an existing one
                     without retyping the path. Sourced from the fleet (agentStore). */}
@@ -814,7 +927,8 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                       lineHeight: 1.5
                     }}
                   >
-                    {spawnMsg}
+                    {localizeHint(spawnMsg)}
+                    {isWorkspaceFolderError(spawnMsg) && <> <ChangeFolderLink onNavigate={() => app.navigate('settings')} strong /></>}
                     {spawnedOk && (
                       <Button variant="primary" size="sm" style={{ display: 'flex', marginTop: 8 }} onClick={() => app.navigate('agents')}>
                         Go to Agents →

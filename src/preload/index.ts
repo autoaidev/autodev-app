@@ -74,6 +74,110 @@ export interface DefaultMcpEntry {
   kind?: 'builtin' | 'common' | 'creative' | 'remote' | 'custom'
 }
 
+// ── Workspace root (where office agent workspaces live) + disk usage ──────────
+// Mirrors main/workspaceRoot.ts, main/workspaceMove.ts, main/diskUsage.ts.
+/** Free/total bytes of the drive holding a path; null fields = unknown. */
+export interface DiskSpace { free: number; total: number }
+export interface WorkspaceRootInfo {
+  /** Effective root NEW offices are created under (custom root, else default). */
+  root: string
+  /** The built-in default (`~/.autodev-app/offices`). */
+  defaultRoot: string
+  isDefault: boolean
+  /** The user-chosen root, or null when unset (= default). */
+  customRoot: string | null
+  /** Older roots that still hold offices ("only use the new folder for new agents"):
+   *  an existing office keeps resolving to wherever it already lives. */
+  legacyRoots: string[]
+  space: DiskSpace | null
+  /** Offices with an on-disk folder, across every known root. */
+  offices: Array<{ slug: string; root: string; dir: string }>
+}
+export interface WorkspaceRunningAgent { path: string; name: string; officeSlug: string }
+export type WorkspaceRootCheck =
+  | {
+      ok: true
+      /** Normalized absolute path that would be stored. */
+      path: string
+      /** The folder does not exist yet and will be created. */
+      willCreate: boolean
+      /** Picking it is a no-op (it already is the effective root). */
+      sameAsCurrent: boolean
+      space: DiskSpace | null
+      /** Offices that live OUTSIDE the candidate and could be moved into it.
+       *  `bytes` = its size (null when the quick ~4s measurement didn't finish). */
+      movable: Array<{ slug: string; root: string; dir: string; bytes: number | null }>
+      /** Total of `movable[].bytes`; null when any office couldn't be measured. */
+      movableBytes: number | null
+      /** Whether the candidate's drive has room for a move: true on the same drive
+       *  (a move is a rename there), else movableBytes vs free space; null = unknown. */
+      enoughSpace: boolean | null
+      /** Agents (loops/operate sessions) currently running in a movable office —
+       *  a move stops them first and restarts them afterwards. */
+      running: WorkspaceRunningAgent[]
+    }
+  | { ok: false; error: string; hint?: string }
+export type WorkspaceMovePhase =
+  | 'stopping' | 'scanning' | 'copying' | 'verifying' | 'fixing'
+  | 'removing-source' | 'rolling-back' | 'restarting' | 'done' | 'error'
+export interface WorkspaceMoveProgress {
+  phase: WorkspaceMovePhase
+  office?: string
+  /** 1-based position of `office` in the move — render as "(officeIndex/officeCount)". */
+  officeIndex?: number
+  officeCount?: number
+  bytesDone?: number
+  bytesTotal?: number
+  filesDone?: number
+  filesTotal?: number
+  message?: string
+}
+export interface WorkspaceSetRootResult {
+  ok: boolean
+  /** The effective root after the call. */
+  root: string
+  /** Offices moved into the new root. */
+  moved: string[]
+  /** Offices left where they were (new-only mode, or rolled back on failure). */
+  kept: Array<{ slug: string; root: string }>
+  failed: Array<{ slug: string; error: string; hint?: string }>
+  /** Agents restarted after the move (those that were running before). */
+  restarted: number
+  error?: string
+  /** Human next step; for back-compat also carries the first warning when ok. */
+  hint?: string
+  /** Non-fatal notes (e.g. "moved, but the old copy couldn't be deleted"). */
+  warnings?: string[]
+  /** Agent workspace folders that moved (old → new path), across all moved offices.
+   *  Also streamed per office on onWorkspacePathsRemapped. */
+  remapped?: Array<{ from: string; to: string }>
+}
+export interface DiskUsageEntry { name: string; bytes: number; dir: boolean }
+export interface DiskUsageResult {
+  path: string
+  bytes: number
+  files: number
+  dirs: number
+  /** Biggest top-level entries, largest first (max ~6; the rest folded into
+   *  an "other" entry named "(other)"). */
+  top: DiskUsageEntry[]
+  /** True when the walk stopped early (timeout/cancel) — numbers are a lower bound. */
+  partial: boolean
+  reason?: 'timeout' | 'cancelled' | 'missing'
+  ms: number
+  computedAt: number
+  cached: boolean
+}
+export interface OfficeTarget {
+  slug: string
+  /** The office folder its agents are/will be created in. */
+  dir: string
+  root: string
+  exists: boolean
+  isDefault: boolean
+  space: DiskSpace | null
+}
+
 const api = {
   // The installed app version string, e.g. '0.3.1'.
   appVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
@@ -97,7 +201,8 @@ const api = {
     }>
   > => ipcRenderer.invoke('agents:discoverLocal'),
   // Office slugs that have a local workspace dir on THIS machine
-  // (~/.autodev-app/offices/<slug>). Lets the office rail show only genuinely-present
+  // (<root>/<slug> under ANY known workspace root — the current/custom root, legacy
+  // roots that still hold offices, and the default ~/.autodev-app/offices). Lets the office rail show only genuinely-present
   // offices under "On this machine" rather than every account-wide office. [] when
   // none / non-Linux / unreadable.
   localOfficeSlugs: (): Promise<string[]> => ipcRenderer.invoke('agents:localOfficeSlugs'),
@@ -186,7 +291,9 @@ const api = {
   // credentials are sent and the live session is never mutated.
   officePing: (baseUrl: string): Promise<{ ok: true } | { error: string }> =>
     ipcRenderer.invoke('office:ping', baseUrl),
-  officeLogout: () => ipcRenderer.invoke('office:logout'),
+  // Sign out. Token + office keys are always dropped at once; while a workspace move
+  // is running the folder clean-up is deferred until it ends (`deferred: true`).
+  officeLogout: (): Promise<true | { ok: true; deferred: true } | { error: string }> => ipcRenderer.invoke('office:logout'),
   officeAgents: () => ipcRenderer.invoke('office:agents'),
   officeOperate: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => ipcRenderer.invoke('office:operate', officeSlug, agentId, agentSlug, provider, name),
   // Open a character's working folder (its office loop/operate cwd) in the OS file
@@ -251,6 +358,47 @@ const api = {
     patch: { provider?: string; model?: string; name?: string; fileBrowserEnabled?: boolean }
   ): Promise<{ ok: true; provider?: string; model?: string; name?: string } | { error: string }> =>
     ipcRenderer.invoke('office:updateCharacter', agentId, patch),
+  // ── Workspace root + disk usage (see WorkspaceRootInfo above) ──
+  workspaceRootInfo: (): Promise<WorkspaceRootInfo> => ipcRenderer.invoke('workspace:rootInfo'),
+  // Native folder picker for the workspace root (opens at the current root, can create dirs).
+  workspacePickRoot: (): Promise<string | null> => ipcRenderer.invoke('workspace:pickRoot'),
+  // Validate a candidate root (exists/creatable, writable, not nested with the
+  // current root, not a drive/filesystem root) + what a move would involve.
+  workspaceCheckRoot: (path: string): Promise<WorkspaceRootCheck> => ipcRenderer.invoke('workspace:checkRoot', path),
+  // Apply a new root (null = reset to default). mode 'move' = stop affected agents,
+  // copy→verify→swap→delete-source each office, fix stored paths, restart; 'new-only'
+  // = existing offices stay put (remembered as legacy roots), new offices go to `path`.
+  // Progress streams on onWorkspaceMoveProgress.
+  workspaceSetRoot: (path: string | null, mode: 'move' | 'new-only'): Promise<WorkspaceSetRootResult> =>
+    ipcRenderer.invoke('workspace:setRoot', path, mode),
+  onWorkspaceMoveProgress: (cb: (p: WorkspaceMoveProgress) => void) => sub('workspace:moveProgress', cb),
+  // Where an office's agent folders are / will be created (+ free space there).
+  workspaceOfficeTarget: (officeSlug: string): Promise<OfficeTarget> => ipcRenderer.invoke('workspace:officeTarget', officeSlug),
+  // On-demand size of one workspace folder (async walk, no symlink follow, timeout,
+  // ~60s cache; refresh bypasses the cache). Path must be a tracked workspace or
+  // live under a known workspace root.
+  diskUsage: (path: string, opts?: { refresh?: boolean }): Promise<DiskUsageResult | { error: string }> =>
+    ipcRenderer.invoke('workspace:diskUsage', path, opts),
+  // Same, for an office character's scratch dir (resolved like Open folder).
+  characterDiskUsage: (officeSlug: string, agentSlug: string, agentId: string, opts?: { refresh?: boolean }): Promise<DiskUsageResult | { error: string }> =>
+    ipcRenderer.invoke('workspace:characterDiskUsage', officeSlug, agentSlug, agentId, opts),
+  // Whole office folder total.
+  officeDiskUsage: (officeSlug: string, opts?: { refresh?: boolean }): Promise<DiskUsageResult | { error: string }> =>
+    ipcRenderer.invoke('workspace:officeDiskUsage', officeSlug, opts),
+  // Cancel an in-flight walk for a path (the pending call resolves partial:true, reason:'cancelled').
+  cancelDiskUsage: (path: string): Promise<boolean> => ipcRenderer.invoke('workspace:cancelDiskUsage', path),
+  // Free/total bytes of the drive holding a folder (nearest existing ancestor; null = unknown).
+  workspaceDiskSpace: (path: string): Promise<DiskSpace | null> => ipcRenderer.invoke('workspace:diskSpace', path),
+  // Fires after any successful workspaceSetRoot (move, new-only or reset) with the fresh root info.
+  onWorkspaceRootChanged: (cb: (info: WorkspaceRootInfo) => void) => sub('workspace:rootChanged', cb),
+  // Fires after each office is moved (and for offices completed by crash recovery)
+  // with that office's agent workspace folders, old → new — retarget anything keyed
+  // by path (log tabs, selection) without waiting for office presence.
+  onWorkspacePathsRemapped: (cb: (remaps: Array<{ from: string; to: string }>) => void) => sub('workspace:pathsRemapped', cb),
+  // A character's workspace folder path (same resolver as Open folder; never creates it).
+  // Null for an invalid identifier. Lets the renderer cancel that path's disk-usage walk.
+  characterWorkspaceDir: (officeSlug: string, agentSlug: string, agentId: string): Promise<string | null> =>
+    ipcRenderer.invoke('workspace:characterDir', officeSlug, agentSlug, agentId),
   // App preferences (non-secret; persisted in userData/app-settings.json)
   getSettings: (): Promise<{ officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider?: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: 'system' | 'dark' | 'light'; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean }> => ipcRenderer.invoke('settings:get'),
   setSettings: (patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: 'system' | 'dark' | 'light'; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean }): Promise<{ ok: true; officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider?: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: 'system' | 'dark' | 'light'; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean } | { error: string }> => ipcRenderer.invoke('settings:set', patch),

@@ -43,6 +43,8 @@ export type IconName =
   | 'eye-off'    // events panel hidden (hide)
   | 'star'       // pin/favourite — UNPINNED (outline)
   | 'star-fill'  // pin/favourite — PINNED (solid accent)
+  | 'disk'       // hard drive (disk usage / free space)
+  | 'spinner'    // open arc — pair with the .ad-spin class for a loading spinner
 
 type Kind = 'stroke' | 'fill'
 
@@ -199,6 +201,16 @@ const G: Record<IconName, Glyph> = {
   star: {
     vb: '0 0 24 24', kind: 'stroke', sw: 1.6,
     body: <path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
+  },
+  // Hard drive — a rounded slab with a seam and an activity light (disk usage).
+  disk: {
+    vb: '0 0 14 14', kind: 'stroke', sw: 1.3,
+    body: <><rect x="1.5" y="3" width="11" height="8" rx="1.6" /><path d="M1.5 7.6h11" /><circle cx="10" cy="9.3" r=".6" fill="currentColor" stroke="none" /></>
+  },
+  // Open three-quarter arc — spins via .ad-spin while something is loading.
+  spinner: {
+    vb: '0 0 14 14', kind: 'stroke', sw: 1.5,
+    body: <path d="M7 1.8A5.2 5.2 0 1 1 1.8 7" />
   },
   // Five-point star — pin/favourite, PINNED (solid, tinted by currentColor).
   'star-fill': {

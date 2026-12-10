@@ -24,6 +24,7 @@ import { join } from 'path'
 import { existsSync, readFileSync, writeFileSync, chmodSync } from 'fs'
 import { isSecureBaseUrl } from './officeSanitize'
 import { DEFAULT_OFFICE_BASE } from './pixelOffice'
+import { configureWorkspaceRoots, mirrorCliWorkspaceRoots, DEFAULT_WORKSPACE_ROOT, samePath, getCustomWorkspaceRoot, getLegacyWorkspaceRoots as resolvedLegacyRoots, listOfficesIn } from './workspaceRoot'
 
 type ThemePref = 'system' | 'dark' | 'light'
 
@@ -50,7 +51,7 @@ export interface DefaultMcpEntry {
   kind?: 'builtin' | 'common' | 'creative' | 'custom'
 }
 
-interface AppSettings { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean }
+interface AppSettings { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; workspaceRoot?: string; workspaceLegacyRoots?: string[]; workspaceRootsEverUsed?: string[] }
 
 const FILE = join(app.getPath('userData'), 'app-settings.json')
 let cache: AppSettings | null = null
@@ -398,3 +399,91 @@ export function updateSettings(
   }
   return { ok: true, officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault() }
 }
+
+// ── Workspace root (where office agent workspaces live) ─────────────────────
+// `workspaceRoot` = the user-chosen root (absent = the built-in default
+// `~/.autodev-app/offices`). `workspaceLegacyRoots` = older roots that still hold
+// offices, so sticky resolution keeps them working. Both are pushed into the
+// electron-free resolver (main/workspaceRoot.ts) on load and on every change, and
+// both are mirrored into the CLI's `~/.autodev/config.json` (`workspaceRoot`,
+// `workspaceLegacyRoots`) so a terminal `autodev office <slug>` agrees with the app.
+
+/** The persisted custom root, or null (= default). */
+export function getWorkspaceRootSetting(): string | null {
+  const v = load().workspaceRoot
+  return typeof v === 'string' && v.trim() ? v.trim() : null
+}
+
+/** The persisted legacy roots (may include roots that no longer exist). */
+export function getWorkspaceLegacyRoots(): string[] {
+  const v = load().workspaceLegacyRoots
+  return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []
+}
+
+/** Every root ever configured (cleanup of move leftovers only — never resolution). */
+export function getWorkspaceRootsEverUsed(): string[] {
+  const v = load().workspaceRootsEverUsed
+  return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []
+}
+
+/** Never-a-root folders the resolver can't derive itself (Electron userData). */
+function appSensitiveDirs(): string[] {
+  try { return [app.getPath('userData')] } catch { return [] }
+}
+
+/**
+ * Push the persisted roots into the resolver (which RE-VALIDATES them — a corrupted
+ * settings file can't widen deletion scope) + mirror the effective custom/legacy
+ * roots to the CLI config. At startup (`startup:true`) the mirror only (re)asserts
+ * values — it never strips keys on launch; removal happens on an explicit change.
+ */
+export function applyWorkspaceRootSettings(opts: { startup?: boolean } = {}): void {
+  configureWorkspaceRoots({ custom: getWorkspaceRootSetting(), legacy: getWorkspaceLegacyRoots(), sensitiveDirs: appSensitiveDirs(), everUsed: getWorkspaceRootsEverUsed() })
+  const custom = getCustomWorkspaceRoot()
+  // The CLI has no notion of the app's default root, so when a custom root is set
+  // and the default still holds offices, mirror it as a legacy root too (the app
+  // itself always searches the default, so it isn't persisted in our own list).
+  const def = DEFAULT_WORKSPACE_ROOT()
+  const legacy = resolvedLegacyRoots()
+  if (custom && !legacy.some((r) => samePath(r, def)) && listOfficesIn(def).length > 0) legacy.push(def)
+  // Best-effort: a missing/unparseable CLI config is never clobbered.
+  if (custom || legacy.length || !opts.startup) mirrorCliWorkspaceRoots({ custom, legacy })
+}
+
+/**
+ * Persist the workspace roots. `custom` null (or equal to the default) clears
+ * the setting (back to the default). Legacy roots are deduped and never include
+ * the effective root itself or the default (which is always searched anyway).
+ */
+export function setWorkspaceRoots(custom: string | null, legacy: string[]): { custom: string | null; legacy: string[] } {
+  const def = DEFAULT_WORKSPACE_ROOT()
+  const c = custom && custom.trim() && !samePath(custom.trim(), def) ? custom.trim() : null
+  const eff = c ?? def
+  const leg: string[] = []
+  for (const r of legacy ?? []) {
+    if (typeof r !== 'string' || !r.trim()) continue
+    const x = r.trim()
+    if (samePath(x, eff) || samePath(x, def) || leg.some((y) => samePath(y, x))) continue
+    leg.push(x)
+  }
+  const next = { ...load() }
+  // Remember every root ever used so move leftovers can be cleaned even after a
+  // root drops off the legacy list (bounded; cleanup only).
+  const ever = getWorkspaceRootsEverUsed()
+  for (const r of [c, ...leg, getWorkspaceRootSetting(), ...getWorkspaceLegacyRoots()]) {
+    if (r && !samePath(r, def) && !ever.some((y) => samePath(y, r))) ever.push(r)
+  }
+  next.workspaceRootsEverUsed = ever.slice(-20)
+  if (c) next.workspaceRoot = c
+  else delete next.workspaceRoot
+  if (leg.length) next.workspaceLegacyRoots = leg
+  else delete next.workspaceLegacyRoots
+  persist(next)
+  applyWorkspaceRootSettings()
+  return { custom: c, legacy: leg }
+}
+
+// Configure the resolver as soon as settings are importable, so every consumer
+// (AgentManager, PixelOfficeClient, IPC) resolves against the persisted root from
+// the very first call.
+try { configureWorkspaceRoots({ custom: getWorkspaceRootSetting(), legacy: getWorkspaceLegacyRoots(), sensitiveDirs: appSensitiveDirs(), everUsed: getWorkspaceRootsEverUsed() }) } catch { /* default root */ }
