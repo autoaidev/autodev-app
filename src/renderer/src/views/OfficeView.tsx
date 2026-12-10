@@ -57,6 +57,14 @@ import { providerFamily, type AgentState } from '@renderer/services/model'
  */
 const EMPTY_AGENTS: OfficeAgent[] = []
 
+
+/** Shallow equality for the per-agent latest-event label map. */
+function sameStringMap(a: Map<string, string>, b: Map<string, string>): boolean {
+  if (a === b) return true
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) if (b.get(k) !== v) return false
+  return true
+}
 export function OfficeView({ visible = true }: { visible?: boolean } = {}): React.JSX.Element {
   // ── typed app-actions bus (stop-all subscription + open-agent dispatch) ──
   const actions = useAppActions()
@@ -430,7 +438,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [latestByAgent, setLatestByAgent] = useState<Map<string, string>>(new Map())
   const selectedSlugForEvents = selectedGroup?.slug ?? ''
   useEffect(() => {
-    if (!visible || officeTab !== 'team' || !selectedSlugForEvents) { setLatestByAgent(new Map()); return }
+    if (!visible || officeTab !== 'team' || !selectedSlugForEvents) { setLatestByAgent((prev) => (prev.size === 0 ? prev : new Map())); return }
     let alive = true
     let timer: ReturnType<typeof setTimeout> | null = null
     const tick = async (): Promise<void> => {
@@ -445,7 +453,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               m.set(e.agentId, label.replace(/\s+/g, ' ').slice(0, 120))
             }
           }
-          setLatestByAgent(m)
+          // Keep the SAME Map when nothing changed: a fresh Map every 5s re-rendered
+          // the whole OfficeView (cards + Events rail) for nothing (0.3.129 CPU fix).
+          setLatestByAgent((prev) => (sameStringMap(prev, m) ? prev : m))
         }
       } catch { /* non-fatal — cards just omit the latest-event line */ }
       finally { if (alive) timer = setTimeout(() => void tick(), 5000) }

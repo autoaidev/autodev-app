@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '@renderer/ui'
 import { OfficeAgent } from './officeTypes'
+import { EventRow, HEAD_KEEP, MAX_ROWS, cursorBefore, hasDetail as rowHasDetail, mergeEvents, slimEvent } from './eventsMerge'
 
 /**
  * EventsPanel — the office's LIVE server-side activity stream, with two views:
@@ -30,6 +31,14 @@ import { OfficeAgent } from './officeTypes'
  * primitives (officeSlug, mode, focused slug). Resilient: a transient fetch failure
  * keeps the last events and shows a subtle "reconnecting…" hint. Newest-first;
  * auto-follows the top when the reader is already there.
+ *
+ * BOUNDED (0.3.129 CPU fix — see eventsMerge.ts): the live head keeps HEAD_KEEP rows,
+ * "Load older" grows that up to MAX_ROWS, an unchanged poll keeps the SAME array (no
+ * re-render), rows are memoized, and pretty-JSON is computed only for EXPANDED rows.
+ * Before this, long-lived windows held 10k–40k rows and re-pretty-printed all of them
+ * every 4s (40–100% CPU, ~1 GB heap). Past the cap, paging older slides the window
+ * (live updates pause until "Jump to latest"); a live merge that unloads paged rows
+ * says so and keeps "Load older" working from the oldest kept row.
  */
 
 const EVENTS_POLL_MS = 4000
@@ -37,15 +46,14 @@ const EVENTS_POLL_MS = 4000
 // immediately; older history is reachable via the `before` cursor below.
 const DEEP_LIMIT = 200
 
-type EventRow = { id: string; at: number; evt: string; tool?: string; text: string; agentName?: string; toolInput?: unknown; toolOutput?: unknown; raw?: Record<string, unknown> }
 type Mode = 'all' | 'agent'
 
 /** Compact relative "ago" label from epoch-ms: "just now" / "Nm ago" / "Nh ago" /
- *  "Nd ago". Empty when unknown so we never render a stray "NaN ago". Recomputed on
- *  every render (the panel re-renders on each 4s poll, so labels stay fresh). */
-function agoLabel(ts?: number): string {
+ *  "Nd ago". Empty when unknown so we never render a stray "NaN ago". `now` comes
+ *  from the panel's 30s clock (rows are memoized, so they re-render only on a tick). */
+function agoLabel(ts: number | undefined, now: number): string {
   if (!ts || !Number.isFinite(ts)) return ''
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  const s = Math.max(0, Math.floor((now - ts) / 1000))
   if (s < 45) return 'just now'
   const m = Math.floor(s / 60)
   if (m < 60) return `${m}m ago`
@@ -96,15 +104,8 @@ function evtColor(evt: string): string {
   return 'var(--tx-dim)'
 }
 
-/** Merge a freshly-fetched page into the loaded list: upsert by id (so a live poll
- *  never drops already-loaded older pages), newest-first. */
-function mergeById(existing: EventRow[], incoming: EventRow[]): EventRow[] {
-  if (incoming.length === 0) return existing
-  const byId = new Map<string, EventRow>()
-  for (const e of existing) byId.set(e.id, e)
-  for (const e of incoming) byId.set(e.id, e)
-  return Array.from(byId.values()).sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
-}
+/** Ago-label clock granularity. Rows re-render at most this often for freshness. */
+const NOW_TICK_MS = 30_000
 
 /** Shared style for the expanded detail's pretty-JSON / text blocks — mono, wrapped,
  *  scrollable, capped in height so a huge payload never blows out the row. */
@@ -113,6 +114,110 @@ const detailPre: React.CSSProperties = {
   borderRadius: 'var(--r-input)', color: 'var(--tx-2)', fontFamily: 'var(--font-mono)',
   fontSize: 'var(--fs-tiny)', lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
   overflowX: 'auto', maxHeight: 260, overflowY: 'auto'
+}
+
+/** One event row. MEMOIZED: with a stable `onToggle` and identity-preserving merges,
+ *  a poll that brings nothing new re-renders no rows at all. Pretty-JSON (the old
+ *  70%-of-CPU hot spot) is computed ONLY while the row is expanded. */
+const EventItem = memo(function EventItem({
+  e, isOpen, showAgent, now, onToggle
+}: {
+  e: EventRow
+  isOpen: boolean
+  showAgent: boolean
+  now: number
+  onToggle: (id: string) => void
+}): React.JSX.Element {
+  const abs = absLabel(e.at)
+  const expandable = rowHasDetail(e)
+  const inputStr = isOpen ? prettyJson(e.toolInput) : ''
+  const outputStr = isOpen ? prettyJson(e.toolOutput) : ''
+  const rawStr = isOpen && e.raw ? prettyJson(e.raw) : ''
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-expanded={isOpen}
+      title={abs}
+      onClick={() => onToggle(e.id)}
+      onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onToggle(e.id) } }}
+      style={{
+        display: 'flex', gap: 9, alignItems: 'baseline', padding: '5px 14px',
+        borderBottom: '1px solid var(--bd-3, var(--bd-2))', cursor: 'pointer',
+        background: isOpen ? 'var(--bg-input)' : 'transparent'
+      }}
+    >
+      <span
+        title={abs}
+        style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', minWidth: 52, textAlign: 'right' }}
+      >
+        {agoLabel(e.at, now)}
+      </span>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <span
+          style={{
+            display: 'inline-block', marginRight: 6, padding: '0 6px', borderRadius: 'var(--r-input)',
+            fontSize: 'var(--fs-tiny)', fontWeight: 700, color: evtColor(e.evt),
+            background: 'var(--bg-input)', whiteSpace: 'nowrap'
+          }}
+        >
+          {evtLabel(e.evt)}{e.tool ? ` · ${e.tool}` : ''}
+        </span>
+        {/* A subtle disclosure caret when there's expandable detail. */}
+        {expandable && (
+          <span aria-hidden style={{ marginRight: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', display: 'inline-block', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s ease' }}>▸</span>
+        )}
+        <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', whiteSpace: isOpen ? 'pre-wrap' : 'normal' }}>{e.text}</span>
+        {/* In All-events mode, tag each row with its agent name (muted, right-aligned). */}
+        {showAgent && e.agentName && (
+          <span style={{ display: 'block', marginTop: 1, textAlign: 'right', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', fontWeight: 600 }}>
+            {e.agentName}
+          </span>
+        )}
+        {/* EXPANDED detail: tool call input/output (pretty JSON) + a native
+            raw-JSON toggle. Matches how pixel-office renders expandable
+            events. Clicks inside must not re-collapse the row. */}
+        {isOpen && (
+          <div onClick={(ev) => ev.stopPropagation()} style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {e.tool && (
+              <div style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
+                Tool <span style={{ color: 'var(--tx-2)', fontWeight: 600 }}>{e.tool}</span>
+              </div>
+            )}
+            {inputStr && (
+              <div>
+                <div style={{ fontSize: 'var(--fs-tiny)', fontWeight: 700, color: 'var(--tx-dim)', marginBottom: 2 }}>Input</div>
+                <pre style={detailPre}>{inputStr}</pre>
+              </div>
+            )}
+            {outputStr && (
+              <div>
+                <div style={{ fontSize: 'var(--fs-tiny)', fontWeight: 700, color: 'var(--tx-dim)', marginBottom: 2 }}>Output</div>
+                <pre style={detailPre}>{outputStr}</pre>
+              </div>
+            )}
+            {rawStr && (
+              <details>
+                <summary style={{ fontSize: 'var(--fs-tiny)', fontWeight: 700, color: 'var(--tx-dim)', cursor: 'pointer', userSelect: 'none' }}>Raw event JSON</summary>
+                <pre style={detailPre}>{rawStr}</pre>
+              </details>
+            )}
+            {!inputStr && !outputStr && !rawStr && (
+              <div style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)' }}>No further detail for this event.</div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+})
+
+const noticeStyle: React.CSSProperties = {
+  padding: '6px 14px', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', textAlign: 'center'
+}
+const linkBtn: React.CSSProperties = {
+  background: 'transparent', border: 'none', padding: 0, marginLeft: 6, color: 'var(--accent)',
+  fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-tiny)', fontWeight: 600, cursor: 'pointer'
 }
 
 export function EventsPanel({
@@ -143,14 +248,41 @@ export function EventsPanel({
   const [hasMore, setHasMore] = useState(false)
   const [total, setTotal] = useState(0)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  // BOUNDS UI: `browsing` = the user paged older past MAX_ROWS, so the window slid off
+  // the live head and live merges are paused (banner + "Jump to latest"). `trimmed` =
+  // a live merge unloaded previously-paged older rows (notice + "Load older" resumes
+  // from the oldest kept row) — never a silent loss.
+  const [browsing, setBrowsing] = useState(false)
+  const [trimmed, setTrimmed] = useState(false)
+  const [epoch, setEpoch] = useState(0) // bump → re-arm the live poll (Jump to latest)
   // Which event rows are expanded (tool details + raw payload). Keyed by event id
   // so multiple can be open at once and the set survives live merges/re-sorts.
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const toggleExpanded = (id: string): void =>
-    setExpanded((prev) => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next })
+  // Stable identity so memoized rows don't all re-render on every panel render.
+  const toggleExpanded = useCallback((id: string): void =>
+    setExpanded((prev) => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next }), [])
   const loadedOlderRef = useRef(false)
+  const browsingRef = useRef(false)
+  // Mirror of `events` so merges are computed OUTSIDE the state updater (pure, no
+  // side effects in updaters) and an unchanged result is never committed.
+  const eventsRef = useRef<EventRow[]>([])
   const bodyRef = useRef<HTMLDivElement>(null)
   const atTopRef = useRef(true)
+
+  const commit = (rows: EventRow[]): void => {
+    if (rows === eventsRef.current) return // identity-preserved → no re-render
+    eventsRef.current = rows
+    setEvents(rows)
+  }
+
+  // Relative-time clock for the "Nm ago" labels — only ticks while the panel is active.
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), NOW_TICK_MS)
+    return () => clearInterval(id)
+  }, [active])
 
   const slug = agent?.slug ?? ''
   const officeSlug = agent?.officeSlug || officeSlugProp || ''
@@ -160,13 +292,15 @@ export function EventsPanel({
   const effectiveMode: Mode = lockAgent ? 'agent' : (mode === 'agent' && slug ? 'agent' : 'all')
 
   // Fresh scope = fresh view: drop the previous rows immediately so stale events
-  // never bleed across an office / agent / mode change.
+  // never bleed across an office / agent / mode change (or a "Jump to latest").
   useEffect(() => {
+    eventsRef.current = []
     setEvents([]); setLoaded(false); setStale(false)
     setCursor(null); setHasMore(false); setTotal(0); loadedOlderRef.current = false
+    browsingRef.current = false; setBrowsing(false); setTrimmed(false)
     setExpanded(new Set())
     atTopRef.current = true
-  }, [officeSlug, slug, effectiveMode])
+  }, [officeSlug, slug, effectiveMode, epoch])
 
   // The live poll. Keyed on stable primitives so it doesn't re-arm every office
   // poll. Paused while hidden/no-office; keeps the last events on a transient error.
@@ -182,22 +316,34 @@ export function EventsPanel({
           : await window.api.officeEvents(officeSlug, DEEP_LIMIT)
         if (!alive) return
         if (r && 'ok' in r) {
-          setEvents((prev) => mergeById(prev, r.events))
           setTotal(r.total)
-          // Only the FIRST head load seeds the older-paging cursor; once the user has
-          // paged older, the cursor/hasMore reflect that deeper boundary — don't reset.
-          if (!loadedOlderRef.current) { setCursor(r.nextBefore); setHasMore(r.hasMore) }
           setStale(false)
+          // Browsing deep history (window slid off the head): don't merge the head
+          // in — it would evict what the reader is looking at. "Jump to latest" resumes.
+          if (browsingRef.current) return
+          const paged = loadedOlderRef.current
+          const { rows, dropped } = mergeEvents(eventsRef.current, r.events.map(slimEvent), paged ? MAX_ROWS : HEAD_KEEP, 'newest')
+          commit(rows)
+          if (!paged) {
+            // Head-only: the cursor follows the oldest KEPT row (the head window is
+            // bounded, so older rows may have scrolled out of it).
+            setCursor(cursorBefore(rows) ?? r.nextBefore)
+            setHasMore(r.hasMore || dropped > 0)
+          } else if (dropped > 0) {
+            // The live head pushed previously-paged older rows out of the cap.
+            setCursor(cursorBefore(rows)); setHasMore(true); setTrimmed(true)
+          }
         } else { setStale(true) }
       } catch { if (alive) setStale(true) }
       finally { if (alive) { setLoaded(true); timer = setTimeout(() => void tick(), EVENTS_POLL_MS) } }
     }
     void tick()
     return () => { alive = false; if (timer) clearTimeout(timer) }
-  }, [active, officeSlug, slug, effectiveMode])
+  }, [active, officeSlug, slug, effectiveMode, epoch])
 
   // "Load older events" — fetch the next page back via the server `before` cursor,
-  // merge below the head, and advance the oldest boundary.
+  // merge below the head, and advance the oldest boundary. Past MAX_ROWS the window
+  // SLIDES (newest rows unload) and live merging pauses until "Jump to latest".
   const loadOlder = async (): Promise<void> => {
     if (loadingOlder || cursor == null) return
     setLoadingOlder(true)
@@ -207,14 +353,19 @@ export function EventsPanel({
         : await window.api.officeEvents(officeSlug, DEEP_LIMIT, cursor)
       if (r && 'ok' in r) {
         loadedOlderRef.current = true
-        setEvents((prev) => mergeById(prev, r.events))
-        setCursor(r.nextBefore)
+        const { rows, dropped } = mergeEvents(eventsRef.current, r.events.map(slimEvent), MAX_ROWS, 'oldest')
+        commit(rows)
+        if (dropped > 0) { browsingRef.current = true; setBrowsing(true) }
+        setTrimmed(false)
+        setCursor(r.nextBefore ?? cursorBefore(rows))
         setHasMore(r.hasMore)
         if (r.total) setTotal(r.total)
       }
     } catch { /* transient — the button stays, user can retry */ }
     finally { setLoadingOlder(false) }
   }
+
+  const jumpToLatest = (): void => setEpoch((n) => n + 1)
 
   // Client-side SEARCH over the loaded rows (label + tool + text + agent name).
   const filtered = useMemo(() => {
@@ -311,91 +462,20 @@ export function EventsPanel({
           </div>
         ) : (
           <>
-            {filtered.map((e) => {
-              const isOpen = expanded.has(e.id)
-              const inputStr = prettyJson(e.toolInput)
-              const outputStr = prettyJson(e.toolOutput)
-              const rawStr = e.raw ? prettyJson(e.raw) : ''
-              const hasDetail = !!(inputStr || outputStr || rawStr || (e.text && e.text.length >= 400))
-              return (
-                <div
-                  key={e.id}
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={isOpen}
-                  title={absLabel(e.at)}
-                  onClick={() => toggleExpanded(e.id)}
-                  onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggleExpanded(e.id) } }}
-                  style={{
-                    display: 'flex', gap: 9, alignItems: 'baseline', padding: '5px 14px',
-                    borderBottom: '1px solid var(--bd-3, var(--bd-2))', cursor: 'pointer',
-                    background: isOpen ? 'var(--bg-input)' : 'transparent'
-                  }}
-                >
-                  <span
-                    title={absLabel(e.at)}
-                    style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', minWidth: 52, textAlign: 'right' }}
-                  >
-                    {agoLabel(e.at)}
-                  </span>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <span
-                      style={{
-                        display: 'inline-block', marginRight: 6, padding: '0 6px', borderRadius: 'var(--r-input)',
-                        fontSize: 'var(--fs-tiny)', fontWeight: 700, color: evtColor(e.evt),
-                        background: 'var(--bg-input)', whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {evtLabel(e.evt)}{e.tool ? ` · ${e.tool}` : ''}
-                    </span>
-                    {/* A subtle disclosure caret when there's expandable detail. */}
-                    {hasDetail && (
-                      <span aria-hidden style={{ marginRight: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', display: 'inline-block', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s ease' }}>▸</span>
-                    )}
-                    <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', whiteSpace: isOpen ? 'pre-wrap' : 'normal' }}>{e.text}</span>
-                    {/* In All-events mode, tag each row with its agent name (muted, right-aligned). */}
-                    {effectiveMode === 'all' && e.agentName && (
-                      <span style={{ display: 'block', marginTop: 1, textAlign: 'right', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', fontWeight: 600 }}>
-                        {e.agentName}
-                      </span>
-                    )}
-                    {/* EXPANDED detail: tool call input/output (pretty JSON) + a native
-                        raw-JSON toggle. Matches how pixel-office renders expandable
-                        events. Clicks inside must not re-collapse the row. */}
-                    {isOpen && (
-                      <div onClick={(ev) => ev.stopPropagation()} style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        {e.tool && (
-                          <div style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
-                            Tool <span style={{ color: 'var(--tx-2)', fontWeight: 600 }}>{e.tool}</span>
-                          </div>
-                        )}
-                        {inputStr && (
-                          <div>
-                            <div style={{ fontSize: 'var(--fs-tiny)', fontWeight: 700, color: 'var(--tx-dim)', marginBottom: 2 }}>Input</div>
-                            <pre style={detailPre}>{inputStr}</pre>
-                          </div>
-                        )}
-                        {outputStr && (
-                          <div>
-                            <div style={{ fontSize: 'var(--fs-tiny)', fontWeight: 700, color: 'var(--tx-dim)', marginBottom: 2 }}>Output</div>
-                            <pre style={detailPre}>{outputStr}</pre>
-                          </div>
-                        )}
-                        {rawStr && (
-                          <details>
-                            <summary style={{ fontSize: 'var(--fs-tiny)', fontWeight: 700, color: 'var(--tx-dim)', cursor: 'pointer', userSelect: 'none' }}>Raw event JSON</summary>
-                            <pre style={detailPre}>{rawStr}</pre>
-                          </details>
-                        )}
-                        {!inputStr && !outputStr && !rawStr && (
-                          <div style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)' }}>No further detail for this event.</div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
+            {browsing && (
+              <div style={noticeStyle}>
+                Browsing older history · live updates paused
+                <button type="button" style={linkBtn} onClick={jumpToLatest}>Jump to latest</button>
+              </div>
+            )}
+            {filtered.map((e) => (
+              <EventItem key={e.id} e={e} isOpen={expanded.has(e.id)} showAgent={effectiveMode === 'all'} now={now} onToggle={toggleExpanded} />
+            ))}
+            {trimmed && !query.trim() && (
+              <div style={noticeStyle}>
+                Showing the latest {events.length.toLocaleString()} events — older ones were unloaded to keep the app fast.
+              </div>
+            )}
             {/* PAGING — walk the full history back. Hidden once the server reports no
                 older events. Disabled/labeled while a page is in flight. */}
             {hasMore && !query.trim() && (

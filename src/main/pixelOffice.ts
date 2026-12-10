@@ -137,18 +137,47 @@ export interface OfficeEvent {
  * surface.
  */
 function hookRowDetail(ev: any): { toolInput?: unknown; toolOutput?: unknown; raw: Record<string, unknown> } {
-  const pick = (...keys: string[]): unknown => {
+  // Returns the FIRST present key AND its name, so `raw` can drop exactly that field.
+  const pick = (...keys: string[]): [unknown, string | null] => {
     for (const k of keys) {
       const v = ev?.[k]
-      if (v !== undefined && v !== null && v !== '') return v
+      if (v !== undefined && v !== null && v !== '') return [v, k]
     }
-    return undefined
+    return [undefined, null]
   }
-  return {
-    toolInput: pick('toolInput', 'tool_input', 'input', 'args', 'arguments', 'params', 'parameters'),
-    toolOutput: pick('toolResponse', 'tool_response', 'toolOutput', 'tool_output', 'output', 'result', 'response'),
-    raw: ev && typeof ev === 'object' ? (ev as Record<string, unknown>) : {}
+  const [toolInput, inKey] = pick('toolInput', 'tool_input', 'input', 'args', 'arguments', 'params', 'parameters')
+  const [toolOutput, outKey] = pick('toolResponse', 'tool_response', 'toolOutput', 'tool_output', 'output', 'result', 'response')
+  // SIZE-BOUNDED copies (0.3.129 CPU/memory fix): the renderer polls 200 of these every
+  // 4s and used to receive each tool payload up to 3× (input, output, and again inside
+  // the whole raw row), uncapped. Cap each value and the raw copy; the lifted fields
+  // are replaced by a marker in raw instead of being duplicated.
+  const raw: Record<string, unknown> = {}
+  if (ev && typeof ev === 'object') {
+    let budget = HOOK_RAW_MAX
+    for (const [k, v] of Object.entries(ev as Record<string, unknown>)) {
+      if (k === inKey || k === outKey) { raw[k] = '[shown above]'; continue }
+      const c = capHookValue(v, Math.min(HOOK_DETAIL_MAX, Math.max(200, budget)))
+      raw[k] = c
+      budget -= typeof c === 'string' ? c.length : safeLen(c)
+      if (budget <= 0) { raw['…'] = '[raw event truncated]'; break }
+    }
   }
+  return { toolInput: capHookValue(toolInput), toolOutput: capHookValue(toolOutput), raw }
+}
+
+/** Per-value / whole-raw ceilings (chars) for hook-event detail sent to the renderer. */
+const HOOK_DETAIL_MAX = 8000
+const HOOK_RAW_MAX = 16000
+function safeLen(v: unknown): number {
+  try { return (JSON.stringify(v) ?? '').length } catch { return 0 }
+}
+/** Small values pass through; oversized ones become a truncated string with a marker. */
+function capHookValue(v: unknown, max = HOOK_DETAIL_MAX): unknown {
+  if (v == null || (typeof v !== 'string' && typeof v !== 'object')) return v
+  let s: string
+  if (typeof v === 'string') s = v
+  else { try { s = JSON.stringify(v) ?? '' } catch { return '[unserializable]' } }
+  return s.length > max ? `${s.slice(0, max)}\n… [truncated ${(s.length - max).toLocaleString()} chars]` : v
 }
 
 /** One usage/limit window for a provider credential, flattened from the
