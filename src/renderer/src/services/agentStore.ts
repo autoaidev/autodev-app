@@ -83,6 +83,23 @@ let nowTs = Date.now()
 const dataListeners = new Set<() => void>()
 const elapsedListeners = new Set<() => void>()
 
+// Each agent's latest-output snapshot lives OUTSIDE the fleet list: it changes
+// whenever an agent writes output (up to ~1/s), and when it was part of list
+// equality every such change re-rendered every agents/fleet consumer. Only the
+// Activity pane reads it (useAgentLastOutput). See model.agentEqual.
+const lastOutputs = new Map<string, string | undefined>()
+const outputListeners = new Set<() => void>()
+
+/** Record `a.lastOutput`; true when it differs from what we had for that path. */
+function absorbOutput(a: AgentState): boolean {
+  if (lastOutputs.has(a.path) && lastOutputs.get(a.path) === a.lastOutput) return false
+  lastOutputs.set(a.path, a.lastOutput)
+  return true
+}
+function notifyOutput(): void {
+  outputListeners.forEach((cb) => cb())
+}
+
 // Lifecycle: subscriptions + intervals live only while ≥1 hook is mounted.
 let refCount = 0
 let unsubChanged: (() => void) | null = null
@@ -172,6 +189,13 @@ function commit(next: AgentState[]): void {
  * identical data triggers zero re-renders.
  */
 function reconcile(list: AgentState[]): AgentState[] {
+  let outChanged = false
+  for (const a of list) if (absorbOutput(a)) outChanged = true
+  if (lastOutputs.size > list.length) {
+    const keep = new Set(list.map((a) => a.path))
+    for (const k of Array.from(lastOutputs.keys())) if (!keep.has(k)) lastOutputs.delete(k)
+  }
+  if (outChanged) notifyOutput()
   const next = list.map((incoming) => {
     const prev = byPath.get(incoming.path)
     return prev && agentEqual(prev, incoming) ? prev : incoming
@@ -198,6 +222,7 @@ async function reload(): Promise<void> {
 /** onAgentUpdated merge: in-place patch by path, append when unknown. */
 function applyUpdate(s: AgentState): void {
   if (!s || !s.path) return
+  if (absorbOutput(s)) notifyOutput()
   const idx = agents.findIndex((a) => a.path === s.path)
   if (idx === -1) {
     commit([...agents, s])
@@ -312,6 +337,15 @@ function subscribeData(cb: () => void): () => void {
   }
 }
 
+function subscribeOutput(cb: () => void): () => void {
+  acquire()
+  outputListeners.add(cb)
+  return () => {
+    outputListeners.delete(cb)
+    release()
+  }
+}
+
 function subscribeElapsed(cb: () => void): () => void {
   acquire()
   elapsedListeners.add(cb)
@@ -412,6 +446,16 @@ export function useAgents(): AgentState[] {
  */
 export function useAgent(path: string | undefined): AgentState | undefined {
   return useSyncExternalStore(subscribeData, () => (path ? byPath.get(path) : undefined))
+}
+
+/**
+ * useAgentLastOutput(path) → string | undefined
+ * The agent's latest-output snapshot. Read it through THIS hook, not
+ * `agent.lastOutput`: the list keeps an agent's object when only its output
+ * changed (so the fleet doesn't re-render), which leaves that field stale.
+ */
+export function useAgentLastOutput(path: string | undefined): string | undefined {
+  return useSyncExternalStore(subscribeOutput, () => (path ? lastOutputs.get(path) : undefined))
 }
 
 /**

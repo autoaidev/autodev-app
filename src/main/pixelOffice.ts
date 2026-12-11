@@ -19,6 +19,7 @@ import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, type EnsureLeaderResult, type EnsureLeaderOutcome } from './officeLeader'
+import { LookupCache, EventsDelta } from './officeEventsCache'
 
 /** Concise main-process tracing for the pixel-office flow. Always on (low
  *  volume) so the "can't see my agents" path is diagnosable from app logs. */
@@ -132,6 +133,14 @@ export interface OfficeEvent {
   /** The full raw hook row (already secret-redacted server-side) for the raw-JSON
    *  toggle in the expandable event detail. */
   raw?: Record<string, unknown>
+}
+
+/** Accept {data:[...]}, {data:{agents:[...]}}, {agents:[...]} or a bare array. */
+function rosterArray(ags: any): any[] {
+  return Array.isArray(ags?.data) ? ags.data
+    : Array.isArray(ags?.data?.agents) ? ags.data.agents
+    : Array.isArray(ags?.agents) ? ags.agents
+    : Array.isArray(ags) ? ags : []
 }
 
 /**
@@ -474,6 +483,27 @@ export class PixelOfficeClient {
    *  never re-authenticate or re-save the token (an in-flight office action can't
    *  resurrect the signed-out account). */
   private _epoch = 0
+  /**
+   * 30 s lookup cache for the office LIST and per-office ROSTERS used only to
+   * RESOLVE slugs → ids and agent ids → names (events / messages polls). Fresh
+   * fetches by listAgents()/offices() refresh it for free. Keys carry the sign-in
+   * epoch + server + account, so a sign-out or account switch never reuses them.
+   */
+  private _lookups = new LookupCache<any[]>({ ttlMs: 30_000 })
+  /** Per-feed "rows already sent" memory for the delta events IPC (eventsFeed). */
+  private _evDelta = new EventsDelta<OfficeEvent & { agentId?: string; agentName?: string }>(
+    (r) => `${r.at}|${r.evt}|${r.tool ?? ''}|${r.agentName ?? ''}|${r.text}`
+  )
+  private _lk(k: string): string { return `${this._epoch}|${this.base}|${this._email}|${k}` }
+  /** The account's office list for lookups (≤30 s old unless `maxAgeMs` says fresher). */
+  private _cachedOffices(maxAgeMs?: number): Promise<any[]> {
+    return this._lookups.get(this._lk('offices'), async () => (await this.getJson('/api/offices'))?.data?.offices ?? [], maxAgeMs)
+  }
+  /** One office's roster for lookups (≤30 s old unless `maxAgeMs` says fresher). */
+  private _cachedRoster(officeSlug: string, maxAgeMs?: number): Promise<any[]> {
+    return this._lookups.get(this._lk(`roster:${String(officeSlug).toLowerCase()}`),
+      async () => rosterArray(await this.getJson(`/api/offices/${encodeURIComponent(officeSlug)}/agents`)), maxAgeMs)
+  }
   private _email = ''
   private readonly _cfg = join(app.getPath('userData'), 'pixel-office.json')
   // Every dir a live office API key was written into (operate scratch dirs AND the
@@ -654,6 +684,8 @@ export class PixelOfficeClient {
     this._epoch++
     this._authed = false
     this.jar = new Jar()
+    this._lookups.invalidate()
+    this._evDelta.reset()
     // Remove the token file entirely rather than leaving a stale (readable) one.
     try { if (existsSync(this._cfg)) unlinkSync(this._cfg) } catch { /* */ }
     // operate()/connectSession() write each agent's live office API key in
@@ -957,6 +989,7 @@ export class PixelOfficeClient {
   > {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
     const list = (await this.getJson('/api/offices'))?.data?.offices ?? []
+    this._lookups.set(this._lk('offices'), list)
     return list.map((o: any) => ({
       slug: o.slug,
       id: o.id,
@@ -992,6 +1025,7 @@ export class PixelOfficeClient {
   async listAgents(): Promise<OfficeAgent[]> {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
     const offices = (await this.getJson('/api/offices'))?.data?.offices ?? []
+    this._lookups.set(this._lk('offices'), offices)
     dbg('listAgents: offices', offices.length)
     if (!offices.length) return []
     const out: OfficeAgent[] = []
@@ -1000,10 +1034,8 @@ export class PixelOfficeClient {
       try {
         const ags = await this.getJson(`/api/offices/${o.slug}/agents`)
         // Accept {data:[...]}, {data:{agents:[...]}} or a bare array.
-        const arr: any[] = Array.isArray(ags?.data) ? ags.data
-          : Array.isArray(ags?.data?.agents) ? ags.data.agents
-          : Array.isArray(ags?.agents) ? ags.agents
-          : Array.isArray(ags) ? ags : []
+        const arr: any[] = rosterArray(ags)
+        this._lookups.set(this._lk(`roster:${String(o.slug).toLowerCase()}`), arr)
         for (const a of arr) {
           const avatarIndex = typeof a.avatarIndex === 'number' ? a.avatarIndex : undefined
           out.push({
@@ -1160,29 +1192,11 @@ export class PixelOfficeClient {
     const ref = String(agentRef ?? '').toLowerCase()
     if (!ref) return { error: 'This agent is not linked to an office.' }
     try {
-      const offices = (await this.getJson('/api/offices'))?.data?.offices ?? []
+      const offices = await this._cachedOffices()
       if (!offices.length) return { error: 'No offices found for this account.' }
-      // Prefer the hinted office, then fall back to scanning all of them.
-      const ordered = officeSlug
-        ? [...offices].sort((a: any, b: any) =>
-            (String(b.slug).toLowerCase() === officeSlug.toLowerCase() ? 1 : 0) -
-            (String(a.slug).toLowerCase() === officeSlug.toLowerCase() ? 1 : 0))
-        : offices
-      let matched: { officeId: number; agentId: string; agentName: string } | null = null
-      for (const o of ordered) {
-        try {
-          const ags = await this.getJson(`/api/offices/${encodeURIComponent(o.slug)}/agents`)
-          const arr: any[] = Array.isArray(ags?.data) ? ags.data
-            : Array.isArray(ags?.data?.agents) ? ags.data.agents
-            : Array.isArray(ags?.agents) ? ags.agents
-            : Array.isArray(ags) ? ags : []
-          const a = arr.find((x) => String(x.id).toLowerCase() === ref || String(x.slug).toLowerCase() === ref)
-          if (a) { matched = { officeId: o.id, agentId: String(a.id), agentName: String(a.name ?? a.slug ?? 'Agent') }; break }
-        } catch (e) {
-          if ((e as Error)?.message?.includes('expired')) throw e
-          /* skip an office we couldn't list — keep scanning */
-        }
-      }
+      // Prefer the hinted office, then fall back to scanning all of them (cached
+      // lookups; a miss re-fetches fresh before giving up).
+      const matched = await this._resolveAgentRef(officeSlug, agentRef)
       if (!matched) return { error: 'This agent could not be found in any of your offices.' }
       const { officeId, agentId, agentName } = matched
       // Both feeds in parallel; either failing degrades gracefully to the other.
@@ -1257,17 +1271,13 @@ export class PixelOfficeClient {
   private async _resolveOfficeId(officeSlug: string): Promise<{ officeId: number; names: Map<string, string> } | null> {
     const slug = String(officeSlug ?? '').toLowerCase()
     if (!slug) return null
-    const offices = (await this.getJson('/api/offices'))?.data?.offices ?? []
-    const o = offices.find((x: any) => String(x.slug).toLowerCase() === slug)
+    const find = (list: any[]): any => list.find((x: any) => String(x.slug).toLowerCase() === slug)
+    // Cached (≤30 s) — a miss (an office created since) re-fetches once, fresh.
+    const o = find(await this._cachedOffices()) ?? find(await this._cachedOffices(0))
     if (!o) return null
     const names = new Map<string, string>()
     try {
-      const ags = await this.getJson(`/api/offices/${encodeURIComponent(o.slug)}/agents`)
-      const arr: any[] = Array.isArray(ags?.data) ? ags.data
-        : Array.isArray(ags?.data?.agents) ? ags.data.agents
-        : Array.isArray(ags?.agents) ? ags.agents
-        : Array.isArray(ags) ? ags : []
-      for (const a of arr) names.set(String(a.id), String(a.name ?? a.slug ?? 'Agent'))
+      for (const a of await this._cachedRoster(o.slug)) names.set(String(a.id), String(a.name ?? a.slug ?? 'Agent'))
     } catch (e) {
       if ((e as Error)?.message?.includes('expired')) throw e
       /* roster lookup is best-effort — events still render with fallback labels */
@@ -1275,28 +1285,36 @@ export class PixelOfficeClient {
     return { officeId: o.id, names }
   }
 
+  /** An event named an agent the cached roster doesn't know (a character added
+   *  since): let the NEXT lookup re-fetch the roster — at most every 10 s, so a
+   *  deleted character's old events can't turn every poll into a roster fetch. */
+  private _rosterMiss(officeSlug: string): void {
+    const key = this._lk(`roster:${String(officeSlug).toLowerCase()}`)
+    if (this._lookups.age(key) > 10_000) this._lookups.invalidate(key)
+  }
+
   private async _resolveAgentRef(officeSlug: string, agentRef: string): Promise<{ officeId: number; agentId: string; agentName: string } | null> {
     const ref = String(agentRef ?? '').toLowerCase()
     if (!ref) return null
-    const offices = (await this.getJson('/api/offices'))?.data?.offices ?? []
-    if (!offices.length) return null
-    const ordered = officeSlug
-      ? [...offices].sort((a: any, b: any) =>
-          (String(b.slug).toLowerCase() === officeSlug.toLowerCase() ? 1 : 0) -
-          (String(a.slug).toLowerCase() === officeSlug.toLowerCase() ? 1 : 0))
-      : offices
-    for (const o of ordered) {
-      try {
-        const ags = await this.getJson(`/api/offices/${encodeURIComponent(o.slug)}/agents`)
-        const arr: any[] = Array.isArray(ags?.data) ? ags.data
-          : Array.isArray(ags?.data?.agents) ? ags.data.agents
-          : Array.isArray(ags?.agents) ? ags.agents
-          : Array.isArray(ags) ? ags : []
-        const a = arr.find((x) => String(x.id).toLowerCase() === ref || String(x.slug).toLowerCase() === ref)
-        if (a) return { officeId: o.id, agentId: String(a.id), agentName: String(a.name ?? a.slug ?? 'Agent') }
-      } catch (e) {
-        if ((e as Error)?.message?.includes('expired')) throw e
-        /* skip an office we couldn't list — keep scanning */
+    // Pass 1 uses the 30 s lookup cache; only a miss (a character / office created
+    // since) pays for a fresh scan.
+    for (const maxAge of [undefined, 0] as const) {
+      const offices = await this._cachedOffices(maxAge)
+      if (!offices.length) return null
+      const ordered = officeSlug
+        ? [...offices].sort((a: any, b: any) =>
+            (String(b.slug).toLowerCase() === officeSlug.toLowerCase() ? 1 : 0) -
+            (String(a.slug).toLowerCase() === officeSlug.toLowerCase() ? 1 : 0))
+        : offices
+      for (const o of ordered) {
+        try {
+          const arr = await this._cachedRoster(o.slug, maxAge)
+          const a = arr.find((x) => String(x.id).toLowerCase() === ref || String(x.slug).toLowerCase() === ref)
+          if (a) return { officeId: o.id, agentId: String(a.id), agentName: String(a.name ?? a.slug ?? 'Agent') }
+        } catch (e) {
+          if ((e as Error)?.message?.includes('expired')) throw e
+          /* skip an office we couldn't list — keep scanning */
+        }
       }
     }
     return null
@@ -1349,6 +1367,23 @@ export class PixelOfficeClient {
   }
 
   /**
+   * The LIVE head of an events feed — the whole office (`agentRef` empty) or one
+   * character — for the shared renderer poll (services/officeEventsFeed). Same
+   * rows as officeEvents()/agentEvents(), but a caller presenting the `token` of
+   * its previous response gets only rows that are NEW or CHANGED since then
+   * (`delta: true`); any other token gets the full page. Paging older rows
+   * (`before`) stays on officeEvents()/agentEvents().
+   */
+  async eventsFeed(officeSlug: string, agentRef: string, limit = 200, token?: string | null): Promise<{ ok: true; events: Array<OfficeEvent & { agentId?: string; agentName?: string }>; nextBefore: number | null; hasMore: boolean; total: number; token: string; delta: boolean } | { error: string }> {
+    const ref = String(agentRef ?? '').trim()
+    const r = ref ? await this.agentEvents(officeSlug, ref, limit) : await this.officeEvents(officeSlug, limit)
+    if (!('ok' in r)) return r
+    const feed = `${this._lk('')}${String(officeSlug).toLowerCase()}|${ref.toLowerCase()}|${limit}`
+    const d = this._evDelta.diff(feed, token, r.events)
+    return { ok: true, events: d.rows, nextBefore: r.nextBefore, hasMore: r.hasMore, total: r.total, token: d.token, delta: d.delta }
+  }
+
+  /**
    * Fetch the WHOLE office's recent hook events — every agent's stream, newest-first,
    * with each row labeled by its agent NAME (like the pixel-office web "Hook Events"
    * All tab / Room stream). Same authoritative feed as `agentEvents`, but filtered by
@@ -1363,6 +1398,7 @@ export class PixelOfficeClient {
       const matched = await this._resolveOfficeId(officeSlug)
       if (!matched) return { error: 'This office could not be found.' }
       const { officeId, names } = matched
+      let rosterMiss = false
       const lim = Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 200))
       const beforeParam = Number.isFinite(before) && (before as number) > 0 ? `&before=${Math.trunc(before as number)}` : ''
       const raw = await this.getJson(
@@ -1378,9 +1414,11 @@ export class PixelOfficeClient {
         const text = (msg || (tool ? `${evt} · ${tool}` : evt)).slice(0, 400)
         const agentId = String(ev.agentId ?? ev.agent_id ?? '').trim()
         const agentName = names.get(agentId) || 'Agent'
+        if (agentId && !names.has(agentId)) rosterMiss = true
         events.push({ id: `e-${ev.id}`, at: Date.parse(ev.createdAt) || 0, evt, tool, text, agentId, agentName, ...hookRowDetail(ev) })
       }
       events.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
+      if (rosterMiss) this._rosterMiss(officeSlug)
       const nextBefore = typeof raw?.nextBefore === 'number' ? raw.nextBefore : null
       const hasMore = !!raw?.hasMore
       const total = typeof raw?.total === 'number' ? raw.total : events.length

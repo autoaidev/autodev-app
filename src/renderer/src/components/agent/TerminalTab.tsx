@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Icon } from '@renderer/ui'
-import TerminalPane from '../../TerminalPane'
+import TerminalPane from '../../LazyTerminalPane'
 import { useCliStatus } from '@renderer/services/cliStatus'
 import './TerminalTab.css'
 

@@ -283,11 +283,14 @@ const api = {
   saveFile: (defaultName: string) => ipcRenderer.invoke('dialog:saveFile', defaultName),
   pickFile: (filters?: { name: string; extensions: string[] }[]) => ipcRenderer.invoke('dialog:pickFile', filters),
   openPath: (p: string) => ipcRenderer.invoke('shell:openPath', p),
+  logsInfo: (): Promise<{ dir: string; file: string | null }> => ipcRenderer.invoke('app:logsInfo'),
+  openLogsFolder: (): Promise<{ ok: true } | { error: string }> => ipcRenderer.invoke('app:openLogsFolder'),
+  agentTodoItems: (path: string): Promise<Array<{ state: 'done' | 'active' | 'pending'; text: string }>> => ipcRenderer.invoke('agent:todoItems', path),
   onAgentUpdated: (cb: (s: any) => void) => sub('agent:updated', cb),
   onAgentsChanged: (cb: () => void) => sub('agents:changed', cb),
   onAgentLog: (cb: (l: { path: string; line: string }) => void) => sub('agent:log', cb),
   // Sessions — capture existing sessions across providers (discover + read; claude live-tail)
-  sessionsDiscover: () => ipcRenderer.invoke('sessions:discover'),
+  sessionsDiscover: (force?: boolean) => ipcRenderer.invoke('sessions:discover', force === true),
   sessionBacklog: (opts: { file?: string; provider?: string; id?: string; cwd?: string }) => ipcRenderer.invoke('sessions:backlog', opts),
   sessionOpen: (file: string) => ipcRenderer.invoke('sessions:open', file),
   sessionClose: (file: string) => ipcRenderer.invoke('sessions:close', file),
@@ -348,6 +351,7 @@ const api = {
     ipcRenderer.invoke('office:syntheticMemProvision', officeSlug, agentId),
   officeMessages: (officeSlug: string, agentRef: string) => ipcRenderer.invoke('office:messages', officeSlug, agentRef),
   officeAgentEvents: (officeSlug: string, agentRef: string, limit?: number, before?: number): Promise<{ ok: true; agentId: string; agentName: string; events: Array<{ id: string; at: number; evt: string; tool?: string; text: string; toolInput?: unknown; toolOutput?: unknown; raw?: Record<string, unknown> }>; nextBefore: number | null; hasMore: boolean; total: number } | { error: string }> => ipcRenderer.invoke('office:agentEvents', officeSlug, agentRef, limit, before),
+  officeEventsFeed: (officeSlug: string, agentRef: string, limit?: number, token?: string | null): Promise<{ ok: true; events: Array<{ id: string; at: number; evt: string; tool?: string; text: string; agentId?: string; agentName?: string; toolInput?: unknown; toolOutput?: unknown; raw?: Record<string, unknown> }>; nextBefore: number | null; hasMore: boolean; total: number; token: string; delta: boolean } | { error: string }> => ipcRenderer.invoke('office:eventsFeed', officeSlug, agentRef, limit, token ?? null),
   officeEvents: (officeSlug: string, limit?: number, before?: number): Promise<{ ok: true; events: Array<{ id: string; at: number; evt: string; tool?: string; text: string; agentId: string; agentName: string; toolInput?: unknown; toolOutput?: unknown; raw?: Record<string, unknown> }>; nextBefore: number | null; hasMore: boolean; total: number } | { error: string }> => ipcRenderer.invoke('office:events', officeSlug, limit, before),
   // Ensure a character's Operate/loop scratch workspace exists (+ office-MCP key)
   // and return its path — the per-character MCP editor scopes its edits to this dir.

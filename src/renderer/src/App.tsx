@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { AppShell, ErrorBoundary, CommandPalette, type Command } from '@renderer/ui'
 import { CliStatusProvider } from '@renderer/services/cliStatus'
 import { AdvancedModeProvider } from '@renderer/services/advancedMode'
 import { ThemeProvider } from '@renderer/services/theme'
 import { AgentsView } from '@renderer/views/AgentsView'
-import { FleetView } from '@renderer/views/FleetView'
 import { OfficeView } from '@renderer/views/OfficeView'
 import { SessionsView } from '@renderer/views/SessionsView'
-import { SettingsView2 } from '@renderer/views/SettingsView2'
-import MakeAppView from './MakeAppView'
+// Code-split: these screens are only mounted on first visit (see `opened`), so
+// their code needn't be parsed at start-up (~350 KB incl. Settings 125 KB).
+const FleetView = lazy(() => import('@renderer/views/FleetView'))
+const SettingsView2 = lazy(() => import('@renderer/views/SettingsView2').then((m) => ({ default: m.SettingsView2 })))
+const MakeAppView = lazy(() => import('./MakeAppView'))
 import { useFleetCounts } from '@renderer/services/agentStore'
 import { AppActionsProvider, useAppActions } from '@renderer/services/appActions'
 import { HelpPanel } from '@renderer/components/help/HelpPanel'
@@ -201,14 +203,16 @@ export default function App(): JSX.Element {
       {opened.has('agents') && (
         <div style={layer(nav === 'agents')}>
           <ErrorBoundary resetKey={nav} label="Agents">
-            <AgentsView />
+            <AgentsView visible={nav === 'agents'} />
           </ErrorBoundary>
         </div>
       )}
       {opened.has('fleet') && (
         <div style={layer(nav === 'fleet')}>
           <ErrorBoundary resetKey={nav} label="Fleet">
-            <FleetView visible={nav === 'fleet'} />
+            <Suspense fallback={null}>
+              <FleetView visible={nav === 'fleet'} />
+            </Suspense>
           </ErrorBoundary>
         </div>
       )}
@@ -230,14 +234,14 @@ export default function App(): JSX.Element {
       {opened.has('makeapp') && (
         <div style={layer(nav === 'makeapp')}>
           <ErrorBoundary resetKey={nav} label="Make-app">
-            {contentShell(<MakeAppView initialFolder={makeSeedFolder} />)}
+            {contentShell(<Suspense fallback={null}><MakeAppView initialFolder={makeSeedFolder} /></Suspense>)}
           </ErrorBoundary>
         </div>
       )}
       {opened.has('settings') && (
         <div style={layer(nav === 'settings')}>
           <ErrorBoundary resetKey={nav} label="Settings">
-            {contentShell(<SettingsView2 />)}
+            {contentShell(<Suspense fallback={null}><SettingsView2 visible={nav === 'settings'} /></Suspense>)}
           </ErrorBoundary>
         </div>
       )}

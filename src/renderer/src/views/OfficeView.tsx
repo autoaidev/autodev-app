@@ -37,6 +37,7 @@ import { useAgents } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
 import { useAdvancedMode } from '../services/advancedMode'
 import { usePinnedAgents } from '../services/pinnedAgents'
+import { useOfficeEventsFeed } from '../services/officeEventsFeed'
 import { useModelCatalog, modelLabel } from '@renderer/lib/providers'
 import { providerFamily, type AgentState } from '@renderer/services/model'
 
@@ -477,38 +478,29 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     active: visible && officeTab === 'room'
   })
 
-  // ── per-agent LATEST event (item 6) — one lightweight office-wide events poll
-  //    (the SAME authoritative hook_events feed the Events panel reads), folded to a
-  //    map of agentId → newest event one-liner so each CharacterCard can show its
-  //    latest activity inline. Polls only while the Team tab is visible. ──
+  // ── per-agent LATEST event (item 6) — folded from the SHARED office-wide events
+  //    feed (services/officeEventsFeed — the same poll the Events rail reads, so the
+  //    office is fetched once, not twice) into a map of agentId → newest event
+  //    one-liner so each CharacterCard can show its latest activity inline. The feed
+  //    polls only while the Team tab is visible and the window is active. ──
   const [latestByAgent, setLatestByAgent] = useState<Map<string, string>>(new Map())
   const selectedSlugForEvents = selectedGroup?.slug ?? ''
+  const latestOn = visible && officeTab === 'team' && !!selectedSlugForEvents
+  const officeFeed = useOfficeEventsFeed(latestOn ? selectedSlugForEvents : '', '', latestOn)
   useEffect(() => {
-    if (!visible || officeTab !== 'team' || !selectedSlugForEvents) { setLatestByAgent((prev) => (prev.size === 0 ? prev : new Map())); return }
-    let alive = true
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const tick = async (): Promise<void> => {
-      try {
-        const r = await window.api.officeEvents(selectedSlugForEvents, 120)
-        if (alive && r && 'ok' in r) {
-          // Events come newest-first; the FIRST occurrence per agentId is its latest.
-          const m = new Map<string, string>()
-          for (const e of r.events) {
-            if (e.agentId && !m.has(e.agentId)) {
-              const label = e.tool ? `${e.tool}: ${e.text}` : e.text
-              m.set(e.agentId, label.replace(/\s+/g, ' ').slice(0, 120))
-            }
-          }
-          // Keep the SAME Map when nothing changed: a fresh Map every 5s re-rendered
-          // the whole OfficeView (cards + Events rail) for nothing (0.3.129 CPU fix).
-          setLatestByAgent((prev) => (sameStringMap(prev, m) ? prev : m))
-        }
-      } catch { /* non-fatal — cards just omit the latest-event line */ }
-      finally { if (alive) timer = setTimeout(() => void tick(), 5000) }
+    if (!latestOn) { setLatestByAgent((prev) => (prev.size === 0 ? prev : new Map())); return }
+    // Rows are newest-first; the FIRST occurrence per agentId is its latest.
+    const m = new Map<string, string>()
+    for (const e of officeFeed.rows) {
+      if (e.agentId && !m.has(e.agentId)) {
+        const label = e.tool ? `${e.tool}: ${e.text}` : e.text
+        m.set(e.agentId, label.replace(/\s+/g, ' ').slice(0, 120))
+      }
     }
-    void tick()
-    return () => { alive = false; if (timer) clearTimeout(timer) }
-  }, [visible, officeTab, selectedSlugForEvents])
+    // Keep the SAME Map when nothing changed (a fresh Map re-renders the whole
+    // OfficeView — 0.3.129 CPU fix).
+    setLatestByAgent((prev) => (sameStringMap(prev, m) ? prev : m))
+  }, [latestOn, officeFeed.rows])
 
   // ── Chat-view lookups (item: Cards ↔ Chat) — per-character, scoped to the selected
   //    office. `localPathById` maps an office character → the LOCAL workspace path of a

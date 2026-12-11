@@ -25,6 +25,8 @@ export type EventRow = {
   tool?: string
   text: string
   agentName?: string
+  /** Office agent id (office-wide feed only) — drives the cards' latest-event line. */
+  agentId?: string
   toolInput?: unknown
   toolOutput?: unknown
   raw?: Record<string, unknown>

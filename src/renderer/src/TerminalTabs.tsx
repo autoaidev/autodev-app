@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import TerminalPane from './TerminalPane'
+import TerminalPane from './LazyTerminalPane'
 import { Icon } from '@renderer/ui'
 import { TailPath } from '@renderer/components/TailPath'
 import { stripAnsi } from '@renderer/lib/ansi'

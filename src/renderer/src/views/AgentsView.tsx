@@ -30,7 +30,7 @@ import { remapPath } from '@renderer/lib/workspace'
  * removeFolder/openFolder/sendAgentMessage). Where the api lacks a field the
  * design wants, the nearest real value is used and marked // TODO(redesign).
  */
-export function AgentsView(): React.JSX.Element {
+export function AgentsView({ visible = true }: { visible?: boolean } = {}): React.JSX.Element {
   // Typed app-actions bus (replaces the window CustomEvent bus): nav routing,
   // the new-agent funnel, the global toast, and the openAgent / focusAttention
   // broadcasts this view subscribes to. Named `appActions` so it doesn't collide
@@ -147,7 +147,8 @@ export function AgentsView(): React.JSX.Element {
   // ONE reconciled task truth for the shown agent, fed to BOTH the AgentDetail
   // header ("N/M done") and the Inspector TODO.md panel ("N / M") so the two
   // counters can never disagree (R8).
-  const todo = useAgentTasks(displayAgent)
+  // Paused while the Agents tab is hidden (keep-alive layer), caught up on return.
+  const todo = useAgentTasks(displayAgent, visible)
 
   // The shell's "N need you" pill (top bar) is clickable — bring the first agent
   // that needs attention into focus so the tally isn't a dead-end (R5). App brings

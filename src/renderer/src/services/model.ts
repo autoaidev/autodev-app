@@ -470,7 +470,9 @@ export function agentEqual(a: AgentState, b: AgentState): boolean {
     a.tasks.remaining === b.tasks.remaining &&
     a.tasks.done === b.tasks.done &&
     a.currentTask === b.currentTask &&
-    a.lastOutput === b.lastOutput &&
+    // lastOutput deliberately NOT compared — it changes on every output write and
+    // is served separately (agentStore.useAgentLastOutput), so an output-only change
+    // keeps the agent object and re-renders nothing but the Activity pane.
     a.error === b.error &&
     a.exitCode === b.exitCode &&
     a.officeAgentSlug === b.officeAgentSlug &&

@@ -13,6 +13,7 @@ import {
 import { providerAuthFor } from '@renderer/lib/providers'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
+import { useAgentLastOutput } from '@renderer/services/agentStore'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { AgentLifecycleControls } from './AgentLifecycleControls'
 import { ActivityStream } from './ActivityStream'
@@ -185,6 +186,8 @@ export function AgentDetail({
   onAddTask,
   onMenu
 }: AgentDetailProps): React.JSX.Element {
+  // Served outside the fleet list (an output-only change doesn't re-render the fleet).
+  const lastOutput = useAgentLastOutput(agent.path)
   const { navigate } = useAppActions()
   // Advanced gates the Raw-log toggle, the Terminal sub-tab and the id-hash chip.
   // Activity / Chat / Follow / Start / Stop / Restart stay in Basic.
@@ -529,7 +532,7 @@ export function AgentDetail({
         <div style={{ display: effectiveTab === 'activity' ? 'flex' : 'none', flex: 1, minHeight: 0, flexDirection: 'column' }}>
           <ActivityStream
             path={agent.path}
-            lastOutput={agent.lastOutput}
+            lastOutput={lastOutput}
             follow={follow}
             raw={raw}
             active={effectiveTab === 'activity'}

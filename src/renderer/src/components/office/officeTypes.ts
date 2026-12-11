@@ -289,10 +289,14 @@ export function authorColor(author: string | undefined, role: ChatMessage['role'
   return AUTHOR_COLORS[h % AUTHOR_COLORS.length]
 }
 
+/** One shared formatter (toLocaleTimeString with options builds a new one per call). */
+let hhmmFmt: Intl.DateTimeFormat | null = null
+
 /** Format a message timestamp to HH:MM (defensive across ISO / epoch-ms / undefined). */
 export function hhmm(at?: string | number): string {
   if (at == null) return ''
   const d = new Date(typeof at === 'number' ? at : at)
   if (isNaN(d.getTime())) return ''
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  hhmmFmt ??= new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+  return hhmmFmt.format(d)
 }

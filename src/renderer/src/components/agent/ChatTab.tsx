@@ -8,6 +8,7 @@ import { AttachButton, AttachChips } from './AttachControl'
 import { useAttachments } from './useAttachments'
 import './ChatTab.css'
 import './markdown.css'
+import { formatHourMinute } from '@renderer/lib/dateFormat'
 
 /**
  * ChatTab (redesign screen 2f — the agent detail "Chat" sub-tab).
@@ -43,7 +44,7 @@ const SLASH_COMMANDS = ['/task', '/pause', '/context', '/switch grok→claude']
 function fmtTime(ms: string | number | undefined): string {
   if (!ms) return ''
   const d = new Date(ms)
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return isNaN(d.getTime()) ? '' : formatHourMinute(d)
 }
 
 function initials(name: string): string {

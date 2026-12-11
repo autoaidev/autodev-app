@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { SearchInput, Pill, Button, Icon } from '@renderer/ui'
-import TerminalPane from '../TerminalPane'
+import TerminalPane from '../LazyTerminalPane'
 import { SessionRow } from '../components/sessions/SessionRow'
 import { TranscriptPane } from '../components/sessions/TranscriptPane'
 import {
@@ -68,6 +68,16 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
     query,
     active
   })
+
+  // Minute clock for the rows' relative "ago" labels (rows are memoised and the
+  // service now keeps unchanged rows' identity, so nothing else re-renders them).
+  const [tick, setTick] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setTick(Date.now())
+    const id = setInterval(() => setTick(Date.now()), 60_000)
+    return () => clearInterval(id)
+  }, [active])
 
   const transcript = useSessionTranscript(selRef)
   const sel = transcript.session
@@ -201,6 +211,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
                         session={it.session}
                         selected={selKey === keyOf(it.session)}
                         onSelect={setSelRef}
+                        tick={tick}
                       />
                     )
                   }
@@ -226,7 +237,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
                       {isOpen && (
                         <div className="sv-fold-children">
                           {it.sessions.map((s) => (
-                            <SessionRow key={keyOf(s)} session={s} selected={selKey === keyOf(s)} onSelect={setSelRef} />
+                            <SessionRow key={keyOf(s)} session={s} selected={selKey === keyOf(s)} onSelect={setSelRef} tick={tick} />
                           ))}
                         </div>
                       )}

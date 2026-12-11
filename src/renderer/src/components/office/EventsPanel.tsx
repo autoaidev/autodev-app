@@ -2,6 +2,8 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import { Icon } from '@renderer/ui'
 import { OfficeAgent } from './officeTypes'
 import { EventRow, HEAD_KEEP, MAX_ROWS, cursorBefore, hasDetail as rowHasDetail, mergeEvents, slimEvent } from './eventsMerge'
+import { useOfficeEventsFeed } from '@renderer/services/officeEventsFeed'
+import { formatDateTime } from '@renderer/lib/dateFormat'
 
 /**
  * EventsPanel — the office's LIVE server-side activity stream, with two views:
@@ -27,8 +29,9 @@ import { EventRow, HEAD_KEEP, MAX_ROWS, cursorBefore, hasDetail as rowHasDetail,
  * ONE implementation: `lockAgent` forces agent-only mode for `agent` and hides the
  * toggle; `embedded` drops the fixed rail width/border so it fills a modal.
  *
- * Self-contained poll (every EVENTS_POLL_MS while `active`), keyed on the stable
- * primitives (officeSlug, mode, focused slug). Resilient: a transient fetch failure
+ * Live head via the SHARED feed (services/officeEventsFeed — one poll per office/agent
+ * for all views, delta IPC, paused while the window isn't active), keyed on the
+ * stable primitives (officeSlug, mode, focused slug). Resilient: a transient fetch failure
  * keeps the last events and shows a subtle "reconnecting…" hint. Newest-first;
  * auto-follows the top when the reader is already there.
  *
@@ -41,7 +44,6 @@ import { EventRow, HEAD_KEEP, MAX_ROWS, cursorBefore, hasDetail as rowHasDetail,
  * says so and keeps "Load older" working from the oldest kept row.
  */
 
-const EVENTS_POLL_MS = 4000
 // Deep first page so the panel matches the pixel-office web activity depth
 // immediately; older history is reachable via the `before` cursor below.
 const DEEP_LIMIT = 200
@@ -67,7 +69,7 @@ function agoLabel(ts: number | undefined, now: number): string {
 function absLabel(ts?: number): string {
   if (!ts || !Number.isFinite(ts)) return ''
   const d = new Date(ts)
-  return isNaN(d.getTime()) ? '' : d.toLocaleString()
+  return isNaN(d.getTime()) ? '' : formatDateTime(d)
 }
 
 /** Pretty-print an event detail value (tool input/output / raw row) for the
@@ -302,44 +304,36 @@ export function EventsPanel({
     atTopRef.current = true
   }, [officeSlug, slug, effectiveMode, epoch])
 
-  // The live poll. Keyed on stable primitives so it doesn't re-arm every office
-  // poll. Paused while hidden/no-office; keeps the last events on a transient error.
+  // The LIVE head comes from the shared feed (services/officeEventsFeed): ONE poll
+  // per (office, agent) for every view that shows it, only new rows across IPC,
+  // paused while the window isn't active and caught up when it is. Here we merge
+  // each feed update into this panel's own list (which may also hold "Load older"
+  // pages). Keeps the last events on a transient error ("reconnecting…").
+  const feedOn = active && !!officeSlug && !(effectiveMode === 'agent' && !slug)
+  const feed = useOfficeEventsFeed(feedOn ? officeSlug : '', effectiveMode === 'agent' ? slug : '', feedOn)
   useEffect(() => {
-    if (!active || !officeSlug) return
-    if (effectiveMode === 'agent' && !slug) return
-    let alive = true
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const tick = async (): Promise<void> => {
-      try {
-        const r = effectiveMode === 'agent'
-          ? await window.api.officeAgentEvents(officeSlug, slug, DEEP_LIMIT)
-          : await window.api.officeEvents(officeSlug, DEEP_LIMIT)
-        if (!alive) return
-        if (r && 'ok' in r) {
-          setTotal(r.total)
-          setStale(false)
-          // Browsing deep history (window slid off the head): don't merge the head
-          // in — it would evict what the reader is looking at. "Jump to latest" resumes.
-          if (browsingRef.current) return
-          const paged = loadedOlderRef.current
-          const { rows, dropped } = mergeEvents(eventsRef.current, r.events.map(slimEvent), paged ? MAX_ROWS : HEAD_KEEP, 'newest')
-          commit(rows)
-          if (!paged) {
-            // Head-only: the cursor follows the oldest KEPT row (the head window is
-            // bounded, so older rows may have scrolled out of it).
-            setCursor(cursorBefore(rows) ?? r.nextBefore)
-            setHasMore(r.hasMore || dropped > 0)
-          } else if (dropped > 0) {
-            // The live head pushed previously-paged older rows out of the cap.
-            setCursor(cursorBefore(rows)); setHasMore(true); setTrimmed(true)
-          }
-        } else { setStale(true) }
-      } catch { if (alive) setStale(true) }
-      finally { if (alive) { setLoaded(true); timer = setTimeout(() => void tick(), EVENTS_POLL_MS) } }
+    if (!feedOn || !feed.loaded) return
+    setLoaded(true)
+    if (feed.stale) { setStale(true); return }
+    setStale(false)
+    setTotal(feed.total)
+    // Browsing deep history (window slid off the head): don't merge the head in —
+    // it would evict what the reader is looking at. "Jump to latest" resumes.
+    if (browsingRef.current) return
+    const paged = loadedOlderRef.current
+    const { rows, dropped } = mergeEvents(eventsRef.current, feed.rows, paged ? MAX_ROWS : HEAD_KEEP, 'newest')
+    commit(rows)
+    if (!paged) {
+      // Head-only: the cursor follows the oldest KEPT row (the head window is
+      // bounded, so older rows may have scrolled out of it).
+      setCursor(cursorBefore(rows) ?? feed.nextBefore)
+      setHasMore(feed.hasMore || dropped > 0)
+    } else if (dropped > 0) {
+      // The live head pushed previously-paged older rows out of the cap.
+      setCursor(cursorBefore(rows)); setHasMore(true); setTrimmed(true)
     }
-    void tick()
-    return () => { alive = false; if (timer) clearTimeout(timer) }
-  }, [active, officeSlug, slug, effectiveMode, epoch])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feed.seq, feed.key, feedOn, epoch])
 
   // "Load older events" — fetch the next page back via the server `before` cursor,
   // merge below the head, and advance the oldest boundary. Past MAX_ROWS the window

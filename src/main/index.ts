@@ -22,6 +22,8 @@ import {
 import { readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
 import { homedir } from 'os'
 import * as ws from './workspaceRoot'
+import { readTodoStatus } from './todoStatus'
+import { installFileLog, fileLogInfo } from './logFile'
 import { getDiskUsage, cancelDiskUsage, clearDiskUsageCache, type DiskUsageResult } from './diskUsage'
 import {
   runWorkspaceMove, recoverInterruptedMove, waitForProcessesGone, migrateProviderSessions, processesWithCwdInside, forceRemove,
@@ -64,6 +66,13 @@ let windowFocused = true
 // animations paused, pollers slowed) and into the office-poll cadence. Starts
 // false (assume present at launch); the watcher corrects within one tick.
 let windowIdle = false
+// Keep a copy of main-process console output in <logs>/main.log so Settings →
+// "Open logs folder" has something to show (stdout is lost on a desktop launch).
+function logsDir(): string {
+  try { return app.getPath('logs') } catch { return join(app.getPath('userData'), 'logs') }
+}
+installFileLog(logsDir())
+
 const manager = new AgentManager()
 const sessions = new SessionManager()
 const ptys = new PtyManager()
@@ -488,6 +497,9 @@ ipcMain.handle('mcp:enableApp', (_e, opts: { path: string; app: string; gimpClie
   manager.mcpEnableApp(opts)
 )
 ipcMain.handle('cli:run', (_e, args: string[], cwd?: string) => manager.runCli(args, cwd))
+// An agent's TODO.md checklist, read in-process (async, memoised on mtime) — replaces
+// the Agents view spawning `autodev status <path> --all` every 4 s per running agent.
+ipcMain.handle('agent:todoItems', (_e, path: string) => readTodoStatus(String(path ?? '')))
 // The provider model catalog (id/label/contextLimit per family) sourced from the
 // bundled CLI's `autodev models --json`. The catalog is STATIC for a given CLI
 // version, so cache it in-memory after the first successful read. If the live CLI
@@ -578,9 +590,20 @@ ipcMain.handle('dialog:pickFile', async (_e, filters?: { name: string; extension
   return r.canceled ? null : r.filePaths[0]
 })
 ipcMain.handle('shell:openPath', (_e, p: string) => shell.openPath(p))
+// Settings → Storage & logs: where the app's diagnostic log lives, and open it.
+ipcMain.handle('app:logsInfo', () => {
+  const info = fileLogInfo()
+  return { dir: info?.dir ?? logsDir(), file: info?.file ?? null }
+})
+ipcMain.handle('app:openLogsFolder', async (): Promise<{ ok: true } | { error: string }> => {
+  const dir = fileLogInfo()?.dir ?? logsDir()
+  try { mkdirSync(dir, { recursive: true }) } catch { /* openPath reports it */ }
+  const err = await shell.openPath(dir)
+  return err ? { error: err } : { ok: true }
+})
 ipcMain.handle('shell:openExternal', (_e, url: string) => openExternalSafe(url))
 // --- Sessions (capture: cross-provider discover + claude live attach) ------
-ipcMain.handle('sessions:discover', () => sessions.discover())
+ipcMain.handle('sessions:discover', (_e, force?: boolean) => sessions.discover(force === true))
 ipcMain.handle('sessions:backlog', (_e, opts: { file?: string; provider?: string; id?: string; cwd?: string }) => sessions.backlog(opts))
 ipcMain.handle('sessions:open', (_e, file: string) => { sessions.open(file); return true })
 ipcMain.handle('sessions:close', (_e, file: string) => { sessions.close(file); return true })
@@ -824,6 +847,9 @@ ipcMain.handle('office:syntheticMemProvision', (_e, officeSlug: string, agentId:
 ipcMain.handle('office:messages', (_e, officeSlug: string, agentRef: string) => office.messages(officeSlug, agentRef))
 ipcMain.handle('office:agentEvents', (_e, officeSlug: string, agentRef: string, limit?: number, before?: number) => office.agentEvents(officeSlug, agentRef, limit, before))
 ipcMain.handle('office:events', (_e, officeSlug: string, limit?: number, before?: number) => office.officeEvents(officeSlug, limit, before))
+// The shared LIVE events poll (office-wide or one character): only rows new since the
+// caller's previous response cross IPC (see PixelOfficeClient.eventsFeed).
+ipcMain.handle('office:eventsFeed', (_e, officeSlug: string, agentRef: string, limit?: number, token?: string | null) => office.eventsFeed(officeSlug, agentRef, limit, token))
 // Ensure a character's Operate/loop scratch workspace exists (+ its office-MCP key)
 // and return its path — the per-character MCP editor scopes to this dir so its
 // changes land in the SAME .mcp.json the loop/operate launch uses. No launch.

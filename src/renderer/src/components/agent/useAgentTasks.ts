@@ -1,6 +1,6 @@
 import React from 'react'
 import type { AgentState } from '@renderer/services/model'
-import { isWindowActive } from '@renderer/services/windowFocus'
+import { isWindowActive, subscribeWindowActive } from '@renderer/services/windowFocus'
 
 /**
  * useAgentTasks — the ONE reconciled task truth for an agent, shared by the
@@ -22,15 +22,8 @@ export interface TodoItem {
   text: string
 }
 
-export function parseTodo(raw: string): TodoItem[] {
-  const out: TodoItem[] = []
-  for (const line of raw.split('\n')) {
-    const m = line.match(/^\s*(?:[-*]\s*)?\[([ xX~])\]\s+(.*\S)\s*$/)
-    if (!m) continue
-    const flag = m[1].toLowerCase()
-    out.push({ state: flag === 'x' ? 'done' : flag === '~' ? 'active' : 'pending', text: m[2] })
-  }
-  return out
+function sameItems(a: TodoItem[], b: TodoItem[]): boolean {
+  return a.length === b.length && a.every((x, i) => x.state === b[i].state && x.text === b[i].text)
 }
 
 export interface AgentTasks {
@@ -47,11 +40,14 @@ export interface AgentTasks {
   emptyDone: boolean
 }
 
-/** Fetch + parse `status --all` for an agent and reconcile it against the store
- *  summary. `path` may be undefined (no selection) → an unloaded, zeroed result. */
+/** Read the agent's TODO.md checklist (main reads it in-process — it used to spawn
+ *  `autodev status --all`) and reconcile it against the store summary. `path` may
+ *  be undefined (no selection) → an unloaded, zeroed result. `visible` = the view
+ *  showing it is on screen: the live refresh pauses while hidden and catches up
+ *  when shown again. */
 const REFRESH_MS = 4000
 
-export function useAgentTasks(agent?: Pick<AgentState, 'path' | 'running' | 'tasks'>): AgentTasks {
+export function useAgentTasks(agent?: Pick<AgentState, 'path' | 'running' | 'tasks'>, visible = true): AgentTasks {
   const [items, setItems] = React.useState<TodoItem[] | null>(null)
   const path = agent?.path
   const running = agent?.running ?? false
@@ -72,10 +68,12 @@ export function useAgentTasks(agent?: Pick<AgentState, 'path' | 'running' | 'tas
     let live = true
     const fetchNow = (): void => {
       window.api
-        .runCli(['status', path, '--all'])
-        .then((r: { stdout?: string; stderr?: string }) => {
+        .agentTodoItems(path)
+        .then((list: TodoItem[]) => {
           if (!live) return
-          setItems(parseTodo((r.stdout || r.stderr || '').replace(/\x1b\[[0-9;]*m/g, '')))
+          const next = Array.isArray(list) ? list : []
+          // Keep the same array when nothing changed (no re-render of the checklist).
+          setItems((cur) => (cur && sameItems(cur, next) ? cur : next))
         })
         .catch(() => {
           if (live) setItems((cur) => cur ?? [])
@@ -85,19 +83,22 @@ export function useAgentTasks(agent?: Pick<AgentState, 'path' | 'running' | 'tas
       prevPath.current = path
       setItems(null)
     }
+    // Hidden view: keep the last checklist, don't read. Showing it again re-runs
+    // this effect (`visible` dep) → an immediate catch-up read.
+    if (!visible) return () => { live = false }
     fetchNow()
     // While the agent is actively working, TODO.md changes without any store-summary
     // delta (an item flips ~→x); poll so the checklist tracks it live.
-    // Gate the 4s refresh (which spawns a fresh `status` CLI process in main) on
-    // isWindowActive() so an open detail view for a running agent on an idle VNC
-    // box stops spawning a process every 4s; pushed agent:updated carries the task
-    // summary between refreshes, and re-activation triggers the next tick.
+    // Gated on isWindowActive() so an unattended window doesn't keep reading; the
+    // moment the window is active again we catch up.
     const iv = running ? setInterval(() => { if (isWindowActive()) fetchNow() }, REFRESH_MS) : null
+    const offActive = running ? subscribeWindowActive(() => { if (isWindowActive()) fetchNow() }) : null
     return () => {
       live = false
       if (iv) clearInterval(iv)
+      if (offActive) offActive()
     }
-  }, [path, running, sig])
+  }, [path, running, sig, visible])
 
   const list = items ?? []
   const loaded = items !== null

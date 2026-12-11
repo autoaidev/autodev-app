@@ -12,6 +12,7 @@ import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
+import { latestOutputSnapshot } from './tailRead'
 
 // Activity is defined (and unit-tested) in the pure ./hookActivity module; re-export
 // it here so existing `import { Activity } from './agentManager'` sites keep working.
@@ -754,6 +755,8 @@ export class AgentManager extends EventEmitter {
    * child (which streams via its own child.stdout instead).
    */
   private _extTail = new Map<string, { file: string; offset: number }>()
+  // _latestOutput memo: path → the snapshot computed for (file, size, mtime).
+  private _outSnap = new Map<string, { file: string; size: number; mtimeMs: number; text: string }>()
   /**
    * When stop() SIGINTs an external loop we record it here. A subsequent start()
    * for the same path within the window is a RESTART: the external loop is still
@@ -1338,14 +1341,23 @@ export class AgentManager extends EventEmitter {
     finally { if (fd !== undefined) try { closeSync(fd) } catch { /* ignore */ } }
   }
 
+  /**
+   * The agent's latest-output snapshot (last 4,000 clean chars). Reads only the
+   * TAIL of the output file (tailRead.ts) — it used to readFileSync the whole file
+   * (often MBs) on every state refresh. Memoised per path on (file, size, mtime),
+   * so an agent whose output hasn't moved costs one stat, not a read.
+   */
   private _latestOutput(path: string, provider?: string): string | undefined {
     const outFile = this._resolveOutputFile(path, provider)
-    if (!outFile) return undefined
+    if (!outFile) { this._outSnap.delete(path); return undefined }
     try {
-      const raw = readFileSync(outFile, 'utf8')
-      const clean = this._stripAnsi(raw)
-      return clean.length > 4000 ? '…' + clean.slice(-4000) : clean
-    } catch { return undefined }
+      const st = statSync(outFile)
+      const hit = this._outSnap.get(path)
+      if (hit && hit.file === outFile && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.text
+      const text = latestOutputSnapshot(outFile)
+      this._outSnap.set(path, { file: outFile, size: st.size, mtimeMs: st.mtimeMs, text })
+      return text
+    } catch { this._outSnap.delete(path); return undefined }
   }
 
   /**
@@ -2201,7 +2213,7 @@ export class AgentManager extends EventEmitter {
   private _unwatch(path: string): void {
     const w = this._watchers.get(path)
     if (w) { try { w.close() } catch { /* ignore */ } this._watchers.delete(path) }
-    this._extTail.delete(path)
+    this._extTail.delete(path); this._outSnap.delete(path)
     this._extStopping.delete(path)
   }
 
@@ -2240,7 +2252,7 @@ export class AgentManager extends EventEmitter {
     this._procs.clear()
     this._watchers.clear()
     this._extPidCache.clear()
-    this._extTail.clear()
+    this._extTail.clear(); this._outSnap.clear()
     this._extStopping.clear()
   }
 }

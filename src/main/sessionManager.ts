@@ -6,6 +6,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { resolveCliJs, nodeRunner } from './cli'
 import { underProjects } from './sessionConfine'
+import { sessionStoresFingerprint, GatedScan } from './sessionStoreFingerprint'
 
 /**
  * Discovers and live-streams Claude Code sessions on this machine.
@@ -166,11 +167,38 @@ export class SessionManager extends EventEmitter {
    * filesystem Claude scan so Claude discovery never regresses on an old/missing
    * bundled CLI. Polled every 5s, so the CLI call is bounded by a short timeout.
    */
-  async discover(): Promise<SessionMeta[]> {
-    const viaCli = await this._discoverViaCli()
-    if (viaCli && viaCli.length > 0) return viaCli
-    return this._discoverClaudeFs()
+  async discover(force = false): Promise<SessionMeta[]> {
+    return this._gate.run(force)
   }
+
+  /**
+   * The Sessions tab polls discover(); each real scan spawns `autodev sessions
+   * --all` (~360 ms of Node start-up). Gate it on a stat fingerprint of the exact
+   * stores the CLI reads (sessionStoreFingerprint.ts): unchanged stores → reuse the
+   * last rows (re-deriving only the time-based `live` flag). A 5-minute max age and
+   * the user's explicit Refresh (force) still rescan unconditionally.
+   */
+  private _gate = new GatedScan<SessionMeta>({
+    fingerprint: () => sessionStoresFingerprint({ home: homedir(), env: process.env }),
+    scan: async () => {
+      const viaCli = await this._discoverViaCli()
+      if (viaCli && viaCli.length > 0) return viaCli
+      return this._discoverClaudeFs()
+    },
+    refresh: (rows) => {
+      let changed = false
+      const next = rows.map((r) => {
+        const live = isLive(r.mtime)
+        if (live === r.live) return r
+        changed = true
+        return { ...r, live }
+      })
+      return changed ? next : rows
+    }
+  })
+
+  /** Number of real (spawning) discovery scans so far — diagnostics. */
+  get scanCount(): number { return this._gate.scans }
 
   /** Run the bundled CLI and map `sessions --all --json` → SessionMeta, or null
    *  on any failure (missing CLI, non-zero exit, timeout, unparseable output). */

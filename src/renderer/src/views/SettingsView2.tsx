@@ -15,6 +15,8 @@ import { McpCatalogPicker } from '@renderer/components/mcp/McpCatalogPicker'
 import { summarize, type McpServerStatus } from '@renderer/components/mcp/mcpStatus'
 import { useDefaultMcp, saveDefaultMcp, CORE_BUILTIN_MCP, CORE_BUILTIN_IDS, type DefaultMcpEntry } from '@renderer/lib/mcp'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
+import { useOfficeConnection } from '@renderer/services/officeService'
+import { useAgents } from '@renderer/services/agentStore'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
 import { TailPath } from '@renderer/components/TailPath'
 import { applyPathRemap } from '@renderer/services/pathRemap'
@@ -185,14 +187,15 @@ function fmtWhen(iso?: string | null): string {
   return diff >= 0 ? `in ${rel}` : `${rel} ago`
 }
 
-export function SettingsView2(): JSX.Element {
+export function SettingsView2({ visible = true }: { visible?: boolean } = {}): JSX.Element {
   // App-wide Advanced flag — gates the MCP section + the Providers detail below.
-  const { advanced, setAdvanced } = useAdvancedMode()
+  // Permanently ON since 0.3.63 (services/advancedMode); the General row says so.
+  const { advanced } = useAdvancedMode()
   // App-wide theme preference (System/Dark/Light) — mirrors the top-nav ThemeToggle.
   const { theme, setTheme } = useTheme()
   const NAV = useMemo(() => NAV_ALL.filter((n) => advanced || !n.advancedOnly), [advanced])
 
-  // Open on the General pane so the Advanced switch is the first thing a novice sees.
+  // Open on the General pane (Advanced mode · Appearance).
   const [active, setActive] = useState<SectionId>('general')
 
   // --- REAL, persisted preference: Pixel Office server URL ---------------------
@@ -351,7 +354,12 @@ export function SettingsView2(): JSX.Element {
   const [keyUsage, setKeyUsage] = useState<KeyUsage[] | null>(null)
 
   // --- REAL tracked workspaces (listAgents) → Storage + the MCP agent picker --
-  const [agents, setAgents] = useState<AgentLite[]>([])
+  // From the SHARED fleet store (services/agentStore) — the same live list the
+  // Agents tab shows. Settings is a keep-alive view: it used to listAgents() once
+  // (+ on agents:changed), which missed agents discovered by the 5 s poll (office
+  // loops found in /proc emit no change event) and kept saying "no agents".
+  const fleet = useAgents()
+  const agents = useMemo<AgentLite[]>(() => fleet.map((a) => ({ path: a.path, name: a.name })), [fleet])
 
   // --- Editable DEFAULT MCP servers (seed for NEW agents) ---------------------
   // Mirrors "Default models": persisted app-side (app-settings.json defaultMcp),
@@ -541,9 +549,15 @@ export function SettingsView2(): JSX.Element {
     }
   }, [])
 
+  // Settings is a keep-alive view, so a mount-time probe goes stale: it ran before
+  // the start-up auto-connect finished (→ "not connected") and never saw a sign-in
+  // or sign-out made on the Office tab. Re-probe whenever the shared office
+  // connection (the same store the Office tab uses) changes, and on every re-show.
+  const conn = useOfficeConnection()
   useEffect(() => {
+    if (!visible) return
     void refreshStatus()
-  }, [refreshStatus])
+  }, [refreshStatus, visible, conn.ready, conn.connected, conn.base, conn.email, conn.authError])
 
   // Resolve CLI availability + app version once for the About section + footer.
   useEffect(() => {
@@ -632,25 +646,6 @@ export function SettingsView2(): JSX.Element {
       setRunnerErr({ at: 'model', text: `Couldn't save the default model — ${String((e as Error)?.message ?? e)}` })
       void fetchDefaultModels().then(setDefaultModels) // re-read truth
     }
-  }, [])
-
-  // Tracked workspaces (real folders) for Storage + the MCP picker. Settings is a
-  // keep-alive layer, so re-read whenever the fleet changes (spawn / add / remove)
-  // or the workspace folder moves — otherwise the list goes stale while open.
-  useEffect(() => {
-    let alive = true
-    const reload = async (): Promise<void> => {
-      try {
-        const a = (await window.api.listAgents()) as AgentLite[]
-        if (alive) setAgents(Array.isArray(a) ? a : [])
-      } catch {
-        if (alive) setAgents([])
-      }
-    }
-    void reload()
-    const offAgents = window.api.onAgentsChanged(() => void reload())
-    const offRoot = window.api.onWorkspaceRootChanged(() => void reload())
-    return () => { alive = false; offAgents(); offRoot() }
   }, [])
 
   // Persist the whole default-MCP list, then re-read truth (replace semantics).
@@ -807,13 +802,24 @@ export function SettingsView2(): JSX.Element {
   }
 
   const connOffices = officeCount == null ? null : officeCount
+  // The server this session is ACTUALLY signed in to (may differ from the URL field,
+  // which is only the address the next sign-in will use).
+  const connHost = useMemo(() => {
+    const b = status?.base ?? ''
+    try { return b ? new URL(b).host : '' } catch { return b }
+  }, [status?.base])
   const connLabel = useMemo(() => {
     if (!status) return 'checking…'
-    if (!status.connected) return 'not connected'
+    if (!status.connected) return 'not signed in'
+    const where = connHost ? `connected to ${connHost}` : 'connected'
     return connOffices == null
-      ? 'connected'
-      : `connected · ${connOffices} office${connOffices === 1 ? '' : 's'}`
-  }, [status, connOffices])
+      ? where
+      : `${where} · ${connOffices} office${connOffices === 1 ? '' : 's'}`
+  }, [status, connOffices, connHost])
+  const normUrl = (u: string): string => u.trim().replace(/\/+$/, '').toLowerCase()
+  // Signed in to a different server than the one the URL field shows.
+  const signedInElsewhere =
+    !!status?.connected && !!status.base && normUrl(status.base) !== normUrl(base || defaultBase)
 
   const openLink = useCallback((url: string) => {
     void window.api.openExternal(url)
@@ -871,61 +877,22 @@ export function SettingsView2(): JSX.Element {
             id="general"
             innerRef={setRef('general')}
             title="General"
-            subtitle="How much of the app you see. Basic keeps a calm surface for everyday work; Advanced reveals every expert control."
+            subtitle="What the app shows and how it looks."
           >
+            {/* Advanced mode has been permanently ON since 0.3.63 (the Basic surface was
+                retired — services/advancedMode). The old switch here was a no-op that
+                claimed "Off by default"; say what is actually true instead. */}
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderBottom: 'none' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>Advanced mode</div>
                 <div style={S.rowDesc}>
-                  Show expert controls — MCP, raw logs, task timeouts, bulk actions and extra fleet
-                  columns. Off by default; nothing essential is ever hidden.
+                  Every control is shown — MCP servers, raw logs, task timeouts, bulk actions and
+                  extra fleet columns. Always on; there is no simplified mode to switch to.
                 </div>
               </div>
-              <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={advanced}
-                  onClick={() => setAdvanced(!advanced)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 9,
-                    background: 'transparent',
-                    border: 'none',
-                    padding: 0,
-                    cursor: 'pointer'
-                  }}
-                >
-                  <span style={{ fontSize: 11.5, color: advanced ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
-                    {advanced ? 'On' : 'Off'}
-                  </span>
-                  <span
-                    aria-hidden
-                    style={{
-                      position: 'relative',
-                      width: 34,
-                      height: 18,
-                      borderRadius: 'var(--r-pill)',
-                      background: advanced ? 'var(--accent)' : 'var(--bg-input)',
-                      border: `1px solid ${advanced ? 'var(--accent)' : 'var(--bd-1)'}`,
-                      transition: 'background .12s ease'
-                    }}
-                  >
-                    <span
-                      style={{
-                        position: 'absolute',
-                        top: 1,
-                        left: advanced ? 17 : 1,
-                        width: 14,
-                        height: 14,
-                        borderRadius: '50%',
-                        background: advanced ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                        transition: 'left .12s ease'
-                      }}
-                    />
-                  </span>
-                </button>
+              <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 6, paddingTop: 2 }}>
+                <Icon name="check" size={11} strokeWidth={2} style={{ color: 'var(--st-running)' }} />
+                <span style={{ fontSize: 11.5, color: 'var(--st-running)', fontWeight: 600 }}>Always on</span>
               </div>
             </div>
 
@@ -1784,6 +1751,26 @@ export function SettingsView2(): JSX.Element {
                 }}
               />
 
+              {/* Which server this session really uses — the field above is only the
+                  address for the NEXT sign-in, so say so when they differ. */}
+              {signedInElsewhere && status ? (
+                <div role="note" style={{ ...S.rowDesc, marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ flex: '1 1 240px', minWidth: 0 }}>
+                    You’re signed in to <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--tx-2)' }}>{status.base}</code>
+                    {status.email ? <> as {status.email}</> : null}. The URL above is only used the next time you sign in.
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => { setBase(status.base); setUrlErr(''); setTestResult(null) }}
+                  >
+                    Use this server
+                  </Button>
+                </div>
+              ) : status?.connected && status.email ? (
+                <div style={{ ...S.rowDesc, marginTop: 8 }}>Signed in as {status.email}.</div>
+              ) : null}
+
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                 <Button
                   variant="primary"
@@ -2063,9 +2050,7 @@ export function SettingsView2(): JSX.Element {
                 </div>
               )}
             </div>
-            <SettingRow label="Logs" desc="Diagnostic logs for support." last>
-              <span style={S.mutedValue}>managed by the app</span>
-            </SettingRow>
+            <LogsRow />
           </Section>
 
           {/* ── About ──────────────────────────────────────────────────── */}
@@ -2225,6 +2210,53 @@ function Section(props: {
       <p style={S.sectionSub}>{props.subtitle}</p>
       <div>{props.children}</div>
     </section>
+  )
+}
+
+/** Storage & logs → Logs: where the app's diagnostic log lives + open it. Feedback
+ *  (an error from the OS file manager) shows right at the button. */
+function LogsRow(): JSX.Element {
+  const [info, setInfo] = useState<{ dir: string; file: string | null } | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void window.api.logsInfo().then((i) => { if (alive) setInfo(i) }).catch(() => { /* row still offers Open */ })
+    return () => { alive = false }
+  }, [])
+  const open = async (): Promise<void> => {
+    setErr('')
+    setBusy(true)
+    try {
+      const r = await window.api.openLogsFolder()
+      if ('error' in r) setErr(`Couldn’t open the folder — ${r.error}`)
+    } catch (e) {
+      setErr(`Couldn’t open the folder — ${String((e as Error)?.message ?? e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0' }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={S.rowLabel}>Logs</div>
+        <div style={S.rowDesc}>
+          The app’s diagnostic log (<code>main.log</code>). Attach it when you report a problem.
+        </div>
+        {info?.dir && (
+          <div style={{ ...S.pathRow, cursor: 'default', marginTop: 8 }}>
+            <Icon name="folder" size={12} />
+            <TailPath path={info.dir} style={{ fontSize: 10.5, flex: 1 }} />
+          </div>
+        )}
+      </div>
+      <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, maxWidth: 240 }}>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => void open()}>
+          {busy ? 'Opening…' : 'Open logs folder'}
+        </Button>
+        {err && <div role="alert" style={{ ...S.errText, marginTop: 0, textAlign: 'right' }}>{err}</div>}
+      </div>
+    </div>
   )
 }
 

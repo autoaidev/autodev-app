@@ -21,7 +21,8 @@
  *        list, shown, groups, groupOrder, liveCount, total,
  *        providerCount(p), loading, refresh()
  *      }
- *    One shared `sessionsDiscover()` seed + 5s poll (poll gated on `active`, so a
+ *    One shared `sessionsDiscover()` seed + 45s poll + refresh on window re-activation
+ *    (main skips the CLI spawn when no store changed; poll gated on `active`, so a
  *    hidden tab stops rescanning the FS; an immediate refresh fires on
  *    reactivation). `provider`/`query` filter + mtime-sort + time-bucket the
  *    shared list per-subscriber (cheap, memoized) — the discovery pipeline itself
@@ -65,7 +66,7 @@ import {
   keyOf,
   groupOf
 } from '../components/sessions/types'
-import { isWindowActive } from './windowFocus'
+import { isWindowActive, subscribeWindowActive } from './windowFocus'
 
 // Re-exported so the migrated view imports its vocabulary from one place.
 export type { SessionMeta, SessionMsg, ProviderFilter, GroupId }
@@ -132,13 +133,41 @@ const discoveryStore = createStore<DiscoveryState>({ list: [], loading: true })
 
 let discoverInflight: Promise<void> | null = null
 
-/** Rescan the filesystem for sessions across all providers (deduped in-flight). */
-async function discover(): Promise<void> {
+function sameSession(a: SessionMeta, b: SessionMeta): boolean {
+  return (
+    a.id === b.id && a.provider === b.provider && a.file === b.file && a.cwd === b.cwd &&
+    a.title === b.title && a.mtime === b.mtime && a.msgs === b.msgs && a.live === b.live &&
+    a.sizeKb === b.sizeKb && a.project === b.project
+  )
+}
+
+/**
+ * Reconcile a fresh scan against the current list: unchanged rows keep their OLD
+ * object (so memoised rows skip re-rendering), and a scan that changed nothing
+ * returns the current array itself (so the store doesn't notify at all).
+ */
+export function reconcileSessions(prev: SessionMeta[], next: SessionMeta[]): SessionMeta[] {
+  const byKey = new Map(prev.map((s) => [keyOf(s), s]))
+  let same = prev.length === next.length
+  const out = next.map((s, i) => {
+    const old = byKey.get(keyOf(s))
+    const keep = old && sameSession(old, s) ? old : s
+    if (keep !== prev[i]) same = false
+    return keep
+  })
+  return same ? prev : out
+}
+
+/** Rescan the filesystem for sessions across all providers (deduped in-flight).
+ *  `force` bypasses main's unchanged-stores skip (the user's explicit Refresh). */
+async function discover(force = false): Promise<void> {
   if (discoverInflight) return discoverInflight
   discoverInflight = (async () => {
     try {
-      const l = (await window.api.sessionsDiscover()) as SessionMeta[]
-      discoveryStore.set({ list: Array.isArray(l) ? l : [], loading: false })
+      const l = (await window.api.sessionsDiscover(force)) as SessionMeta[]
+      const cur = discoveryStore.get()
+      const list = reconcileSessions(cur.list, Array.isArray(l) ? l : [])
+      if (list !== cur.list || cur.loading) discoveryStore.set({ list, loading: false })
     } catch (e) {
       console.error('[sessionsService.discover]', e)
       discoveryStore.set({ loading: false })
@@ -150,23 +179,38 @@ async function discover(): Promise<void> {
 }
 
 // Reference-counted active poll: runs only while ≥1 subscriber wants it live.
+// Every scan used to spawn `autodev sessions --all` (~360 ms of CPU) every 5 s —
+// ~7% of a core while the tab was open. Now: a 45 s safety poll, an immediate scan
+// when the tab is shown or the window becomes active again, and main skips the
+// spawn entirely when no session store changed (sessionStoreFingerprint.ts).
+const POLL_MS = 45_000
 let activeCount = 0
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let unsubActive: (() => void) | null = null
 
 function retainActivePoll(): void {
   activeCount += 1
   if (activeCount === 1) {
     void discover() // immediate refresh on (re)activation
-    if (!pollTimer) pollTimer = setInterval(() => { if (isWindowActive()) void discover() }, 5000)
+    if (!pollTimer) pollTimer = setInterval(() => { if (isWindowActive()) void discover() }, POLL_MS)
+    // Catch up the moment the user comes back to the window.
+    if (!unsubActive) unsubActive = subscribeWindowActive(() => { if (isWindowActive()) void discover() })
   }
 }
 
 function releaseActivePoll(): void {
   activeCount = Math.max(0, activeCount - 1)
-  if (activeCount === 0 && pollTimer) {
-    clearInterval(pollTimer)
+  if (activeCount === 0) {
+    if (pollTimer) clearInterval(pollTimer)
     pollTimer = null
+    if (unsubActive) unsubActive()
+    unsubActive = null
   }
+}
+
+/** The user's explicit Refresh: always rescans (bypasses the unchanged skip). */
+function forceDiscover(): Promise<void> {
+  return discover(true)
 }
 
 // ─────────────────────────────── transcript store ──────────────────────────
@@ -506,7 +550,7 @@ export function useSessions(opts?: {
     total: list.length,
     providerCount,
     loading,
-    refresh: discover
+    refresh: forceDiscover
   }
 }
 
