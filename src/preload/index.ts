@@ -315,7 +315,11 @@ const api = {
   // Sign out. Token + office keys are always dropped at once; while a workspace move
   // is running the folder clean-up is deferred until it ends (`deferred: true`).
   officeLogout: (): Promise<true | { ok: true; deferred: true } | { error: string }> => ipcRenderer.invoke('office:logout'),
-  officeAgents: () => ipcRenderer.invoke('office:agents'),
+  /** `fresh` = user-initiated refresh (skip the shared recent sweep). Rows carry
+   *  `avatarSprite` (sheet index) instead of the inline sprite — see officeSprites. */
+  officeAgents: (fresh?: boolean) => ipcRenderer.invoke('office:agents', fresh === true),
+  /** The office sprite sheets (data: URIs) by index — fetched once, cached by the renderer. */
+  officeSprites: (indices: number[]): Promise<Record<number, string>> => ipcRenderer.invoke('office:sprites', indices),
   officeOperate: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => ipcRenderer.invoke('office:operate', officeSlug, agentId, agentSlug, provider, name),
   // Open a character's working folder (its office loop/operate cwd) in the OS file
   // manager. Creates the scratch dir if it doesn't exist yet, so it never dead-ends.
@@ -353,6 +357,7 @@ const api = {
     ipcRenderer.invoke('office:syntheticMemProvision', officeSlug, agentId),
   officeMessages: (officeSlug: string, agentRef: string) => ipcRenderer.invoke('office:messages', officeSlug, agentRef),
   officeAgentEvents: (officeSlug: string, agentRef: string, limit?: number, before?: number): Promise<{ ok: true; agentId: string; agentName: string; events: Array<{ id: string; at: number; evt: string; tool?: string; text: string; toolInput?: unknown; toolOutput?: unknown; raw?: Record<string, unknown> }>; nextBefore: number | null; hasMore: boolean; total: number } | { error: string }> => ipcRenderer.invoke('office:agentEvents', officeSlug, agentRef, limit, before),
+  officeRoomFeed: (officeSlug: string, after?: string | null, token?: string | null): Promise<{ ok: true; messages: Array<{ id: string; role: 'user' | 'assistant' | 'a2a' | 'system'; author: string; text: string; kind?: string; at: number; agentId: string }>; after: string | null; narration: Array<{ id: string; role: 'user' | 'assistant' | 'a2a' | 'system'; author: string; text: string; kind?: string; at: number; agentId: string }>; token: string; delta: boolean } | { error: string }> => ipcRenderer.invoke('office:roomFeed', officeSlug, after ?? null, token ?? null),
   officeEventsFeed: (officeSlug: string, agentRef: string, limit?: number, token?: string | null): Promise<{ ok: true; events: Array<{ id: string; at: number; evt: string; tool?: string; text: string; agentId?: string; agentName?: string; toolInput?: unknown; toolOutput?: unknown; raw?: Record<string, unknown> }>; nextBefore: number | null; hasMore: boolean; total: number; token: string; delta: boolean } | { error: string }> => ipcRenderer.invoke('office:eventsFeed', officeSlug, agentRef, limit, token ?? null),
   officeEvents: (officeSlug: string, limit?: number, before?: number): Promise<{ ok: true; events: Array<{ id: string; at: number; evt: string; tool?: string; text: string; agentId: string; agentName: string; toolInput?: unknown; toolOutput?: unknown; raw?: Record<string, unknown> }>; nextBefore: number | null; hasMore: boolean; total: number } | { error: string }> => ipcRenderer.invoke('office:events', officeSlug, limit, before),
   // Ensure a character's Operate/loop scratch workspace exists (+ office-MCP key)

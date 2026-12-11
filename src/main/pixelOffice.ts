@@ -19,7 +19,8 @@ import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, type EnsureLeaderResult, type EnsureLeaderOutcome } from './officeLeader'
-import { LookupCache, EventsDelta } from './officeEventsCache'
+import { LookupCache, EventsDelta, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, backOffCursor, newestCursor } from './officeEventsCache'
+import { CookiePersister, atomicWriteFileSync, removeStaleTemps } from './tokenPersist'
 
 /** Concise main-process tracing for the pixel-office flow. Always on (low
  *  volume) so the "can't see my agents" path is diagnosable from app logs. */
@@ -475,6 +476,82 @@ function writeScopedMcpTrust(dir: string, server = 'pixel-office'): void {
   } catch { /* best effort — falls back to the manual trust prompt */ }
 }
 
+/** Result of one roster sweep (see PixelOfficeClient.listAgentsDetailed). */
+interface SweepResult { agents: OfficeAgent[]; rosters: Map<string, OfficeAgent[]> }
+/** Hard ceiling on a cached sweep's age; callers ask for fresher via maxAgeMs. */
+const SWEEP_TTL_MS = 15_000
+/** Default staleness a caller accepts (renderer list poll / presence poll ≈ 8 s cadence). */
+export const SWEEP_SHARE_MS = 7_000
+/** Roster GETs in flight at once during a sweep. */
+const ROSTER_POOL = 6
+/** A failed roster may reuse the last good one for presence for this long. */
+const ROSTER_CARRY_MS = 60_000
+/** Trailing debounce for persisting a plain session-cookie rotation. */
+const SESSION_SAVE_DEBOUNCE_MS = 10_000
+/** A hook-events head older than this since its last FULL page is re-fetched whole. */
+const HOOK_FULL_REFRESH_MS = 5 * 60_000
+/** Consumers polling the same feed within this window share one request. */
+const HOOK_SHARE_MS = 1_500
+/** Office-wide hook rows the Room's narration is read from. */
+const ROOM_HOOK_DEPTH = 300
+/** Seconds the Room's message cursor is backed off each poll (see roomFeed). */
+const ROOM_CURSOR_OVERLAP_S = 10
+
+/** One cached newest-first `/api/hooks/events` head (raw server rows). */
+interface HookHead {
+  rows: any[]
+  /** Page depth the head was filled to (a deeper request re-fetches whole). */
+  depth: number
+  hasMore: boolean
+  total: number
+  fullAt: number
+  at: number
+  /** Newest-window size the next refresh asks for (nextWindowSize). */
+  window: number
+}
+
+/** Office message row → chat row (shared by the per-agent chat and the Room feed). */
+function messageRowToChat(m: any, agentName: string): OfficeMessage | null {
+  const type = String(m?.type ?? 'status')
+  if (type === 'choice') return null // interactive wizard, not a chat line
+  const text = String(m?.text ?? '').trim()
+  if (!text) return null
+  const role: OfficeMessage['role'] =
+    (type === 'a2a' || type === 'a2a_instant') ? 'a2a'
+    : (type === 'user' || type === 'user_input' || type === 'steer') ? 'user'
+    : (type === 'status' || type === 'checkin' || type === 'ask') ? 'system'
+    : 'assistant'
+  const author =
+    type === 'a2a_instant' ? '⚡ A2A'
+    : role === 'a2a' ? '📨 A2A'
+    : type === 'steer' ? '⚡ Steer'
+    : role === 'user' ? 'You'
+    : agentName
+  return { id: `m-${m.id}`, role, author, text, kind: type, at: Date.parse(m.createdAt) || 0 }
+}
+
+const NARRATION = new Set(['agent_message', 'notification', 'user_prompt_expansion'])
+/** Narration hook event → chat row (the agent's own prose + user prompts), else null. */
+function hookRowToChat(ev: any, agentName: string): OfficeMessage | null {
+  const etype = String(ev?.eventType ?? '')
+  const at = Date.parse(ev?.createdAt) || 0
+  if (etype === 'user_prompt_submit') {
+    const text = String(ev.message ?? ev.rawPayload?.prompt ?? '').trim()
+    return text ? { id: `h-${ev.id}`, role: 'user', author: 'You', text, kind: etype, at } : null
+  }
+  if (NARRATION.has(etype)) {
+    const text = String(ev.message ?? ev.reasoning ?? '').trim()
+    return text ? { id: `h-${ev.id}`, role: 'assistant', author: agentName, text, kind: etype, at } : null
+  }
+  return null
+}
+
+/** Pixel-art sprite sheet index the office draws `avatarIndex` with (mod 7), or undefined. */
+function spriteIndexOf(avatarIndex: unknown): number | undefined {
+  if (typeof avatarIndex !== 'number' || !Number.isFinite(avatarIndex)) return undefined
+  return ((Math.trunc(avatarIndex) % 7) + 7) % 7 // office wraps avatarIndex mod CHAR_COUNT (=7)
+}
+
 export class PixelOfficeClient {
   private jar = new Jar()
   private base = ''
@@ -506,6 +583,37 @@ export class PixelOfficeClient {
   }
   private _email = ''
   private readonly _cfg = join(app.getPath('userData'), 'pixel-office.json')
+  /**
+   * Credential persistence (round-3 item 4). A rotated session/XSRF cookie is
+   * written at most once per SESSION_SAVE_DEBOUNCE_MS (trailing); a change to the
+   * durable part (remember_web_*) is written at once. flushToken() on quit,
+   * cancel on sign-out. See tokenPersist.ts.
+   */
+  private readonly _tokenWriter = new CookiePersister(() => this._writeToken(), SESSION_SAVE_DEBOUNCE_MS)
+  /**
+   * The shared roster SWEEP (round-3 item 1): one /api/offices + every office's
+   * roster, fetched with bounded parallelism and single-flighted, so main's presence
+   * poll, the renderer's office list and a boot-time burst share ONE sweep. Callers
+   * say how stale a result they accept (maxAgeMs ≤ the TTL).
+   */
+  private _sweeps = new LookupCache<SweepResult>({ ttlMs: SWEEP_TTL_MS, maxEntries: 4 })
+  /** Last SUCCESSFUL roster per office (lower-cased slug): a transient roster failure
+   *  reuses it for PRESENCE (never for the hosted reconcile — see listAgentsDetailed). */
+  private _lastGoodRoster = new Map<string, { at: number; agents: OfficeAgent[] }>()
+  /** In-flight sprite fetches, so a parallel sweep asks for each sheet once. */
+  private readonly _spriteInflight = new Map<number, Promise<string | undefined>>()
+  /**
+   * Newest-first heads of `/api/hooks/events` feeds (key: lookup key + officeId +
+   * agentId, '' = whole office), refreshed by a SMALL newest window that must
+   * overlap what we hold (else a full page). Round-3 item 2; see _hookPage.
+   */
+  private _hookHeads = new Map<string, HookHead>()
+  private _hookInflight = new Map<string, Promise<HookHead>>()
+  /** Room feed: per-feed "narration rows already sent" (same token contract as eventsFeed). */
+  private _roomDelta = new EventsDelta<OfficeMessage & { agentId: string }>((r) => `${r.at}|${r.kind ?? ''}|${r.role}|${r.text}`)
+  /** Per office id: until when the office-wide messages route is known missing (404 on
+   *  an older server) → per-character /api/messages meanwhile. */
+  private _roomLegacyUntil = new Map<string, number>()
   // Every dir a live office API key was written into (operate scratch dirs AND the
   // user's REAL project cwds from connectSession). Tracked so logout() can strip
   // those keys back out — the offices scratch root rm alone never reaches a
@@ -589,15 +697,36 @@ export class PixelOfficeClient {
     } catch { /* */ }
     return null
   }
+  /** Persist the sign-in NOW (login / re-auth / a durable cookie changed). */
   private saveToken(): void {
+    this._tokenWriter.saveNow()
+  }
+
+  /**
+   * Persist a rotated cookie jar: at once when its DURABLE part (remember_web_*,
+   * anything but the rotating session/XSRF pair) changed, else trailing-debounced —
+   * a lost session rotation is harmless, the remember cookie re-auths.
+   */
+  private saveTokenSoon(): void {
+    this._tokenWriter.rotated(this.jar.dump())
+  }
+
+  /** Write a pending (debounced) sign-in update synchronously — app quit. */
+  flushToken(): void {
+    this._tokenWriter.flush()
+  }
+
+  private _writeToken(): Array<[string, string]> | null {
     // The persisted cookie jar contains the durable `remember_web` token
     // (password-equivalent). Seal it with Electron safeStorage (OS keychain) when
     // available so a copied file is useless off-machine; keep an owner-only (0600)
-    // plaintext fallback only when encryption is unavailable. writeFileSync's mode
-    // applies on create only, so chmod after every write to also tighten any
-    // pre-existing world-readable file.
+    // plaintext fallback only when encryption is unavailable. Written atomically
+    // (0600 temp in the same dir → rename) so a crash mid-write can't corrupt it.
+    // A late debounced write after sign-out must never re-create the file.
+    if (!this._authed || !this.base) return null
     try {
-      const payload = JSON.stringify({ baseUrl: this.base, email: this._email, cookies: this.jar.dump() })
+      const cookies = this.jar.dump()
+      const payload = JSON.stringify({ baseUrl: this.base, email: this._email, cookies })
       let toWrite: string
       try {
         if (safeStorage.isEncryptionAvailable()) {
@@ -606,9 +735,9 @@ export class PixelOfficeClient {
           toWrite = payload
         }
       } catch { toWrite = payload }
-      writeFileSync(this._cfg, toWrite, { mode: 0o600 })
-      try { chmodSync(this._cfg, 0o600) } catch { /* best effort */ }
-    } catch { /* */ }
+      atomicWriteFileSync(this._cfg, toWrite, 0o600)
+      return cookies
+    } catch { return null }
   }
 
   async login(baseUrl: string, email: string, password: string): Promise<{ ok: true; user: unknown } | { error: string }> {
@@ -650,6 +779,7 @@ export class PixelOfficeClient {
 
   /** Reuse the stored token cookies from a previous login (called on launch). */
   async autoConnect(): Promise<boolean> {
+    removeStaleTemps(this._cfg) // a crash mid-write (launch) — the real file is intact
     const c = this.loadConfig()
     if (!c?.baseUrl || !c.cookies?.length) { dbg('autoConnect: no stored token'); return false }
     // Never replay a durable token over cleartext http (a legacy/tampered config
@@ -683,11 +813,21 @@ export class PixelOfficeClient {
   logout(opts: { deferDir?: (dir: string) => boolean; purge?: boolean } = {}): void {
     this._epoch++
     this._authed = false
+    // A pending debounced cookie save must never re-create the token file we are
+    // about to delete (and _writeToken also refuses while signed out).
+    this._tokenWriter.clear()
     this.jar = new Jar()
     this._lookups.invalidate()
+    this._sweeps.invalidate()
+    this._lastGoodRoster.clear()
+    this._hookHeads.clear()
     this._evDelta.reset()
-    // Remove the token file entirely rather than leaving a stale (readable) one.
+    this._roomDelta.reset()
+    this._roomLegacyUntil.clear()
+    // Remove the token file entirely rather than leaving a stale (readable) one —
+    // and any temp copy a crashed atomic write left beside it.
     try { if (existsSync(this._cfg)) unlinkSync(this._cfg) } catch { /* */ }
+    removeStaleTemps(this._cfg)
     // operate()/connectSession() write each agent's live office API key in
     // plaintext into a `.mcp.json` (it must be readable by the spawned claude).
     // connectSession() writes into the caller's REAL project cwd — an arbitrary git
@@ -803,7 +943,7 @@ export class PixelOfficeClient {
     // must not touch the current jar or re-save a token.
     if (ep !== this._epoch) return
     this.jar.store(r)
-    if (this._authed && this.jar.header() !== before) this.saveToken()
+    if (this._authed && this.jar.header() !== before) this.saveTokenSoon()
   }
 
   /**
@@ -838,20 +978,39 @@ export class PixelOfficeClient {
   // poll retries. Sheets are ~4–14KB each, 7 total — negligible + stable.
   private readonly _spriteCache = new Map<number, string>()
   private async spriteDataUrl(avatarIndex: unknown): Promise<string | undefined> {
-    if (typeof avatarIndex !== 'number' || !Number.isFinite(avatarIndex)) return undefined
-    const idx = ((Math.trunc(avatarIndex) % 7) + 7) % 7 // office wraps avatarIndex mod CHAR_COUNT (=7)
+    const idx = spriteIndexOf(avatarIndex)
+    if (idx === undefined) return undefined
     const hit = this._spriteCache.get(idx)
     if (hit) return hit
     if (!this.base) return undefined
-    try {
-      const r = await fetchT(`${this.base}/assets/characters/char_${idx}.png`, { headers: { Accept: 'image/png' } }, 8_000)
-      if (!r.ok) return undefined
-      const buf = Buffer.from(await r.arrayBuffer())
-      if (buf.length === 0 || buf.length > 512_000) return undefined // sanity bound
-      const uri = `data:image/png;base64,${buf.toString('base64')}`
-      this._spriteCache.set(idx, uri)
-      return uri
-    } catch { return undefined }
+    const pending = this._spriteInflight.get(idx)
+    if (pending) return pending
+    const p = (async (): Promise<string | undefined> => {
+      try {
+        const r = await fetchT(`${this.base}/assets/characters/char_${idx}.png`, { headers: { Accept: 'image/png' } }, 8_000)
+        if (!r.ok) return undefined
+        const buf = Buffer.from(await r.arrayBuffer())
+        if (buf.length === 0 || buf.length > 512_000) return undefined // sanity bound
+        const uri = `data:image/png;base64,${buf.toString('base64')}`
+        this._spriteCache.set(idx, uri)
+        return uri
+      } catch { return undefined }
+    })().finally(() => { this._spriteInflight.delete(idx) })
+    this._spriteInflight.set(idx, p)
+    return p
+  }
+
+  /**
+   * The sprite sheets (data: URIs) for the given indices — the renderer's one-time
+   * avatar lookup. The office:agents IPC carries only `avatarSprite` (the index);
+   * shipping the ~4–14 KB base64 sheet inline on every row of every 8 s poll was
+   * ~1.3 MB per call. Unknown / unfetchable indices are simply absent.
+   */
+  async sprites(indices: unknown[]): Promise<Record<number, string>> {
+    const out: Record<number, string> = {}
+    const want = [...new Set((Array.isArray(indices) ? indices : []).map(spriteIndexOf).filter((i): i is number => i !== undefined))]
+    await Promise.all(want.map(async (i) => { const u = await this.spriteDataUrl(i); if (u) out[i] = u }))
+    return out
   }
 
   private async getJson(path: string): Promise<any> {
@@ -919,6 +1078,7 @@ export class PixelOfficeClient {
     }
     if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
+    if (!/\/steer$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
   }
 
@@ -939,6 +1099,7 @@ export class PixelOfficeClient {
     }
     if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
+    if (!/\/steer$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
   }
 
@@ -967,6 +1128,7 @@ export class PixelOfficeClient {
     }
     if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
+    if (!/\/steer$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json()
   }
 
@@ -988,8 +1150,9 @@ export class PixelOfficeClient {
     }>
   > {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
-    const list = (await this.getJson('/api/offices'))?.data?.offices ?? []
-    this._lookups.set(this._lk('offices'), list)
+    // Shared with the roster sweep and the renderer's list poll: one /api/offices per
+    // few seconds however many callers ask (writes invalidate it — see _afterWrite).
+    const list = await this._cachedOffices(SWEEP_SHARE_MS)
     return list.map((o: any) => ({
       slug: o.slug,
       id: o.id,
@@ -1022,64 +1185,111 @@ export class PixelOfficeClient {
     }
   }
 
-  async listAgents(): Promise<OfficeAgent[]> {
-    return (await this.listAgentsDetailed()).agents
+  async listAgents(opts?: { maxAgeMs?: number }): Promise<OfficeAgent[]> {
+    return (await this.listAgentsDetailed(opts)).agents
+  }
+
+  /**
+   * The renderer's office list (IPC office:agents): the shared sweep, with each
+   * row's inline sprite replaced by `avatarSprite` (its sheet index) — the renderer
+   * fetches each of the 7 sheets ONCE via sprites() and caches it. `fresh` = a
+   * user-initiated refresh (no reuse of a recent sweep).
+   */
+  async agentsForRenderer(fresh = false): Promise<Array<Omit<OfficeAgent, 'avatarUrl'> & { avatarSprite?: number }>> {
+    const agents = await this.listAgents({ maxAgeMs: fresh ? 0 : SWEEP_SHARE_MS })
+    return agents.map(({ avatarUrl, ...a }) => (avatarUrl ? { ...a, avatarSprite: spriteIndexOf(a.avatarIndex) } : a))
+  }
+
+  /** Forget cached office/roster lookups after a write (create/rename/delete…), so the
+   *  next list shows it at once instead of after the sweep's share window. */
+  private _afterWrite(): void {
+    this._sweeps.invalidate()
+    this._lookups.invalidate(this._lk('offices'))
   }
 
   /**
    * listAgents plus WHICH offices' rosters were fetched successfully this time
    * (`rosters`, keyed by lower-cased office slug). An office whose roster request
-   * failed is simply absent — the hosted-office reconcile must never act on it.
+   * failed is absent from `rosters` — the hosted-office reconcile must never act on
+   * it — while its agents stay in `agents` from the last good roster (≤60 s old), so
+   * one transient failure doesn't flip that office's presence offline.
+   *
+   * Single-flight + shared: concurrent callers join one sweep, and a sweep younger
+   * than `maxAgeMs` (default SWEEP_SHARE_MS) is reused — so main's presence poll and
+   * the renderer's list poll cost one sweep, not two. Rosters are fetched ROSTER_POOL
+   * at a time (was strictly sequential: 31 offices ≈ 1.9 s).
    */
-  async listAgentsDetailed(): Promise<{ agents: OfficeAgent[]; rosters: Map<string, OfficeAgent[]> }> {
+  async listAgentsDetailed(opts?: { maxAgeMs?: number }): Promise<SweepResult> {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
+    return this._sweeps.get(this._lk('sweep'), () => this._sweep(), opts?.maxAgeMs ?? SWEEP_SHARE_MS)
+  }
+
+  private async _sweep(): Promise<SweepResult> {
+    const ep = this._epoch
     const rosters = new Map<string, OfficeAgent[]>()
-    const offices = (await this.getJson('/api/offices'))?.data?.offices ?? []
-    this._lookups.set(this._lk('offices'), offices)
+    const offices = await this._cachedOffices(SWEEP_SHARE_MS)
     dbg('listAgents: offices', offices.length)
     if (!offices.length) return { agents: [], rosters }
-    const out: OfficeAgent[] = []
-    const errors: string[] = []
-    for (const o of offices) {
-      try {
-        const ags = await this.getJson(`/api/offices/${o.slug}/agents`)
-        // Accept {data:[...]}, {data:{agents:[...]}} or a bare array.
-        const arr: any[] = rosterArray(ags)
-        this._lookups.set(this._lk(`roster:${String(o.slug).toLowerCase()}`), arr)
-        // Only a recognised roster shape counts as a successful fetch.
-        const wellFormed = Array.isArray(ags) || Array.isArray(ags?.data) || Array.isArray(ags?.data?.agents) || Array.isArray(ags?.agents)
-        const mine: OfficeAgent[] = []
-        for (const a of arr) {
-          const avatarIndex = typeof a.avatarIndex === 'number' ? a.avatarIndex : undefined
-          mine.push({
-            office: o.name, officeSlug: o.slug, id: a.id, name: String(a.name ?? a.slug ?? 'Agent'), slug: a.slug,
-            // Presence is online over EITHER transport: a WebSocket (loop/spawn +
-            // the mcp-operate bridge) OR a pure office-MCP poll (an operate-mode TUI
-            // whose only office link is its .mcp.json). The old `isConnected ?? online`
-            // saw only the WS flag, so a genuinely-working operate agent (presence:
-            // 'mcp', isConnected:false) read OFFLINE — the shared root cause of the
-            // stuck "connecting…"/OFFLINE badge. See officePresence.ts.
-            status: a.status, online: isOfficeAgentPresent(a), provider: a.provider, model: a.model,
-            avatarIndex, color: a.color, emoji: a.emoji,
-            // Inline the pixel-art sprite (CSP-safe data: URI) so both the office
-            // cards AND office-bound local agents can render the character's real face.
-            avatarUrl: await this.spriteDataUrl(avatarIndex),
-            isLeader: a.isLeader === true
-          })
-        }
-        out.push(...mine)
-        if (wellFormed) rosters.set(String(o.slug).toLowerCase(), mine)
-      } catch (e) {
-        // A 401 here means the session died mid-list — surface it, don't hide it.
-        if ((e as Error)?.message?.includes('expired')) throw e
-        errors.push(`${o.name}: ${String((e as Error)?.message ?? e)}`)
-      }
-    }
+    const { agents: out, rosters: got, errors } = await sweepRosters(offices, (o: any) => this._fetchRoster(o), {
+      pool: ROSTER_POOL,
+      lastGood: this._lastGoodRoster,
+      now: Date.now(),
+      carryMs: ROSTER_CARRY_MS,
+      record: () => ep === this._epoch,
+      // A 401 here means the session died mid-list — surface it, don't hide it.
+      isFatal: (e) => !!(e as Error)?.message?.includes('expired')
+    })
+    for (const [k, v] of got) rosters.set(k, v)
     dbg('listAgents: agents', out.length, errors.length ? `errors=${errors.length}` : '')
     // Never present a silent empty list when every office actually errored —
     // that misleading "No agents" state is the reported bug.
     if (!out.length && errors.length) throw new Error(`Couldn't load agents — ${errors.join('; ')}`)
     return { agents: out, rosters }
+  }
+
+  /** One office's roster, mapped to OfficeAgent rows (+ whether the shape was recognised). */
+  private async _fetchRoster(o: any): Promise<{ agents: OfficeAgent[]; wellFormed: boolean }> {
+    const ags = await this.getJson(`/api/offices/${encodeURIComponent(o.slug)}/agents`)
+    // Accept {data:[...]}, {data:{agents:[...]}} or a bare array.
+    const arr: any[] = rosterArray(ags)
+    this._lookups.set(this._lk(`roster:${String(o.slug).toLowerCase()}`), arr)
+    // Only a recognised roster shape counts as a successful fetch.
+    const wellFormed = Array.isArray(ags) || Array.isArray(ags?.data) || Array.isArray(ags?.data?.agents) || Array.isArray(ags?.agents)
+    const agents: OfficeAgent[] = []
+    for (const a of arr) {
+      const avatarIndex = typeof a.avatarIndex === 'number' ? a.avatarIndex : undefined
+      agents.push({
+        office: o.name, officeSlug: o.slug, id: a.id, name: String(a.name ?? a.slug ?? 'Agent'), slug: a.slug,
+        // Presence is online over EITHER transport: a WebSocket (loop/spawn +
+        // the mcp-operate bridge) OR a pure office-MCP poll (an operate-mode TUI
+        // whose only office link is its .mcp.json). The old `isConnected ?? online`
+        // saw only the WS flag, so a genuinely-working operate agent (presence:
+        // 'mcp', isConnected:false) read OFFLINE — the shared root cause of the
+        // stuck "connecting…"/OFFLINE badge. See officePresence.ts.
+        status: a.status, online: isOfficeAgentPresent(a), provider: a.provider, model: a.model,
+        avatarIndex, color: a.color, emoji: a.emoji,
+        // The pixel-art sprite (CSP-safe data: URI, one shared string per sheet) for
+        // office-bound local agents in main; the renderer IPC swaps it for its index.
+        avatarUrl: await this.spriteDataUrl(avatarIndex),
+        isLeader: a.isLeader === true
+      })
+    }
+    return { agents, wellFormed }
+  }
+
+  /**
+   * Rosters of just these offices (lower-cased slug → agents), SUCCESSFUL fetches
+   * only — the hosted-office reconcile while the window is hidden, without paying
+   * for a sweep of every office.
+   */
+  async rostersFor(slugs: string[]): Promise<Map<string, OfficeAgent[]>> {
+    const rosters = new Map<string, OfficeAgent[]>()
+    if (!this._authed || !slugs.length) return rosters
+    const want = new Set(slugs.map((x) => String(x).toLowerCase()))
+    const offices = (await this._cachedOffices(SWEEP_SHARE_MS)).filter((o: any) => want.has(String(o.slug).toLowerCase()))
+    const results = await mapPool(offices, ROSTER_POOL, (o: any) => this._fetchRoster(o))
+    results.forEach((r, i) => { if (r.ok && r.value.wellFormed) rosters.set(String(offices[i].slug).toLowerCase(), r.value.agents) })
+    return rosters
   }
 
   /** Prepare a scratch workspace with this agent's office-MCP wired, so a PTY
@@ -1215,44 +1425,22 @@ export class PixelOfficeClient {
       if (!matched) return { error: 'This agent could not be found in any of your offices.' }
       const { officeId, agentId, agentName } = matched
       // Both feeds in parallel; either failing degrades gracefully to the other.
+      // The narration comes from the shared newest-first hook head (a small newest
+      // window per poll, not the full 120-row / ~1 MB page every 4 s).
       const [feed, hooks] = await Promise.all([
         this.getJson(`/api/messages?agentId=${encodeURIComponent(agentId)}`).catch(() => ({ data: [] })),
-        this.getJson(`/api/hooks/events?office_id=${encodeURIComponent(String(officeId))}&agent_id=${encodeURIComponent(agentId)}&limit=120`).catch(() => ({ data: [] }))
+        this._hookPage(officeId, agentId, 120)
       ])
       const out: OfficeMessage[] = []
       // 1. Office message feed — steers / A2A / status bubbles.
       for (const m of (Array.isArray(feed?.data) ? feed.data : [])) {
-        const type = String(m.type ?? 'status')
-        if (type === 'choice') continue // interactive wizard, not a chat line
-        const text = String(m.text ?? '').trim()
-        if (!text) continue
-        const role: OfficeMessage['role'] =
-          (type === 'a2a' || type === 'a2a_instant') ? 'a2a'
-          : (type === 'user' || type === 'user_input' || type === 'steer') ? 'user'
-          : (type === 'status' || type === 'checkin' || type === 'ask') ? 'system'
-          : 'assistant'
-        const author =
-          type === 'a2a_instant' ? '⚡ A2A'
-          : role === 'a2a' ? '📨 A2A'
-          : type === 'steer' ? '⚡ Steer'
-          : role === 'user' ? 'You'
-          : agentName
-        out.push({ id: `m-${m.id}`, role, author, text, kind: type, at: Date.parse(m.createdAt) || 0 })
+        const row = messageRowToChat(m, agentName)
+        if (row) out.push(row)
       }
       // 2. Narration hook events — the agent's own prose + user prompts.
-      const NARRATION = new Set(['agent_message', 'notification', 'user_prompt_expansion'])
-      for (const ev of (Array.isArray(hooks?.data) ? hooks.data : [])) {
-        const etype = String(ev.eventType ?? '')
-        const at = Date.parse(ev.createdAt) || 0
-        if (etype === 'user_prompt_submit') {
-          const text = String(ev.message ?? ev.rawPayload?.prompt ?? '').trim()
-          if (text) out.push({ id: `h-${ev.id}`, role: 'user', author: 'You', text, kind: etype, at })
-          continue
-        }
-        if (NARRATION.has(etype)) {
-          const text = String(ev.message ?? ev.reasoning ?? '').trim()
-          if (text) out.push({ id: `h-${ev.id}`, role: 'assistant', author: agentName, text, kind: etype, at })
-        }
+      for (const ev of hooks.rows) {
+        const row = hookRowToChat(ev, agentName)
+        if (row) out.push(row)
       }
       // Oldest → newest; a stable id tiebreak keeps same-timestamp rows deterministic.
       out.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
@@ -1308,6 +1496,84 @@ export class PixelOfficeClient {
     if (this._lookups.age(key) > 10_000) this._lookups.invalidate(key)
   }
 
+  /**
+   * The newest `limit` rows of a `/api/hooks/events` feed (office-wide when
+   * `agentId` is ''), newest-first, from a cached head kept fresh by a SMALL newest
+   * window (round-3 item 2: full pages were 0.7–1.4 MB every 4 s per feed). The
+   * window must overlap the head or come back short; otherwise — or when the head is
+   * shallower than asked, or HOOK_FULL_REFRESH_MS old — a full page is fetched, so no
+   * row can ever be skipped. Concurrent / back-to-back callers of the same feed
+   * (Events rail, card latest-line, chat, Room) share one request. A failed fetch
+   * serves the last head (or nothing), like the old `.catch(() => ({ data: [] }))`.
+   */
+  private async _hookPage(officeId: number | string, agentId: string, limit: number): Promise<{ rows: any[]; hasMore: boolean; total: number; nextBefore: number | null }> {
+    const depth = Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 200))
+    const key = this._lk(`hooks:${officeId}|${agentId}`)
+    const slice = (h: HookHead | undefined): { rows: any[]; hasMore: boolean; total: number; nextBefore: number | null } => {
+      const rows = h ? h.rows.slice(0, depth) : []
+      const last = rows[rows.length - 1]
+      const total = h ? Math.max(h.total, rows.length) : 0
+      return { rows, hasMore: !!h && (h.hasMore || h.rows.length > rows.length || total > rows.length), total, nextBefore: last ? Number(last.id) : null }
+    }
+    const pending = this._hookInflight.get(key)
+    if (pending) await pending.catch(() => undefined)
+    const cur = this._hookHeads.get(key)
+    if (cur && cur.depth >= depth && Date.now() - cur.at < HOOK_SHARE_MS) return slice(cur)
+    const again = this._hookInflight.get(key)
+    if (again) {
+      const h = await again.catch(() => undefined)
+      if (h && h.depth >= depth) return slice(h)
+    }
+    const p = this._refreshHookHead(key, officeId, agentId, Math.max(depth, cur?.depth ?? 0), cur)
+      .finally(() => { if (this._hookInflight.get(key) === p) this._hookInflight.delete(key) })
+    this._hookInflight.set(key, p)
+    try { return slice(await p) } catch { return slice(this._hookHeads.get(key)) }
+  }
+
+  private async _refreshHookHead(key: string, officeId: number | string, agentId: string, depth: number, cur: HookHead | undefined): Promise<HookHead> {
+    const ep = this._epoch
+    const base = `/api/hooks/events?office_id=${encodeURIComponent(String(officeId))}${agentId ? `&agent_id=${encodeURIComponent(agentId)}` : ''}&order=desc`
+    const totalOf = (raw: any, fallback: number): number => (typeof raw?.total === 'number' ? raw.total : fallback)
+    const full = async (): Promise<HookHead> => {
+      const raw = await this.getJson(`${base}&limit=${depth}`)
+      const rows: any[] = Array.isArray(raw?.data) ? raw.data : []
+      const now = Date.now()
+      return { rows, depth, hasMore: !!raw?.hasMore, total: totalOf(raw, rows.length), fullAt: now, at: now, window: nextWindowSize(0) }
+    }
+    // After a full page, size the next window by how many rows were NEW since the
+    // head we had — a busy feed (> the window per poll) must not loop window→full.
+    const fullAfter = async (): Promise<HookHead> => {
+      const h = await full()
+      if (cur?.rows.length) {
+        const knownMax = Math.max(...cur.rows.map((r) => Number(r.id)))
+        h.window = nextWindowSize(h.rows.filter((r) => Number(r.id) > knownMax).length)
+      }
+      return h
+    }
+    let h: HookHead
+    if (!cur || !cur.rows.length || cur.depth < depth || Date.now() - cur.fullAt > HOOK_FULL_REFRESH_MS) {
+      h = await fullAfter()
+    } else {
+      const w = cur.window
+      const raw = await this.getJson(`${base}&limit=${w}`)
+      const win: any[] = Array.isArray(raw?.data) ? raw.data : []
+      const m = mergeNewestWindow(cur.rows, win, w, cur.depth)
+      if (m.gap) h = await fullAfter()
+      else {
+        h = {
+          rows: m.rows, depth: cur.depth, hasMore: cur.hasMore || m.trimmed, total: totalOf(raw, cur.total),
+          fullAt: cur.fullAt, at: Date.now(), window: nextWindowSize(m.added)
+        }
+      }
+    }
+    if (ep === this._epoch) {
+      this._hookHeads.delete(key)
+      this._hookHeads.set(key, h)
+      while (this._hookHeads.size > 16) this._hookHeads.delete(this._hookHeads.keys().next().value as string)
+    }
+    return h
+  }
+
   private async _resolveAgentRef(officeSlug: string, agentRef: string): Promise<{ officeId: number; agentId: string; agentName: string } | null> {
     const ref = String(agentRef ?? '').toLowerCase()
     if (!ref) return null
@@ -1356,9 +1622,13 @@ export class PixelOfficeClient {
       // pixel-office web depth immediately (older pages walk back via `before`).
       const lim = Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 200))
       const beforeParam = Number.isFinite(before) && (before as number) > 0 ? `&before=${Math.trunc(before as number)}` : ''
-      const raw = await this.getJson(
-        `/api/hooks/events?office_id=${encodeURIComponent(String(officeId))}&agent_id=${encodeURIComponent(agentId)}&limit=${lim}&order=desc${beforeParam}`
-      ).catch(() => ({ data: [] }))
+      // The live head (no `before`) comes from the shared newest-window cache;
+      // older pages go straight to the server.
+      const raw: any = beforeParam
+        ? await this.getJson(
+          `/api/hooks/events?office_id=${encodeURIComponent(String(officeId))}&agent_id=${encodeURIComponent(agentId)}&limit=${lim}&order=desc${beforeParam}`
+        ).catch(() => ({ data: [] }))
+        : await this._hookPage(officeId, agentId, lim).then((h) => ({ data: h.rows, nextBefore: h.nextBefore, hasMore: h.hasMore, total: h.total }))
       const rows: any[] = Array.isArray(raw?.data) ? raw.data : []
       const events: OfficeEvent[] = []
       for (const ev of rows) {
@@ -1399,6 +1669,100 @@ export class PixelOfficeClient {
   }
 
   /**
+   * The office ROOM feed (round-3 item 5) — ONE office-wide poll instead of a
+   * messages + 120-row hook-events poll per character every 4 s.
+   *   • messages: the office-scoped ascending feed `/api/offices/{id}/replay/messages`
+   *     with its keyset cursor — the caller passes the `after` it got last time and
+   *     receives only newer rows (null → the whole office, ≤500 rows server-side).
+   *     A server without that route falls back to per-character `/api/messages`
+   *     (full rows, cursor stays null) for 5 min before retrying.
+   *   • narration: the office-wide hook head (_hookPage, shared with the Events rail /
+   *     card latest-line) mapped to chat rows; `token` works like eventsFeed — the
+   *     current token gets only new/changed rows, any other token the full set.
+   * Rows carry `agentId`; the renderer maps them onto the room's characters.
+   */
+  async roomFeed(officeSlug: string, after?: string | null, token?: string | null): Promise<
+    | { ok: true; messages: Array<OfficeMessage & { agentId: string }>; after: string | null; narration: Array<OfficeMessage & { agentId: string }>; token: string; delta: boolean }
+    | { error: string }
+  > {
+    if (!this._authed) return { error: 'Not connected to a pixel-office.' }
+    if (!String(officeSlug ?? '').trim()) return { error: 'No office is open.' }
+    try {
+      const matched = await this._resolveOfficeId(officeSlug)
+      if (!matched) return { error: 'This office could not be found.' }
+      const { officeId, names } = matched
+      const nameOf = (id: string): string => names.get(id) || 'Agent'
+      const tag = (row: OfficeMessage | null, agentId: string): (OfficeMessage & { agentId: string }) | null => (row ? { ...row, agentId } : null)
+
+      const msgsP = (async (): Promise<{ rows: Array<OfficeMessage & { agentId: string }>; after: string | null }> => {
+        const rows: Array<OfficeMessage & { agentId: string }> = []
+        const push = (m: any): void => {
+          const agentId = String(m?.agentId ?? m?.agent_id ?? '').trim()
+          if (!agentId) return // per-character feeds never carried office-level rows
+          const r = tag(messageRowToChat(m, nameOf(agentId)), agentId)
+          if (r) rows.push(r)
+        }
+        const legacyKey = String(officeId)
+        if (Date.now() >= (this._roomLegacyUntil.get(legacyKey) ?? 0)) {
+          try {
+            // The cursor is (created_at in whole SECONDS, random id): a row created in
+            // the same second with a smaller id, or one committed late, sorts BEHIND
+            // the last row we saw and would never be returned. Re-read a short
+            // overlap instead (`<secs-10>:0`); the renderer merge de-duplicates by key.
+            let cursor = after ? backOffCursor(String(after), ROOM_CURSOR_OVERLAP_S) : null
+            const kept = after ? String(after) : null
+            for (let page = 0; page < 4; page++) {
+              const raw = await this.getJson(`/api/offices/${encodeURIComponent(String(officeId))}/replay/messages?limit=500${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`)
+              for (const m of (Array.isArray(raw?.data) ? raw.data : [])) push(m)
+              if (typeof raw?.nextAfter === 'string' && raw.nextAfter) cursor = raw.nextAfter
+              if (!raw?.hasMore) break
+            }
+            // Hand back the newest row's cursor (never the backed-off one).
+            return { rows, after: newestCursor(cursor, kept) }
+          } catch (e) {
+            if ((e as Error)?.message?.includes('expired')) throw e
+            // Only a missing route (older server) switches to per-character polling;
+            // a transient 5xx / timeout just fails this poll.
+            if (!/ → 404$/.test(String((e as Error)?.message ?? ''))) throw e
+            this._roomLegacyUntil.set(legacyKey, Date.now() + 5 * 60_000)
+            rows.length = 0
+          }
+        }
+        const ids = [...names.keys()]
+        const res = await mapPool(ids, ROSTER_POOL, (id) => this.getJson(`/api/messages?agentId=${encodeURIComponent(id)}`))
+        res.forEach((r) => { if (r.ok) for (const m of (Array.isArray(r.value?.data) ? r.value.data : [])) push(m) })
+        return { rows, after: null }
+      })()
+
+      // A FULL load (no valid token: Room just opened / reload / after an error) also
+      // reads each character's own 120-row head ONCE — the depth the per-character
+      // chat had — so a quiet character's narration isn't crowded out of the
+      // office-wide head by busy ones. Live polls then use the office head only.
+      const full = !token || !this._roomDelta.has(`room|${this._lk('')}${String(officeSlug).toLowerCase()}`, token)
+      const perAgent = full
+        ? mapPool([...names.keys()], ROSTER_POOL, (id) => this._hookPage(officeId, id, 120))
+        : Promise.resolve([])
+      const [msgs, hooks, agentHeads] = await Promise.all([msgsP, this._hookPage(officeId, '', ROOM_HOOK_DEPTH), perAgent])
+      const narration: Array<OfficeMessage & { agentId: string }> = []
+      const seen = new Set<string>()
+      const addHook = (ev: any): void => {
+        const agentId = String(ev?.agentId ?? ev?.agent_id ?? '').trim()
+        if (!agentId || seen.has(`${agentId}|${ev?.id}`)) return
+        seen.add(`${agentId}|${ev?.id}`)
+        const r = tag(hookRowToChat(ev, nameOf(agentId)), agentId)
+        if (r) narration.push(r)
+      }
+      for (const ev of hooks.rows) addHook(ev)
+      for (const h of agentHeads) if (h.ok) for (const ev of h.value.rows) addHook(ev)
+      const feed = `room|${this._lk('')}${String(officeSlug).toLowerCase()}`
+      const d = this._roomDelta.diff(feed, token, narration)
+      return { ok: true, messages: msgs.rows, after: msgs.after, narration: d.rows, token: d.token, delta: d.delta }
+    } catch (e) {
+      return { error: String((e as Error)?.message ?? e) }
+    }
+  }
+
+  /**
    * Fetch the WHOLE office's recent hook events — every agent's stream, newest-first,
    * with each row labeled by its agent NAME (like the pixel-office web "Hook Events"
    * All tab / Room stream). Same authoritative feed as `agentEvents`, but filtered by
@@ -1416,9 +1780,11 @@ export class PixelOfficeClient {
       let rosterMiss = false
       const lim = Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 200))
       const beforeParam = Number.isFinite(before) && (before as number) > 0 ? `&before=${Math.trunc(before as number)}` : ''
-      const raw = await this.getJson(
-        `/api/hooks/events?office_id=${encodeURIComponent(String(officeId))}&limit=${lim}&order=desc${beforeParam}`
-      ).catch(() => ({ data: [] }))
+      const raw: any = beforeParam
+        ? await this.getJson(
+          `/api/hooks/events?office_id=${encodeURIComponent(String(officeId))}&limit=${lim}&order=desc${beforeParam}`
+        ).catch(() => ({ data: [] }))
+        : await this._hookPage(officeId, '', lim).then((h) => ({ data: h.rows, nextBefore: h.nextBefore, hasMore: h.hasMore, total: h.total }))
       const rows: any[] = Array.isArray(raw?.data) ? raw.data : []
       const events: Array<OfficeEvent & { agentId: string; agentName: string }> = []
       for (const ev of rows) {

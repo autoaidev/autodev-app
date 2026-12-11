@@ -72,9 +72,10 @@
  * The interactive Operate/log terminals are owned by services/termRegistry; the
  * streamed log TEXT buffer by services/logBuffer.
  */
-import { useCallback, useEffect, useMemo, useReducer, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
   normalizeAgents,
+  canonicalAgentRef,
   isAuthError,
   type OfficeAgent,
   type OfficeGroup,
@@ -84,7 +85,8 @@ import {
 import * as termRegistry from './termRegistry'
 import { agentEqual, reuseUnchanged } from './officeAgentEqual'
 import { leaderFirst, isLeaderRow } from '../lib/leader'
-import { isWindowActive } from './windowFocus'
+import { isWindowActive, subscribeWindowActive } from './windowFocus'
+import { mergeRoom, reconcileEchoes, roomEntries, type RoomRow } from '../components/office/roomMerge'
 
 /* ------------------------------------------------------------------ config -- */
 
@@ -103,7 +105,23 @@ type Api = {
   officeAutoConnect: () => Promise<boolean>
   officeLogin: (base: string, email: string, password: string) => Promise<{ ok?: boolean; error?: string }>
   officeLogout: () => Promise<unknown>
-  officeAgents: () => Promise<RawOfficeAgent[]>
+  officeAgents: (fresh?: boolean) => Promise<Array<RawOfficeAgent & { avatarSprite?: number }>>
+  officeSprites?: (indices: number[]) => Promise<Record<number, string>>
+  officeRoomFeed: (
+    officeSlug: string,
+    after?: string | null,
+    token?: string | null
+  ) => Promise<
+    | {
+        ok: true
+        messages: Array<ChatMessage & { agentId: string }>
+        after: string | null
+        narration: Array<ChatMessage & { agentId: string }>
+        token: string
+        delta: boolean
+      }
+    | { error: string }
+  >
   officeOffices: () => Promise<
     Array<{
       slug: string
@@ -187,7 +205,9 @@ let state: OfficeState = {
 
 const listeners = new Set<() => void>()
 function emit(patch: Partial<OfficeState>): void {
+  const wasConnected = state.connected
   state = { ...state, ...patch }
+  if (state.connected !== wasConnected) armListPoll()
   listeners.forEach((cb) => cb())
 }
 function getState(): OfficeState {
@@ -363,13 +383,44 @@ async function applyAgents(raw: RawOfficeAgent[], meta?: OfficeMetaEntry[]): Pro
 /* --------------------------------------------------------------- fetch ----- */
 
 let listInFlight = false
+
+/**
+ * Sprite sheets by index (data: URIs). The office:agents IPC carries only each
+ * row's `avatarSprite` index — the ~4–14 KB base64 sheet used to ride inline on
+ * every row of every poll (~1.3 MB per call). Each of the ≤7 sheets is fetched once
+ * and the SAME string is attached to every row using it (cheap equality too).
+ */
+const spriteCache = new Map<number, string>()
+async function attachSprites(raw: Array<RawOfficeAgent & { avatarSprite?: number }>): Promise<RawOfficeAgent[]> {
+  const list = Array.isArray(raw) ? raw : []
+  const missing = new Set<number>()
+  for (const a of list) if (typeof a.avatarSprite === 'number' && !spriteCache.has(a.avatarSprite)) missing.add(a.avatarSprite)
+  const fetchSprites = api().officeSprites
+  if (missing.size && fetchSprites) {
+    try {
+      const got = await fetchSprites([...missing])
+      for (const [k, v] of Object.entries(got ?? {})) if (typeof v === 'string' && v) spriteCache.set(Number(k), v)
+    } catch {
+      /* no sprite → the monogram avatar; retried next poll */
+    }
+  }
+  return list.map((a) => {
+    if (a.avatarSprite === undefined) return a
+    const { avatarSprite, ...rest } = a
+    const url = spriteCache.get(avatarSprite)
+    return url ? { ...rest, avatarUrl: url } : rest
+  })
+}
+
 /** Raw fetch → applyAgents. Throws on IPC/auth failure (caller handles auth).
  *  Fetches the authoritative office list alongside the flat character list so
  *  0-character offices (which `officeAgents()` omits) still fold into the rail. A
- *  failed office-list fetch is non-fatal — applyAgents keeps the last-known meta. */
-async function fetchList(): Promise<void> {
+ *  failed office-list fetch is non-fatal — applyAgents keeps the last-known meta.
+ *  Both are served from main's SHARED sweep (a recent one is reused) unless `fresh`
+ *  (a user-initiated load). */
+async function fetchList(fresh = false): Promise<void> {
   const [raw, meta] = await Promise.all([
-    api().officeAgents() as Promise<RawOfficeAgent[]>,
+    api().officeAgents(fresh).then(attachSprites),
     api()
       .officeOffices()
       .catch(() => undefined)
@@ -421,10 +472,11 @@ async function poll(): Promise<void> {
 }
 
 /** Explicit load (initial + manual refresh) — toggles `loading`, surfaces errors. */
-async function loadAgents(): Promise<void> {
+/** `fresh` = the user asked (Refresh / Reconnect): never reuse main's recent sweep. */
+async function loadAgents(fresh = false): Promise<void> {
   emit({ loading: true, listError: '' })
   try {
-    await fetchList()
+    await fetchList(fresh)
   } catch (e) {
     const msg = (e as Error)?.message || 'Failed to load agents'
     if (isAuthError(msg)) await handleAuthError()
@@ -441,7 +493,7 @@ let started = false
 let resolved = false
 let resolving = false
 let visible = true
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let pollTimer: ReturnType<typeof setTimeout> | null = null
 let stopTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
@@ -499,23 +551,38 @@ async function ensureResolved(): Promise<void> {
   }
 }
 
+/**
+ * (Re)arm the list poll — ONLY while it would do something: the loop is started,
+ * we're connected, the office tab is shown and the window is active (focused +
+ * visible + someone present; isWindowActive folds in the powerMonitor idle signal).
+ * Otherwise the timer is CLEARED, not left waking every 8 s to skip its work; the
+ * window-active listener / setVisible / a connection change re-arm it (with an
+ * immediate catch-up where the data may be stale).
+ */
+function armListPoll(): void {
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (!started || !state.connected || !visible || !isWindowActive()) return
+  pollTimer = setTimeout(() => {
+    pollTimer = null
+    void poll().finally(armListPoll)
+  }, POLL_MS)
+}
+
 function startLoop(): void {
   if (started) return
   started = true
   void ensureResolved()
-  pollTimer = setInterval(() => {
-    // isWindowActive() folds in the powerMonitor idle signal — on a headless VNC
-    // box `visible` is true forever, so this is what actually pauses the poll.
-    if (state.connected && visible && isWindowActive()) void poll()
-  }, POLL_MS)
+  armListPoll()
   if (typeof window !== 'undefined') window.addEventListener('focus', onFocus)
 }
 
 function stopLoop(): void {
   if (!started) return
   started = false
-  if (pollTimer) clearInterval(pollTimer)
-  pollTimer = null
+  armListPoll() // clears
   if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
 }
 
@@ -545,7 +612,8 @@ function subscribe(cb: () => void): () => void {
 export function setVisible(v: boolean): void {
   const was = visible
   visible = v
-  if (v && !was && state.connected) void poll() // refresh on re-show
+  if (v && !was && state.connected && isWindowActive()) void poll() // refresh on re-show
+  if (v !== was) armListPoll()
 }
 
 /** Sign in to an office. On success, connect + seed the list. */
@@ -584,6 +652,12 @@ export async function disconnect(): Promise<void> {
     err = `Signing out failed — ${String((e as Error)?.message ?? e)}`
   }
   optimisticChars.clear()
+  spriteCache.clear()
+  refAliases.clear()
+  // Room rows / cursors / tokens belong to the signed-out session (a different
+  // server with the same office slug must not inherit the old cursor).
+  for (const r of rooms.values()) if (r.timer) clearTimeout(r.timer)
+  rooms.clear()
   emit({ connected: false, agents: [], offices: [], officeMeta: [], loaded: false, listError: '', authError: err })
 }
 
@@ -600,7 +674,7 @@ export async function reconnect(): Promise<void> {
     } catch {
       /* loadAgents surfaces auth state */
     }
-    void loadAgents()
+    void loadAgents(true)
     return
   }
   await disconnect()
@@ -608,7 +682,7 @@ export async function reconnect(): Promise<void> {
 
 /** Manual refresh (the rail's Refresh button). */
 export function refresh(): Promise<void> {
-  return loadAgents()
+  return loadAgents(true)
 }
 
 /**
@@ -826,7 +900,34 @@ interface MsgEntry {
   snap: MessagesSnapshot
 }
 const entries = new Map<string, MsgEntry>()
-const keyOf = (slug: string, ref: string): string => `${slug}|${ref}`
+/** Entries are keyed by the CANONICAL ref (the office agent id once known), so the
+ *  same character opened by slug (OfficeView) and by id (ChatTab) is ONE poll. */
+const keyOf = (slug: string, ref: string): string => `${slug.toLowerCase()}|${ref.toLowerCase()}`
+
+/** Server-taught ref → agent id aliases (`${slug}|${ref}` lower-cased), for refs the
+ *  office roster can't resolve yet (list not loaded / a character from another tab). */
+const refAliases = new Map<string, string>()
+const aliasListeners = new Set<() => void>()
+function learnAlias(slug: string, ref: string, agentId: string): void {
+  if (!ref || !agentId || ref.toLowerCase() === agentId.toLowerCase()) return
+  const k = `${slug.toLowerCase()}|${ref.toLowerCase()}`
+  if (refAliases.get(k) === agentId) return
+  refAliases.set(k, agentId)
+  aliasListeners.forEach((cb) => cb())
+}
+/** The canonical conversation ref for (office, ref) — see canonicalAgentRef. */
+export function canonicalRef(officeSlug: string, ref: string): string {
+  return canonicalAgentRef(state.agents, refAliases, officeSlug, ref)
+}
+/** Re-run canonicalisation when the roster or an alias changes (no poll is started). */
+function subscribeCanon(cb: () => void): () => void {
+  listeners.add(cb)
+  aliasListeners.add(cb)
+  return () => {
+    listeners.delete(cb)
+    aliasListeners.delete(cb)
+  }
+}
 
 /** Content-equality for a transcript — refs differ every poll (fresh objects from
  *  the API), so compare the fields that actually change (text grows while an agent
@@ -884,6 +985,7 @@ async function pollEntry(e: MsgEntry, initial: boolean): Promise<void> {
       // otherwise keep the last-known transcript silently
     } else {
       e.loadedOnce = true
+      if (r.agentId) learnAlias(e.slug, e.ref, r.agentId)
       emitEntry(e, {
         messages: r.messages ?? [],
         resolvedAgentId: r.agentId ?? e.snap.resolvedAgentId,
@@ -898,10 +1000,13 @@ async function pollEntry(e: MsgEntry, initial: boolean): Promise<void> {
   }
 }
 
+/** Run the 4 s poll only while someone ACTIVE watches AND the window is active —
+ *  the timer is cleared otherwise (it used to keep waking just to skip). */
 function ensurePolling(e: MsgEntry): void {
-  if (e.activeCount > 0 && !e.timer) {
-    e.timer = setInterval(() => { if (isWindowActive()) void pollEntry(e, false) }, MSG_POLL_MS)
-  } else if (e.activeCount === 0 && e.timer) {
+  const want = e.activeCount > 0 && isWindowActive()
+  if (want && !e.timer) {
+    e.timer = setInterval(() => void pollEntry(e, false), MSG_POLL_MS)
+  } else if (!want && e.timer) {
     clearInterval(e.timer)
     e.timer = null
   }
@@ -911,17 +1016,26 @@ function subscribeMessages(slug: string, ref: string, cb: () => void, active: bo
   const key = keyOf(slug, ref)
   let e = entries.get(key)
   if (!e) {
+    // A conversation that just moved from its slug key to its id key (the alias was
+    // learned) starts from the transcript it already has — no flash / re-load.
+    let seed: MsgEntry | undefined
+    for (const other of entries.values()) {
+      if (other.loadedOnce && other.snap.resolvedAgentId && other.snap.resolvedAgentId.toLowerCase() === ref.toLowerCase()) {
+        seed = other
+        break
+      }
+    }
     e = {
       slug,
       ref,
       listeners: new Set(),
       refCount: 0,
       activeCount: 0,
-      loadedOnce: false,
+      loadedOnce: !!seed,
       inFlight: false,
       timer: null,
       teardownTimer: null,
-      snap: EMPTY_MSG_SNAP
+      snap: seed ? seed.snap : EMPTY_MSG_SNAP
     }
     entries.set(key, e)
   }
@@ -978,14 +1092,18 @@ export function useOfficeMessages(
   opts?: { active?: boolean }
 ): MessagesSnapshot {
   const active = opts?.active ?? true
-  const inert = !ref
+  // Key by the CANONICAL ref (agent id) so a slug consumer and an id consumer of the
+  // same character share ONE poll; re-keys when the roster / an alias resolves it.
+  const getCanon = useCallback(() => (ref ? canonicalRef(officeSlug, ref) : ''), [officeSlug, ref])
+  const canon = useSyncExternalStore(subscribeCanon, getCanon)
+  const inert = !canon
   const sub = useCallback(
-    (cb: () => void) => (inert ? () => {} : subscribeMessages(officeSlug, ref, cb, active)),
-    [officeSlug, ref, active, inert]
+    (cb: () => void) => (inert ? () => {} : subscribeMessages(officeSlug, canon, cb, active)),
+    [officeSlug, canon, active, inert]
   )
   const snap = useCallback(
-    () => (inert ? EMPTY_MSG_SNAP : getMessagesSnapshot(officeSlug, ref)),
-    [officeSlug, ref, inert]
+    () => (inert ? EMPTY_MSG_SNAP : getMessagesSnapshot(officeSlug, canon)),
+    [officeSlug, canon, inert]
   )
   return useSyncExternalStore(sub, snap)
 }
@@ -1002,22 +1120,118 @@ export interface RoomEntry {
   msg: ChatMessage
 }
 
-/** ms epoch for chronological sort (defensive across ISO / epoch-ms / undefined). */
-function atMs(at?: string | number): number {
-  if (at == null) return 0
-  const n = typeof at === 'number' ? at : Date.parse(at)
-  return Number.isFinite(n) ? n : 0
+/* One office-wide Room poll (round-3 item 5). The Room used to subscribe to every
+ * character's conversation — a messages + 120-row hook-events poll PER character
+ * every 4 s — and keep every row ever seen (up to ~20k nodes). Now each office has
+ * ONE store polling `officeRoomFeed` (office-wide messages by keyset cursor + the
+ * shared office hook head, narration delta by token), merged into a capped,
+ * identity-preserving row list (roomMerge). Polls only while an active consumer
+ * watches AND the window is active (timer cleared otherwise; catch-up on return). */
+interface RoomStore {
+  slug: string
+  rows: RoomRow[]
+  after: string | null
+  token: string | null
+  loaded: boolean
+  activeSubs: number
+  inflight: boolean
+  timer: ReturnType<typeof setTimeout> | null
+  listeners: Set<() => void>
+  version: number
+}
+const rooms = new Map<string, RoomStore>()
+const MAX_IDLE_ROOMS = 4
+
+function getRoom(slug: string): RoomStore {
+  const k = slug.toLowerCase()
+  let r = rooms.get(k)
+  if (!r) {
+    r = { slug, rows: [], after: null, token: null, loaded: false, activeSubs: 0, inflight: false, timer: null, listeners: new Set(), version: 0 }
+    rooms.set(k, r)
+  }
+  return r
+}
+
+/** Forget idle rooms beyond MAX_IDLE_ROOMS — run from an effect cleanup, never during
+ *  render (a rendered-but-not-yet-subscribed room must not be evicted). */
+function evictIdleRooms(keep: RoomStore): void {
+  if (rooms.size <= MAX_IDLE_ROOMS) return
+  for (const [key, other] of rooms) {
+    if (rooms.size <= MAX_IDLE_ROOMS) break
+    if (other !== keep && other.activeSubs === 0 && other.listeners.size === 0) rooms.delete(key)
+  }
+}
+
+function publishRoom(r: RoomStore, rows: RoomRow[], loaded: boolean): void {
+  if (rows === r.rows && loaded === r.loaded) return
+  r.rows = rows
+  r.loaded = loaded
+  r.version++
+  r.listeners.forEach((cb) => cb())
+}
+
+function scheduleRoom(r: RoomStore): void {
+  if (r.timer) clearTimeout(r.timer)
+  r.timer = r.activeSubs > 0 && isWindowActive() ? setTimeout(() => void tickRoom(r), MSG_POLL_MS) : null
+}
+
+const toRoomRow = (m: ChatMessage & { agentId: string }): RoomRow => {
+  const { agentId, ...msg } = m
+  return { key: `${agentId}|${msg.id}`, agentId, msg }
+}
+
+async function tickRoom(r: RoomStore): Promise<void> {
+  r.timer = null
+  if (r.activeSubs === 0 || !isWindowActive()) return // re-armed by the active listener
+  if (r.inflight) return scheduleRoom(r)
+  r.inflight = true
+  try {
+    const res = await api().officeRoomFeed(r.slug, r.after, r.token)
+    if ('error' in res) {
+      r.token = null
+      if (isAuthError(res.error)) void handleAuthError()
+      publishRoom(r, r.rows, true)
+    } else {
+      r.after = res.after
+      r.token = res.token
+      const incoming = [...res.messages, ...res.narration].map(toRoomRow)
+      const merged = mergeRoom(r.rows, incoming)
+      publishRoom(r, reconcileEchoes(merged, incoming, Date.now()), true)
+    }
+  } catch {
+    r.token = null
+    publishRoom(r, r.rows, true)
+  } finally {
+    r.inflight = false
+    scheduleRoom(r)
+  }
+}
+
+function kickRoom(r: RoomStore): void {
+  if (r.inflight) return
+  if (r.timer) {
+    clearTimeout(r.timer)
+    r.timer = null
+  }
+  void tickRoom(r)
+}
+
+/** Every room store (steer echoes into the Room). */
+function roomsFor(agentId: string): RoomStore[] {
+  const out: RoomStore[] = []
+  for (const r of rooms.values()) {
+    const g = state.offices.find((o) => o.slug.toLowerCase() === r.slug.toLowerCase())
+    if (!g || g.agents.some((a) => a.id === agentId)) out.push(r)
+  }
+  return out
 }
 
 /**
- * useOfficeRoom(officeSlug, refs, { active }) — the UNIFIED office-room feed: the
- * conversations of EVERY character in one office merged into ONE chronological,
- * per-character-tagged stream. It reuses the SAME shared per-(office,character)
- * message store as useOfficeMessages (subscribe-many, fetch-once) — so a character
- * the focused AgentStream is already watching is NOT polled twice, and steer's
- * optimistic echo flows into the room too. `active:false` pauses THIS consumer's
- * contribution to each shared poll while keeping the last transcripts. An empty
- * `refs` yields an inert empty feed (no subscription).
+ * useOfficeRoom(officeSlug, refs, { active }) — the UNIFIED office-room feed: every
+ * character's conversation (messages + narration) in one chronological, per-
+ * character-tagged, capped stream, from ONE office-wide poll. `refs` (character
+ * slugs) select whose rows show. `active:false` stops THIS consumer's polling while
+ * keeping the last rows. An empty `refs` yields an inert empty feed.
  */
 export function useOfficeRoom(
   officeSlug: string,
@@ -1026,27 +1240,64 @@ export function useOfficeRoom(
 ): { entries: RoomEntry[]; loading: boolean } {
   const active = opts?.active ?? true
   const refsKey = refs.join(',')
-  const [version, bump] = useReducer((n: number) => n + 1, 0)
+  const r = officeSlug && refs.length ? getRoom(officeSlug) : null
+  const sub = useCallback(
+    (cb: () => void) => {
+      if (!r) return () => {}
+      r.listeners.add(cb)
+      return () => {
+        r.listeners.delete(cb)
+      }
+    },
+    [r]
+  )
+  const version = useSyncExternalStore(sub, () => (r ? r.version : -1))
   useEffect(() => {
-    if (!officeSlug || refs.length === 0) return
-    const unsubs = refs.map((ref) => subscribeMessages(officeSlug, ref, bump, active))
-    return () => unsubs.forEach((u) => u())
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [officeSlug, refsKey, active])
-  return useMemo(() => {
-    const rows: RoomEntry[] = []
-    let loading = false
-    for (const ref of refs) {
-      const snap = getMessagesSnapshot(officeSlug, ref)
-      if (snap.loading && snap.messages.length === 0) loading = true
-      for (const m of snap.messages) rows.push({ key: `${ref}|${m.id}`, ref, msg: m })
+    if (!r || !active) return
+    r.activeSubs++
+    if (r.activeSubs === 1) kickRoom(r) // immediate refresh on (re)activation
+    return () => {
+      r.activeSubs = Math.max(0, r.activeSubs - 1)
+      if (r.activeSubs === 0 && r.timer) {
+        clearTimeout(r.timer)
+        r.timer = null
+      }
+      setTimeout(() => evictIdleRooms(r), 0)
     }
-    // Oldest → newest; a stable key tiebreak keeps same-timestamp rows deterministic.
-    rows.sort((a, b) => atMs(a.msg.at) - atMs(b.msg.at) || a.key.localeCompare(b.key))
-    return { entries: rows, loading }
+  }, [r, active])
+  const roster = useSyncExternalStore(subscribeCanon, getState).agents
+  return useMemo(() => {
+    if (!r) return { entries: EMPTY_ROOM, loading: false }
+    const want = new Set(refs)
+    const slugById = new Map<string, string>()
+    for (const a of roster) {
+      if (a.officeSlug.toLowerCase() === officeSlug.toLowerCase() && a.slug && want.has(a.slug)) slugById.set(a.id, a.slug)
+    }
+    return { entries: roomEntries(r.rows, slugById), loading: !r.loaded }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [officeSlug, refsKey, version])
+  }, [r, version, roster, officeSlug, refsKey])
 }
+const EMPTY_ROOM: RoomEntry[] = []
+
+// Window back to active: re-arm and catch up every conversation + room someone is
+// watching (their timers were cleared while inactive).
+subscribeWindowActive(() => {
+  const on = isWindowActive()
+  for (const e of entries.values()) {
+    const had = !!e.timer
+    ensurePolling(e)
+    if (on && !had && e.timer) void pollEntry(e, false)
+  }
+  for (const r of rooms.values()) {
+    if (on && r.activeSubs > 0) kickRoom(r)
+    else if (!on && r.timer) {
+      clearTimeout(r.timer)
+      r.timer = null
+    }
+  }
+  armListPoll()
+  if (on && started && state.connected && visible) void poll()
+})
 
 /**
  * steer(agentId, text) — deliver a live instant-message (NOT a queued task).
@@ -1077,6 +1328,12 @@ export async function steer(
     if (e.snap.resolvedAgentId === agentId || e.ref === agentId) {
       emitEntry(e, { messages: [...e.snap.messages, echo] })
     }
+  }
+  // …and into the Room (reconciled by roomMerge once the server copy arrives).
+  for (const r of roomsFor(agentId)) {
+    const withEcho = mergeRoom(r.rows, [{ key: `${agentId}|${echo.id}`, agentId, msg: echo }])
+    // The server copy may already be held (a poll landed during the steer call).
+    publishRoom(r, reconcileEchoes(withEcho, [], Date.now()), r.loaded)
   }
   return { ok: true }
 }

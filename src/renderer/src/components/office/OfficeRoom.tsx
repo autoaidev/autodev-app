@@ -11,7 +11,7 @@ import '../agent/markdown.css'
  * A UNIFIED, read-only stream that merges EVERY character's conversation
  * (messages + activity narration) into one chronological feed, each line tagged
  * with its SOURCE character (real pixel-art avatar via AgentAvatar / name / color).
- * Live-updates off the shared per-character message store (officeService).
+ * Live-updates off ONE office-wide room poll (officeService.useOfficeRoom).
  *
  * The composer is AGENT-TARGETED — there is NO room-wide broadcast (the room is a
  * read stream). Every message goes to ONE character; the DEFAULT target is the
@@ -52,6 +52,81 @@ function matchTag(text: string, agents: OfficeAgent[]): { agent: OfficeAgent; re
   return { agent, rest: m[2] }
 }
 
+/**
+ * Sanitised markdown HTML by source text. Room rows are re-created on every visit
+ * (the view remounts) and every row used to re-run marked + DOMPurify on each feed
+ * change; the cache makes a remount / an appended row cost only the new rows.
+ * Bounded (insertion-order eviction) so a long session can't grow it unbounded.
+ */
+const MD_CACHE_MAX = 1500
+const mdCache = new Map<string, string>()
+function cachedMarkdown(text: string): string {
+  let html = mdCache.get(text)
+  if (html === undefined) {
+    html = renderMarkdown(text)
+    mdCache.set(text, html)
+    if (mdCache.size > MD_CACHE_MAX) mdCache.delete(mdCache.keys().next().value as string)
+  }
+  return html
+}
+
+/** One feed row — memoised: an unchanged entry (same object, roomMerge keeps
+ *  identity) with the same character object re-renders nothing. */
+const RoomFeedRow = React.memo(function RoomFeedRow({ e, a }: { e: RoomEntry; a: OfficeAgent | undefined }): React.JSX.Element {
+  const name = a?.name || e.msg.author || e.ref
+  const nameColor = a?.color || authorColor(name, e.msg.role)
+  const isUser = e.msg.role === 'user'
+  const html = useMemo(() => (isUser ? '' : cachedMarkdown(e.msg.text)), [isUser, e.msg.text])
+  return (
+    <div style={{ display: 'flex', gap: 9, padding: '5px 0', alignItems: 'flex-start' }}>
+      <div style={{ flex: 'none', marginTop: 1 }}>
+        {isUser || !a ? (
+          <AgentAvatar name={isUser ? 'you' : name} idKey={isUser ? 'you' : e.ref} size={20} ring={false} />
+        ) : (
+          <AgentAvatar
+            name={a.name}
+            idKey={a.id}
+            provider={a.provider}
+            size={20}
+            avatarUrl={a.avatarUrl}
+            avatarColor={a.color}
+            online={a.online}
+            dim={!a.online}
+            title={a.name}
+          />
+        )}
+      </div>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+          <span data-room-author style={{ fontSize: 'var(--fs-meta)', fontWeight: 600, color: isUser ? 'var(--role-violet-2)' : nameColor }}>
+            {isUser ? 'you' : name}
+          </span>
+          {e.msg.author && e.msg.role === 'a2a' && (
+            <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--role-violet)' }}>{e.msg.author}</span>
+          )}
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>
+            {hhmm(e.msg.at)}
+          </span>
+        </div>
+        {/* Agent / A2A narration is LLM-authored markdown → render it rich via
+            the SHARED `.dv-md` ruleset (sanitized in useMarkdown). The user's
+            own messages stay literal. */}
+        {isUser ? (
+          <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', lineHeight: 1.5 }}>
+            {e.msg.text}
+          </div>
+        ) : (
+          <div
+            className="dv-md"
+            style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', lineHeight: 1.5 }}
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        )}
+      </div>
+    </div>
+  )
+})
+
 export function OfficeRoom({
   officeName,
   agents,
@@ -90,16 +165,19 @@ export function OfficeRoom({
     const el = bodyRef.current
     if (el) atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
   }
-  const scrollToBottom = (): void => {
-    const el = bodyRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }
-
   // Auto-scroll to newest only when the reader was already pinned to the bottom, so
-  // the 4s poll's freshly-merged feed can't yank scrollback away mid-read.
+  // the 4s poll's freshly-merged feed can't yank scrollback away mid-read. Done in
+  // the next animation frame: reading scrollHeight right after the commit forced a
+  // synchronous layout of the whole feed (~118 ms on a long room) inside the commit.
+  const lastEntry = entries[entries.length - 1]
   useEffect(() => {
-    if (atBottomRef.current) scrollToBottom()
-  }, [entries.length])
+    if (!atBottomRef.current) return
+    const id = requestAnimationFrame(() => {
+      const el = bodyRef.current
+      if (el) el.scrollTop = el.scrollHeight
+    })
+    return () => cancelAnimationFrame(id)
+  }, [entries.length, lastEntry])
 
   const submit = (): void => {
     if (!target) return
@@ -150,60 +228,9 @@ export function OfficeRoom({
             {loading ? 'Loading the room…' : 'No room chatter yet.'}
           </div>
         )}
-        {entries.map((e) => {
-          const a = bySlug.get(e.ref)
-          const name = a?.name || e.msg.author || e.ref
-          const nameColor = a?.color || authorColor(name, e.msg.role)
-          const isUser = e.msg.role === 'user'
-          return (
-            <div key={e.key} style={{ display: 'flex', gap: 9, padding: '5px 0', alignItems: 'flex-start' }}>
-              <div style={{ flex: 'none', marginTop: 1 }}>
-                {isUser || !a ? (
-                  <AgentAvatar name={isUser ? 'you' : name} idKey={isUser ? 'you' : e.ref} size={20} ring={false} />
-                ) : (
-                  <AgentAvatar
-                    name={a.name}
-                    idKey={a.id}
-                    provider={a.provider}
-                    size={20}
-                    avatarUrl={a.avatarUrl}
-                    avatarColor={a.color}
-                    online={a.online}
-                    dim={!a.online}
-                    title={a.name}
-                  />
-                )}
-              </div>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                  <span data-room-author style={{ fontSize: 'var(--fs-meta)', fontWeight: 600, color: isUser ? 'var(--role-violet-2)' : nameColor }}>
-                    {isUser ? 'you' : name}
-                  </span>
-                  {e.msg.author && e.msg.role === 'a2a' && (
-                    <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--role-violet)' }}>{e.msg.author}</span>
-                  )}
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>
-                    {hhmm(e.msg.at)}
-                  </span>
-                </div>
-                {/* Agent / A2A narration is LLM-authored markdown → render it rich via
-                    the SHARED `.dv-md` ruleset (sanitized in useMarkdown). The user's
-                    own messages stay literal. */}
-                {isUser ? (
-                  <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', lineHeight: 1.5 }}>
-                    {e.msg.text}
-                  </div>
-                ) : (
-                  <div
-                    className="dv-md"
-                    style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', lineHeight: 1.5 }}
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(e.msg.text) }}
-                  />
-                )}
-              </div>
-            </div>
-          )
-        })}
+        {entries.map((e) => (
+          <RoomFeedRow key={e.key} e={e} a={bySlug.get(e.ref)} />
+        ))}
       </div>
 
       {/* agent-targeted composer — NO broadcast: every message goes to ONE character */}

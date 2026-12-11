@@ -300,3 +300,28 @@ export function hhmm(at?: string | number): string {
   hhmmFmt ??= new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
   return hhmmFmt.format(d)
 }
+
+/**
+ * The CANONICAL ref of an office character for keying per-character state (the chat
+ * conversation store): its office agent id. Chat used to open the same character
+ * twice — OfficeView by its slug (`backend-architect-6cb42`), ChatTab by its id —
+ * doubling the messages + hook-events polls. Resolution order: a character of
+ * `officeSlug` whose id or slug matches `ref` (case-insensitive), then an alias the
+ * server taught us (`aliases`: `${officeSlug}|${ref}` lower-cased → id, from a poll's
+ * resolved agentId), else `ref` unchanged (not resolvable yet).
+ */
+export function canonicalAgentRef(
+  agents: ReadonlyArray<Pick<OfficeAgent, 'id' | 'slug' | 'officeSlug'>>,
+  aliases: ReadonlyMap<string, string>,
+  officeSlug: string,
+  ref: string
+): string {
+  const r = String(ref ?? '').trim().toLowerCase()
+  if (!r) return ''
+  const o = String(officeSlug ?? '').toLowerCase()
+  for (const a of agents) {
+    if (o && String(a.officeSlug ?? '').toLowerCase() !== o) continue
+    if (String(a.id).toLowerCase() === r || String(a.slug ?? '').toLowerCase() === r) return String(a.id)
+  }
+  return aliases.get(`${o}|${r}`) ?? String(ref).trim()
+}

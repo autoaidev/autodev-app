@@ -94,17 +94,20 @@ function publish(f: Feed, patch: Partial<FeedSnapshot>): void {
   f.listeners.forEach((cb) => cb())
 }
 
+/** Arm the next poll — only while someone watches AND the window is active. While
+ *  inactive the timer is left CLEARED (it used to keep re-arming every 4 s just to
+ *  skip); the window-active listener below kicks a catch-up tick on return. */
 function schedule(f: Feed, ms = FEED_POLL_MS): void {
   if (f.timer) clearTimeout(f.timer)
-  f.timer = f.activeSubs > 0 ? setTimeout(() => void tick(f), ms) : null
+  f.timer = f.activeSubs > 0 && isWindowActive() ? setTimeout(() => void tick(f), ms) : null
 }
 
 async function tick(f: Feed): Promise<void> {
   f.timer = null
   if (f.activeSubs === 0) return
-  // Nobody looking (blurred / hidden / away): don't fetch. The window-active
-  // listener below fires a catch-up tick the moment the user is back.
-  if (!isWindowActive() || f.inflight) { schedule(f); return }
+  // Nobody looking (blurred / hidden / away): don't fetch, don't re-arm.
+  if (!isWindowActive()) return
+  if (f.inflight) { schedule(f); return }
   f.inflight = true
   try {
     const r = await api().officeEventsFeed(f.slug, f.agentRef, FEED_LIMIT, f.token)
@@ -145,8 +148,11 @@ function release(f: Feed): void {
 
 // Catch up every active feed as soon as the window is active again.
 subscribeWindowActive(() => {
-  if (!isWindowActive()) return
-  for (const f of feeds.values()) if (f.activeSubs > 0) kick(f)
+  const on = isWindowActive()
+  for (const f of feeds.values()) {
+    if (on && f.activeSubs > 0) kick(f)
+    else if (!on && f.timer) { clearTimeout(f.timer); f.timer = null }
+  }
 })
 
 /**

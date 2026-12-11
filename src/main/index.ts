@@ -5,7 +5,7 @@ import { AgentManager } from './agentManager'
 import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { SessionManager } from './sessionManager'
 import { PtyManager } from './ptyManager'
-import { PixelOfficeClient, type OfficeAgent } from './pixelOffice'
+import { PixelOfficeClient, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
 import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveModelCatalogJson, resolveMcpCatalogJson } from './cli'
 import { killTree } from './killTree'
@@ -249,14 +249,41 @@ function broadcast(channel: string, payload: unknown): void {
 // plus a broadcast that re-triggers the renderer's list merge. A self-scheduling
 // setTimeout (not a fixed setInterval) lets the interval change the instant focus
 // flips; onFocusChange also fires an immediate refresh on regaining focus.
+// Round 3: the sweep is SHARED with the renderer's list poll (PixelOfficeClient
+// single-flights it and reuses one younger than SWEEP_SHARE_MS), and while the
+// window is hidden/minimised the full sweep slows to OFFICE_POLL_HIDDEN_MS; a
+// hosted office then gets a hosted-only roster fetch at the hosted cadence.
 const OFFICE_POLL_FOCUSED_MS = 8000
 const OFFICE_POLL_BLURRED_MS = 30000
+const OFFICE_POLL_HIDDEN_MS = 120000
 let _officePoll: NodeJS.Timeout | null = null
 let _officePollingStarted = false
-async function refreshOfficePresence(): Promise<void> {
+let _lastPresenceSweepAt = 0
+/** Windows whose show/restore already re-arms the presence poll. */
+const _presenceWatched = new WeakSet<BrowserWindow>()
+function presenceWindowHidden(): boolean {
+  const w = mainWindow
+  return !w || w.isDestroyed() || !w.isVisible() || w.isMinimized()
+}
+function watchWindowForPresence(): void {
+  const w = mainWindow
+  if (!w || w.isDestroyed() || _presenceWatched.has(w)) return
+  _presenceWatched.add(w)
+  // Back from hidden/minimised: catch up now and return to the visible cadence.
+  const onShown = (): void => { if (!_officePollingStarted) return; void refreshOfficePresence(SWEEP_SHARE_MS); scheduleOfficePoll() }
+  w.on('show', onShown)
+  w.on('restore', onShown)
+  w.on('hide', () => scheduleOfficePoll())
+  w.on('minimize', () => scheduleOfficePoll())
+}
+/** `maxAgeMs`: how old a shared sweep may be reused. Explicit refreshes (focus, login,
+ *  after a spawn/stop) default to 0 = a fresh sweep (joining one already in flight);
+ *  the timer passes SWEEP_SHARE_MS so it reuses the renderer's list poll. */
+async function refreshOfficePresence(maxAgeMs = 0): Promise<void> {
   let rosters: Map<string, OfficeAgent[]> | null = null
   try {
-    const r = await office.listAgentsDetailed()
+    const r = await office.listAgentsDetailed({ maxAgeMs })
+    _lastPresenceSweepAt = Date.now()
     rosters = r.rosters
     const changed = manager.setOfficeOnline(r.agents.map((a) => ({ slug: a.slug, id: a.id, online: a.online, status: a.status, officeSlug: a.officeSlug, avatarUrl: a.avatarUrl, color: a.color, isLeader: a.isLeader })))
     if (changed) broadcast('agents:changed', null)
@@ -398,13 +425,29 @@ async function reconcileHostedOffice(key: string, h: HostedOffice, roster: Offic
 function scheduleOfficePoll(): void {
   if (!_officePollingStarted) return
   if (_officePoll) { clearTimeout(_officePoll); _officePoll = null }
+  watchWindowForPresence()
+  const hidden = presenceWindowHidden()
   // Fast only when the window is focused AND someone is actually at the machine;
   // an unattended-but-focused VNC box gains nothing from 8s presence freshness.
-  const base = windowFocused && !windowIdle ? OFFICE_POLL_FOCUSED_MS : OFFICE_POLL_BLURRED_MS
+  // Hidden / minimised: nobody can see presence at all → 120 s.
+  const base = hidden ? OFFICE_POLL_HIDDEN_MS : windowFocused && !windowIdle ? OFFICE_POLL_FOCUSED_MS : OFFICE_POLL_BLURRED_MS
   // A hosted office must notice a leader's spawn/remove within ~15s even when the
   // window is blurred; only while something is hosted.
   const delay = hostedOffices.size ? Math.min(base, HOSTED_POLL_MAX_MS) : base
-  _officePoll = setTimeout(() => { void refreshOfficePresence().finally(scheduleOfficePoll) }, delay)
+  _officePoll = setTimeout(() => {
+    // Hidden + hosting: between full sweeps, fetch only the hosted offices' rosters
+    // (reconcile needs nothing else; presence of unseen agents can wait).
+    const hostedOnly = presenceWindowHidden() && hostedOffices.size > 0 && Date.now() - _lastPresenceSweepAt < OFFICE_POLL_HIDDEN_MS
+    const run = hostedOnly ? refreshHostedRosters() : refreshOfficePresence(SWEEP_SHARE_MS)
+    void run.finally(scheduleOfficePoll)
+  }, delay)
+}
+/** Hosted-office reconcile on just the hosted offices' (successful) rosters. */
+async function refreshHostedRosters(): Promise<void> {
+  try {
+    const rosters = await office.rostersFor([...hostedOffices.values()].map((h) => h.slug))
+    if (rosters.size && hostedOffices.size) await reconcileHostedOffices(rosters)
+  } catch { /* not connected / offline — the next tick retries */ }
 }
 function startOfficePolling(): void {
   if (_officePollingStarted) return
@@ -854,7 +897,11 @@ ipcMain.handle('office:logout', () => {
     return true
   } catch (e) { return { error: `Signed out, but cleaning up local office keys failed — ${String((e as Error)?.message ?? e)}` } }
 })
-ipcMain.handle('office:agents', () => office.listAgents())
+ipcMain.handle('office:agents', (_e, fresh?: boolean) => office.agentsForRenderer(fresh === true))
+ipcMain.handle('office:sprites', (_e, indices: unknown[]) => office.sprites(indices))
+// Persist a debounced sign-in cookie rotation before the process exits.
+app.on('before-quit', () => office.flushToken())
+app.on('will-quit', () => office.flushToken())
 // Open the character's working folder in the OS file manager. Resolves the SAME
 // scratch dir the office loop/operate uses (<workspace root>/<slug>/<agentSlug>
 // via resolveOperateCwd → workspaceRoot.resolveAgentDir) so "Open folder" always lands on the character's real cwd.
@@ -1020,6 +1067,7 @@ ipcMain.handle('office:agentEvents', (_e, officeSlug: string, agentRef: string, 
 ipcMain.handle('office:events', (_e, officeSlug: string, limit?: number, before?: number) => office.officeEvents(officeSlug, limit, before))
 // The shared LIVE events poll (office-wide or one character): only rows new since the
 // caller's previous response cross IPC (see PixelOfficeClient.eventsFeed).
+ipcMain.handle('office:roomFeed', (_e, officeSlug: string, after?: string | null, token?: string | null) => office.roomFeed(officeSlug, after ?? null, token ?? null))
 ipcMain.handle('office:eventsFeed', (_e, officeSlug: string, agentRef: string, limit?: number, token?: string | null) => office.eventsFeed(officeSlug, agentRef, limit, token))
 // Ensure a character's Operate/loop scratch workspace exists (+ its office-MCP key)
 // and return its path — the per-character MCP editor scopes to this dir so its
