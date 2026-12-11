@@ -7,8 +7,10 @@ import {
   stateLabelForAgent,
   isAttention,
   attentionTitle,
-  attentionSummary
+  attentionSummary,
+  agentHeadline
 } from '@renderer/services/model'
+import { providerAuthFor } from '@renderer/lib/providers'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
@@ -33,6 +35,36 @@ import { DiskUsageInline } from '@renderer/components/DiskUsageButton'
  */
 
 export type DetailTab = 'activity' | 'chat' | 'terminal'
+
+/** One-line "how to sign in" under a needs-auth banner: names the provider, shows
+ *  the exact login command and copies it — feedback lands ON the button. */
+function ReauthHint({ provider }: { provider?: string }): React.JSX.Element {
+  const auth = providerAuthFor(provider || 'claude')
+  const [copied, setCopied] = React.useState<'idle' | 'ok' | 'fail'>('idle')
+  const copy = (): void => {
+    void navigator.clipboard?.writeText(auth.cmd).then(
+      () => { setCopied('ok'); setTimeout(() => setCopied('idle'), 1600) },
+      () => { setCopied('fail'); setTimeout(() => setCopied('idle'), 2400) }
+    )
+  }
+  return (
+    <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>
+      Sign in to {auth.label} on this computer: open a terminal, run{' '}
+      <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-desc)', padding: '1px 5px', borderRadius: 4, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', color: 'var(--tx-1)' }}>
+        {auth.cmd}
+      </code>{' '}
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={`Copy the ${auth.label} login command`}
+        style={{ all: 'unset', cursor: 'pointer', fontSize: 'var(--fs-desc)', fontWeight: 600, color: copied === 'ok' ? 'var(--st-running)' : copied === 'fail' ? 'var(--st-error)' : 'var(--accent)' }}
+      >
+        {copied === 'ok' ? 'Copied ✓' : copied === 'fail' ? 'Copy blocked — type it' : 'Copy'}
+      </button>
+      {' '}and follow the login. The agent resumes once you retry.
+    </span>
+  )
+}
 
 function FollowToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }): React.JSX.Element {
   return (
@@ -164,6 +196,7 @@ export function AgentDetail({
   // way to switch. The Terminal host stays mounted (display:none) for keep-alive.
   const effectiveTab: DetailTab = advanced ? tab : tab === 'terminal' ? 'activity' : tab
   const [draft, setDraft] = React.useState('')
+  const composerRef = React.useRef<HTMLInputElement>(null)
   // Task-composer attachments — files/photos saved into the workspace and
   // referenced in the appended TODO.md task line so the agent can read them.
   const attach = useAttachments(agent.path)
@@ -273,8 +306,10 @@ export function AgentDetail({
           {/* identity avatar — same hue + provider ring this agent carries in the
               rail and the Fleet table, so the header is recognizably the same object */}
           <AgentAvatar name={agent.name} idKey={agent.path} provider={agent.provider} size={28} avatarUrl={agent.officeAvatarUrl} avatarColor={agent.officeColor} online={agent.online} title={agent.name} />
+          {/* Same human headline the rail + Fleet show ("Demo Agent"), so the selected
+              row and this header never disagree; the raw folder id stays in the tooltip. */}
           <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--fs-agent-name)', fontWeight: 700, color: 'var(--tx-hi)', letterSpacing: 'var(--ls-tight)' }} title={agent.name}>
-            {agent.name}
+            {agentHeadline(agent)}
           </span>
           <HeaderStatusPill agent={agent} />
           {/* hero metric — the ONE big number for this view: NNNN/NNNN done, mono +
@@ -313,13 +348,14 @@ export function AgentDetail({
             {/* ONE primary CTA per view — Start is the accent-gradient hero; every
                 other header action is demoted to ghost so the eye lands on Start.
                 Shared Start/Stop/Restart cluster (button variant) — same decision
-                + a11y as every other agent card. Stop is disabled for an external
-                loop this app didn't launch. */}
+                + a11y as every other agent card. Stop works for an external loop
+                too: agentManager.stop() SIGINTs every loop pid for the workspace
+                (the Fleet row's Stop already did) — it used to be disabled here,
+                stranding the user on the detail screen with no way to stop it. */}
             <AgentLifecycleControls
               variant="button"
               running={agent.running}
               name={agent.name}
-              stopDisabled={agent.external}
               onStart={onStart}
               onStop={onStop}
               onRestart={onRestart}
@@ -426,10 +462,14 @@ export function AgentDetail({
           <StatusDot status="needs-you" size={6} />
           <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)', fontWeight: 600 }}>
             {attnSummary}
+            {/* needs-auth: say HOW to fix it, right here. Retry alone restarts into
+                the same expired login; the user needs the provider + its login
+                command (this hint existed pre-redesign and was lost). */}
+            {agent.activity === 'needs-auth' && <ReauthHint provider={agent.authProvider || agent.provider} />}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Button size="sm" variant="primary" onClick={onRestart}>
-              <Icon name="restart" size={11} color="var(--tx-onaccent)" /> Retry
+              <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? "I've signed in — retry" : 'Retry'}
             </Button>
             {!agent.running && (
               <Button size="sm" onClick={onStart}>
@@ -498,6 +538,7 @@ export function AgentDetail({
             tasksTotal={agent.tasks.total}
             tasksRemaining={agent.tasks.remaining}
             onStart={onStart}
+            onAddTask={() => composerRef.current?.focus()}
           />
           {/* Composer — appends "- [ ] text" to TODO.md (a queued task, not a live chat).
               An attach control saves files/photos into the workspace and references
@@ -517,6 +558,8 @@ export function AgentDetail({
             >
               <AttachButton attach={attach} />
               <input
+                ref={composerRef}
+                aria-label={`Add a task for ${agentHeadline(agent)}`}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
@@ -525,7 +568,8 @@ export function AgentDetail({
                     submit()
                   }
                 }}
-                placeholder="Add a task to this agent's TODO.md — or type / for commands"
+                placeholder="Add a task for this agent (or / for commands)"
+                title="Each task is appended to this agent's TODO.md; the loop works through them in order"
                 style={{
                   flex: 1,
                   minWidth: 0,
@@ -538,7 +582,7 @@ export function AgentDetail({
                 }}
               />
               <span style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>
-                ⏎ add · ⇧⏎ newline
+                ⏎ add
               </span>
             </div>
           </div>

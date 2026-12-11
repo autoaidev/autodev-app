@@ -102,8 +102,10 @@ export function NavItem({
       type="button"
       aria-current={active ? 'page' : undefined}
       onClick={onClick}
-      className={className}
+      className={['ad-nav-item', className].filter(Boolean).join(' ')}
       style={{
+        whiteSpace: 'nowrap',
+        flex: 'none',
         // icon + label ride together; the icon inherits currentColor so it flips to
         // onaccent ink on the active tab automatically.
         display: 'flex',
@@ -161,13 +163,17 @@ export function RunPill({
         borderRadius: 'var(--r-button)',
         background: 'var(--bg-input)',
         border: '1px solid var(--bd-field)',
+        whiteSpace: 'nowrap',
+        flex: 'none',
         ...style
       }}
+      title={active ? `${running} agent${running === 1 ? '' : 's'} running on this computer` : 'No agents are running on this computer'}
       {...rest}
     >
       <StatusDot status={active ? 'running' : 'idle'} />
       <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-desc)', fontWeight: 500, color: active ? 'var(--tx-2)' : 'var(--tx-dim)' }}>
-        {active ? `${running} running` : 'idle'}
+        {/* "idle" alone read as "the app is idle?" — say what is (not) running. */}
+        {active ? `${running} running` : 'nothing running'}
       </span>
       {needsYou != null && needsYou > 0 && (
         <>
@@ -359,6 +365,7 @@ export function AppVersionLabel(): React.JSX.Element | null {
   return (
     <span
       title={`AutoDev v${ver}`}
+      className="ad-nav-version"
       style={{
         fontFamily: 'var(--font-mono)',
         fontSize: 'var(--fs-desc)',
@@ -445,8 +452,10 @@ export function AppShell({
           longer paints a second 34px title strip here (was a duplicate wordmark
           stacked on every screen). The nav bar below carries the brand mark. */}
 
-      {/* nav bar */}
+      {/* nav bar — `ad-navbar*` class hooks carry the narrow-window rules in
+          styles.css (the inline styles can't hold media queries). */}
       <div
+        className="ad-navbar"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -459,6 +468,7 @@ export function AppShell({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginRight: 16 }}>
           <PixelMark size={18} />
           <div
+            className="ad-brand-word"
             style={{
               fontSize: 'var(--fs-brand)',
               fontWeight: 700,
@@ -480,13 +490,16 @@ export function AppShell({
           />
         ))}
 
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          {/* A screen-local FILTER (Fleet). No ⌘K hint: Ctrl/⌘K opens the global
+              command palette on every screen, not this box. */}
           {search && (
             <SearchInput
-              kbd="⌘K"
+              wrapClassName="ad-nav-search"
               value={searchValue}
               onChange={(e) => onSearchChange?.(e.target.value)}
-              placeholder={searchPlaceholder}
+              placeholder={searchPlaceholder ?? 'Filter…'}
+              aria-label={searchPlaceholder ?? 'Filter'}
             />
           )}
           {running != null && (

@@ -77,6 +77,12 @@ export interface FleetHeaderProps {
   onStartAllIdle: () => void
   onStopAll: () => void
   busy?: boolean
+  /** Which bulk verb is in flight — its button reads "Starting…"/"Stopping…" so the
+   *  feedback sits on the control that was clicked. */
+  busyAction?: 'start' | 'stop' | null
+  /** Agents Start-all-idle would start. 0 disables it with a reason (never a
+   *  silent no-op click). Omitted = always enabled (back-compat). */
+  idleCount?: number
 }
 
 export function FleetHeader({
@@ -86,7 +92,9 @@ export function FleetHeader({
   closedToday,
   onStartAllIdle,
   onStopAll,
-  busy = false
+  busy = false,
+  busyAction = null,
+  idleCount
 }: FleetHeaderProps): React.JSX.Element {
   // Derive the office count the same way the rail groups agents (subfolder/slug),
   // so it can never read "0 offices" beside a screen full of grouped agents. The
@@ -151,11 +159,26 @@ export function FleetHeader({
       <div style={{ display: 'flex', alignItems: 'center', gap: 7, flex: 'none' }}>
         {/* ONE primary CTA per view — Start all idle is the accent-gradient hero;
             Stop all is demoted to ghost. */}
-        <Button variant="cta" size="sm" onClick={onStartAllIdle} disabled={busy}>
-          Start all idle
+        <Button
+          variant="cta"
+          size="sm"
+          onClick={onStartAllIdle}
+          disabled={busy || idleCount === 0}
+          aria-busy={busyAction === 'start' || undefined}
+          title={
+            idleCount === 0
+              ? agentCount === 0
+                ? 'No agents yet — add one on the Agents tab'
+                : 'Every agent is already running'
+              : idleCount != null
+                ? `Start the ${idleCount} agent${idleCount === 1 ? '' : 's'} that ${idleCount === 1 ? 'is' : 'are'} not running`
+                : undefined
+          }
+        >
+          {busyAction === 'start' ? 'Starting…' : idleCount ? `Start all idle (${idleCount})` : 'Start all idle'}
         </Button>
-        <Button variant="ghost" size="sm" onClick={onStopAll} disabled={busy}>
-          Stop all
+        <Button variant="ghost" size="sm" onClick={onStopAll} disabled={busy} aria-busy={busyAction === 'stop' || undefined}>
+          {busyAction === 'stop' ? 'Stopping…' : 'Stop all'}
         </Button>
       </div>
     </div>

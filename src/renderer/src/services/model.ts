@@ -384,7 +384,8 @@ export function attentionTitle(a: AgentState): string | null {
  * state, so callers can fall back to "All tasks complete." only when it's true.
  */
 export function attentionSummary(a: AgentState): string | null {
-  const who = a.name
+  // The human headline (same as the rail/Fleet row), not the raw folder id.
+  const who = agentHeadline(a)
   switch (a.activity) {
     case 'needs-auth':
       return `${who} needs you to re-authenticate before it can continue.`

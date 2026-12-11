@@ -171,7 +171,10 @@ export function NewOfficeFolderHint({ onOpenSettings }: { onOpenSettings: () => 
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 5, flexWrap: 'wrap', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.45 }}>
       <Icon name="folder" size={11} style={{ flex: 'none', alignSelf: 'center' }} />
       <span>Agent folders will be created in</span>
-      <span title={info.root} style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-2)', wordBreak: 'break-all' }}>{info.root}</span>
+      {/* Tail-truncated on its own line: a deep root used to break-all over 4–5
+          lines of the narrow rail. The folder name stays visible; full path in the
+          tooltip. */}
+      <TailPath path={info.root} style={{ flexBasis: '100%', fontSize: 'var(--fs-tiny)', color: 'var(--tx-2)' }} />
       <FreeSpaceText space={info.space} prefix="· " />
       <ChangeFolderLink onNavigate={onOpenSettings} />
     </div>

@@ -10,7 +10,7 @@ import { Button, IconButton, Icon } from '@renderer/ui'
  *
  * Which control shows follows `running`:
  *   • running  → Stop + Restart
- *   • !running → Start + Restart
+ *   • !running → Start (+ Restart in the compact icon variant only)
  * Restart is always available (the agent has a workspace / session to restart;
  * on an errored agent it doubles as Retry).
  *
@@ -83,9 +83,14 @@ export function AgentLifecycleControls({
             </Button>
           )
         )}
-        <Button size="sm" variant="ghost" onClick={guard(onRestart)} disabled={busy}>
-          <Icon name="restart" size={11} /> Restart
-        </Button>
+        {/* Restart beside a stopped agent's Start reads as two ways to do one thing
+            ("which do I press?"). On the labeled header, offer it only while running;
+            a crashed/needs-you agent gets Retry from its attention banner instead. */}
+        {running && (
+          <Button size="sm" variant="ghost" onClick={guard(onRestart)} disabled={busy}>
+            <Icon name="restart" size={11} /> Restart
+          </Button>
+        )}
         {after}
       </div>
     )

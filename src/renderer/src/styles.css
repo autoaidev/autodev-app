@@ -238,3 +238,28 @@ label.field .lbl { color: var(--fg2); font-size: 11px; display: block; margin-bo
 
 /* Sidebar footer holding the single New-agent entry point. */
 .sidebar-foot { padding: 12px; border-top: 1px solid var(--border); }
+
+/* ── Top bar at small window sizes ─────────────────────────────────────────────
+ * The nav bar is a single flex row of inline-styled items; at ~1024px (a common
+ * laptop split) Fleet's filter box pushed it past the edge: "Make app" wrapped to
+ * two lines, Settings was clipped and the whole page grew a horizontal scrollbar.
+ * Shed the least useful chrome first: the version stamp (also in Settings → About
+ * and the Agents rail), then the nav glyphs and the wordmark (the window title
+ * already says AutoDev). !important because these override inline styles. */
+@media (max-width: 1240px) {
+  .ad-navbar .ad-nav-version { display: none !important; }
+  .ad-navbar .ad-nav-search { width: 160px !important; }
+}
+@media (max-width: 1100px) {
+  .ad-navbar .ad-brand-word { display: none !important; }
+  .ad-navbar .ad-nav-item > svg { display: none !important; }
+  .ad-navbar .ad-nav-item { padding: 8px 10px !important; }
+  .ad-navbar .ad-nav-search { width: 140px !important; }
+}
+
+/* Agents screen at ~1024px: rail 262 + Inspector 308 left the live center column
+   ~450px — the header wrapped onto three lines and the task composer's placeholder
+   was cut off. Give the center the space back (tokens; html:root beats :root). */
+@media (max-width: 1100px) {
+  html:root { --w-inspector: 264px; }
+}

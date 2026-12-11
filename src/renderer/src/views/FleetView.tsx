@@ -10,7 +10,7 @@ import {
 } from '@renderer/components/fleet/StatTiles'
 import { FleetTable, RowAction } from '@renderer/components/fleet/FleetTable'
 import { FleetStatusBar, BulkVerb } from '@renderer/components/fleet/FleetStatusBar'
-import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed } from '@renderer/services/model'
+import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed, agentHeadline } from '@renderer/services/model'
 import { useAgents, getAgents, getElapsedMs, actions } from '@renderer/services/agentStore'
 import { modelKeyFor } from '@renderer/lib/providers'
 import { BulkModelModal } from '@renderer/modals/BulkModelModal'
@@ -76,6 +76,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
   )
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  const [busyAction, setBusyAction] = useState<'start' | 'stop' | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [bars, setBars] = useState<number[]>(() => new Array(10).fill(0))
   // Local, non-navigating fleet filter (the nav-bar search box is wired to
@@ -116,6 +117,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
     return sorted.filter(
       (a) =>
         a.name.toLowerCase().includes(q) ||
+        agentHeadline(a).toLowerCase().includes(q) ||
         (a.officeSlug ?? '').toLowerCase().includes(q) ||
         a.path.toLowerCase().includes(q)
     )
@@ -152,6 +154,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
 
   const startAllIdle = useCallback(async () => {
     setBusy(true)
+    setBusyAction('start')
     const idle = agents.filter((a) => !a.running && !a.external)
     let failed = 0
     for (const a of idle) {
@@ -162,11 +165,14 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
       }
     }
     setBusy(false)
+    setBusyAction(null)
     if (failed) toast(`Couldn't start ${failed} of ${idle.length} agent${plural(idle.length)}`, true)
+    else if (idle.length) toast(`Starting ${idle.length} agent${plural(idle.length)}…`)
   }, [agents])
 
   const stopAll = useCallback(async () => {
     setBusy(true)
+    setBusyAction('stop')
     const running = agents.filter((a) => a.running)
     let failed = 0
     for (const a of running) {
@@ -180,7 +186,9 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
     // termRegistry.stopAll)
     appActions.stopAll()
     setBusy(false)
+    setBusyAction(null)
     if (failed) toast(`Couldn't stop ${failed} of ${running.length} agent${plural(running.length)}`, true)
+    else toast(running.length ? `Stopping ${running.length} agent${plural(running.length)}…` : 'Nothing was running')
   }, [agents])
 
   /* ---- attention verb per agent (NeedsYou tile + attention table rows) --- */
@@ -391,6 +399,9 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
       search
       searchValue={search}
       onSearchChange={setSearch}
+      // This box FILTERS the table below; ⌘K/Ctrl+K opens the command palette, so
+      // the old "Search or run a command ⌘K" label promised something it didn't do.
+      searchPlaceholder="Filter agents…"
       running={runningCount}
       needsYou={needsYou.length}
       style={{ height: '100%' }}
@@ -407,6 +418,8 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
             onStartAllIdle={() => void startAllIdle()}
             onStopAll={() => void stopAll()}
             busy={busy}
+            busyAction={busyAction}
+            idleCount={agents.filter((a) => !a.running && !a.external).length}
           />
           <div style={{ display: 'flex', gap: 10, marginTop: 8, marginBottom: 8 }}>
             {/* NeedsYou is the triage tile — always shown. Throughput + Providers are
@@ -444,6 +457,26 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
               void restart(path)
               toast('Restarting agent…')
             }}
+            empty={
+              agents.length === 0 ? (
+                // First run: a real empty state with the two ways in, not "No agents match."
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+                  <div style={{ fontSize: 'var(--fs-body)', fontWeight: 600, color: 'var(--tx-2)' }}>No agents yet</div>
+                  <div style={{ maxWidth: 420, lineHeight: 1.55 }}>
+                    Fleet is the at-a-glance table of every agent on this computer. Add one to see it here.
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <Button variant="primary" size="sm" onClick={() => appActions.navigate('agents')}>Go to Agents</Button>
+                    <Button variant="secondary" size="sm" onClick={() => appActions.navigate('makeapp')}>Make an app…</Button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  No agents match “{search}”.
+                  <Button variant="ghost" size="sm" onClick={() => setSearch('')}>Clear filter</Button>
+                </div>
+              )
+            }
           />
         </div>
 

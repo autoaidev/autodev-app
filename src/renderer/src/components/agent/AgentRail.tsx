@@ -608,34 +608,38 @@ export function AgentRail({
         </span>
       </div>
 
-      {/* filter header */}
+      {/* filter header — hidden on a genuinely empty fleet: a search box, "All 0 /
+          Running 0" pills and "Select all 0" over nothing are noise, not guidance. */}
+      {agents.length > 0 && (
       <div style={{ padding: '11px 12px 9px', borderBottom: '1px solid var(--bd-card)' }}>
         <SearchInput
           width="100%"
-          placeholder={`Filter ${agents.length} agents`}
+          placeholder={agents.length === 1 ? 'Filter agents' : `Filter ${agents.length} agents`}
+          aria-label="Filter agents"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
         <div style={{ display: 'flex', gap: 6, marginTop: 9 }}>
-          <button type="button" onClick={() => setFilter('all')} style={{ all: 'unset', cursor: 'pointer' }}>
+          <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')} style={{ all: 'unset', cursor: 'pointer', borderRadius: 999 }}>
             <Pill variant={filter === 'all' ? 'accent' : 'neutral'} selected={filter === 'all'}>
               All {agents.length}
             </Pill>
           </button>
-          <button type="button" onClick={() => setFilter('running')} style={{ all: 'unset', cursor: 'pointer' }}>
+          <button type="button" aria-pressed={filter === 'running'} onClick={() => setFilter('running')} style={{ all: 'unset', cursor: 'pointer', borderRadius: 999 }}>
             <Pill variant={filter === 'running' ? 'accent' : 'neutral'} selected={filter === 'running'}>
               Running {runningCount}
             </Pill>
           </button>
-          <button type="button" onClick={() => setFilter('attention')} style={{ all: 'unset', cursor: 'pointer' }}>
+          <button type="button" aria-pressed={filter === 'attention'} onClick={() => setFilter('attention')} style={{ all: 'unset', cursor: 'pointer', borderRadius: 999 }}>
             <Pill variant={filter === 'attention' ? 'amber' : 'neutral'} selected={filter === 'attention'}>
               Needs you {needsCount}
             </Pill>
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 }}>
-          <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-4)' }}>Group by</span>
+          <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>Group by</span>
           <select
+            aria-label="Group agents by"
             value={effectiveGroupBy}
             onChange={(e) => setGroupBy(e.target.value as GroupBy)}
             style={{
@@ -658,7 +662,7 @@ export function AgentRail({
             ))}
           </select>
           {/* Select-all is part of the Advanced bulk-select workflow. */}
-          {advanced && (
+          {advanced && filtered.length > 0 && (
             <button
               type="button"
               onClick={selectAll}
@@ -667,7 +671,8 @@ export function AgentRail({
                 all: 'unset',
                 cursor: 'pointer',
                 color: 'var(--accent)',
-                fontSize: 'var(--fs-desc)'
+                fontSize: 'var(--fs-desc)',
+                whiteSpace: 'nowrap'
               }}
             >
               {checked.size === filtered.length && filtered.length > 0 ? 'Clear' : `Select all ${filtered.length}`}
@@ -675,6 +680,7 @@ export function AgentRail({
           )}
         </div>
       </div>
+      )}
 
       {/* bulk-select toolbar — Advanced only */}
       {advanced && checked.size > 0 && (
@@ -710,15 +716,12 @@ export function AgentRail({
               <div style={{ fontSize: 'var(--fs-meta)', fontWeight: 600, color: 'var(--tx-hi)' }}>
                 No agents yet
               </div>
-              <div style={{ margin: '5px 0 12px', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
-                Add a single agent in a folder — or generate a whole team from a description.
+              {/* The CTAs live ONCE in the rail footer (always visible) and in the
+                  centre welcome — this card used to repeat both, so a first-run
+                  screen showed three "New agent" + three "Generate team" buttons. */}
+              <div style={{ margin: '5px 0 10px', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
+                Agents you add appear here. Use <b>New agent</b> below for one agent in a folder, or <b>Generate team…</b> to describe what you want.
               </div>
-              <Button variant="primary" size="sm" block onClick={onNewAgent}>
-                <Icon name="plus" size={11} color="var(--tx-onaccent)" /> Create your first agent
-              </Button>
-              <Button variant="secondary" size="sm" block style={{ marginTop: 8 }} onClick={onGenerateTeam}>
-                Generate a team…
-              </Button>
               <button
                 type="button"
                 onClick={openHelp}
@@ -735,8 +738,11 @@ export function AgentRail({
               </button>
             </div>
           ) : (
-            <div style={{ padding: '18px 8px', color: 'var(--tx-5)', fontSize: 'var(--fs-meta)' }}>
+            <div style={{ padding: '18px 8px', color: 'var(--tx-5)', fontSize: 'var(--fs-meta)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               No agents match.
+              <Button variant="ghost" size="sm" onClick={() => { setQuery(''); setFilter('all') }}>
+                Clear filter
+              </Button>
             </div>
           ))}
         {groups.map(([key, g]) => {

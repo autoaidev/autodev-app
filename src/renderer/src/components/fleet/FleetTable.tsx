@@ -321,7 +321,12 @@ function HeaderRow({ showCheck, showModel, showElapsed }: { showCheck: boolean; 
         <span
           key={i}
           role="columnheader"
+          title={h || undefined}
           style={{
+            // Clip instead of colliding: at ~1024px the flexible CURRENT TASK column
+            // is narrower than its letter-spaced label and ran into TASKS.
+            minWidth: 0,
+            textOverflow: 'ellipsis',
             fontFamily: 'var(--font-mono)',
             fontSize: 'var(--fs-tiny)',
             fontWeight: 500,
@@ -608,6 +613,8 @@ export interface FleetTableProps {
   onStart: (path: string) => void
   onStop: (path: string) => void
   onRestart: (path: string) => void
+  /** What to show when `agents` is empty (first-run vs "no match" differ). */
+  empty?: React.ReactNode
 }
 
 export function FleetTable({
@@ -621,7 +628,8 @@ export function FleetTable({
   onOpen,
   onStart,
   onStop,
-  onRestart
+  onRestart,
+  empty
 }: FleetTableProps): React.JSX.Element {
   // MODEL + ELAPSED are expert columns — Advanced only. ELAPSED additionally drops
   // when nothing is running (else a full column of "—"). The bulk-select checkbox
@@ -644,7 +652,7 @@ export function FleetTable({
             color: 'var(--tx-4)'
           }}
         >
-          No agents match.
+          {empty ?? 'No agents match.'}
         </div>
       ) : (
         agents.map((a) => {

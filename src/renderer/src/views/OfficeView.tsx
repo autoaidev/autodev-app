@@ -617,7 +617,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       // Account offices with no footprint on this machine (offline, never spawned
       // here). Still spawnable — Spawn materializes the workspace — just not claimed
       // as already-present. Keeps "On this machine" honest.
-      { key: 'other', label: 'Your other offices', offices: otherOffices }
+      // "other" only means something next to another group — alone it read as if
+      // the user's offices lived somewhere else.
+      {
+        key: 'other',
+        label: local.length || elsewhere.length || foreignSections.length ? 'Your other offices' : 'Your offices',
+        offices: otherOffices
+      }
     ]
   }, [sortedOffices, localByKey, localLoopOwners, localOfficeSlugs])
 
@@ -1065,7 +1071,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             </IconButton>
           </div>
           <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-desc)', color: 'var(--tx-5)' }}>
+            <div
+              style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-desc)', color: 'var(--tx-5)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+              title={`${grouped.length} office${grouped.length === 1 ? '' : 's'} · ${office.agents.length} character${office.agents.length === 1 ? '' : 's'}`}
+            >
               {grouped.length} office{grouped.length === 1 ? '' : 's'} · {office.agents.length} character{office.agents.length === 1 ? '' : 's'}
             </div>
             {/* Office-rail order — persists per user. Default "Recent" surfaces the
@@ -1073,13 +1082,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 something (2+ offices). */}
             {grouped.length > 1 && (
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flex: 'none' }}>
-                <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>Sort</span>
+                {/* No visible "Sort" word: it squeezed the office/character summary into
+                    an ellipsis; the select keeps its aria-label + tooltip. */}
                 <select
                   value={officeSort}
                   onChange={(e) => setOfficeSort(e.target.value as OfficeSort)}
                   aria-label="Sort offices"
                   title="Sort offices"
                   style={{
+                    maxWidth: 104,
                     padding: '3px 6px',
                     background: 'var(--bg-input)',
                     border: '1px solid var(--bd-1)',
@@ -1248,18 +1259,20 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           </div>
         ) : (
           <>
-            {/* header */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '13px 18px', borderBottom: '1px solid var(--bd-2)' }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {/* header — WRAPS on a narrow window: the action cluster (right) drops to
+                its own right-aligned line instead of squeezing the office name to
+                "E2…" and stacking "2 charact · 0 connected" over three lines. */}
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, rowGap: 8, padding: '13px 18px', borderBottom: '1px solid var(--bd-2)' }}>
+              <div style={{ minWidth: 120, maxWidth: '100%', flex: '0 1 auto' }}>
+                <div title={selectedGroup.name} style={{ fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {selectedGroup.name}
                 </div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', marginTop: 2 }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', marginTop: 2, whiteSpace: 'nowrap' }}>
                   {total} character{total === 1 ? '' : 's'} · {online} connected
                 </div>
               </div>
               {/* Team | Room sub-view toggle — Room is the unified all-character stream */}
-              <div role="tablist" aria-label="Office view" style={{ display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
+              <div role="tablist" aria-label="Office view" style={{ flex: 'none', display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
                 {(['team', 'room'] as const).map((t) => (
                   <button
                     key={t}
@@ -1288,7 +1301,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   Only meaningful in the Team sub-view (Room is its own stream), so it
                   rides alongside the Team | Room toggle there. Choice persists. */}
               {officeTab === 'team' && (
-                <div role="tablist" aria-label="Team layout" style={{ display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
+                <div role="tablist" aria-label="Team layout" style={{ flex: 'none', display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
                   {(['cards', 'chat'] as const).map((m) => (
                     <button
                       key={m}
@@ -1313,7 +1326,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   ))}
                 </div>
               )}
-              <div style={{ flex: 1 }} />
+              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               {steerToast && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-desc)', color: steerToast === 'delivered' ? 'var(--st-running)' : 'var(--st-error)', whiteSpace: 'nowrap' }}>
                   {steerToast === 'delivered' && <Icon name="bolt" size={11} />}{steerToast}
@@ -1370,6 +1383,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   <Icon name="trash" size={11} /> {removingOffice === selectedGroup.slug ? 'Removing…' : 'Remove office'}
                 </Button>
               )}
+              </div>
             </div>
 
             {/* Where this office's agent folders are / will be created (+ free space),
@@ -1434,7 +1448,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               )}
               <div style={{ flex: 1 }} />
               <Button variant="primary" size="sm" onClick={() => setShowAddChar(true)} title={`Add one character to ${selectedGroup.name}`}>
-                <Icon name="plus" size={11} /> Add agent
+                <Icon name="plus" size={11} /> Add character
               </Button>
             </div>
 
@@ -1443,7 +1457,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               ref={gridRef}
               style={{
                 display: officeTab === 'team' && officeViewMode === 'cards' ? 'grid' : 'none',
-                gridTemplateColumns: 'repeat(4, 1fr)',
+                // Fluid columns (was a fixed 4): at ~1024px a quarter-width card was too
+                // narrow for its icon row, so "⋯" wrapped alone onto a second line and the
+                // status pill dropped under the provider chip. 4-up stays at 1440.
+                gridTemplateColumns: 'repeat(auto-fill, minmax(212px, 1fr))',
                 gap: 16,
                 padding: '12px 18px',
                 borderBottom: '1px solid var(--bd-2)',

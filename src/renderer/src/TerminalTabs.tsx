@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import TerminalPane from './TerminalPane'
 import { Icon } from '@renderer/ui'
+import { TailPath } from '@renderer/components/TailPath'
 import { stripAnsi } from '@renderer/lib/ansi'
 import { runModeLabel } from '@renderer/lib/providers'
 
@@ -251,11 +252,12 @@ export default function TerminalTabs({
           {active.kind === 'log'
             ? <button style={{ ...closeBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 5 }} title="Close this log view — the loop keeps running (use Stop office to stop it)" onClick={() => onClose(active.id)}><Icon name="close" size={10} /> Close view</button>
             : <button style={{ ...closeBtnStyle, display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--red)' }} title="End this session — the character goes offline" onClick={() => onClose(active.id)}><Icon name="stop" size={9} /> Close</button>}
-          <div style={{ flexBasis: '100%', fontSize: 10, color: 'var(--muted)', fontFamily: 'monospace' }}>
-            {active.kind === 'log'
-              ? active.path
-              : `${active.cwd ?? ''}${active.mcpUrl ? '  →  ' + active.mcpUrl : ''}`}
-          </div>
+          {/* One tail-truncated line (full value in the tooltip): a deep workspace
+              path used to wrap over 3 lines and eat the log pane at ~1024px. */}
+          <TailPath
+            path={active.kind === 'log' ? active.path ?? '' : `${active.cwd ?? ''}${active.mcpUrl ? '  →  ' + active.mcpUrl : ''}`}
+            style={{ flexBasis: '100%', fontSize: 10, color: 'var(--muted)' }}
+          />
         </div>
       )}
 

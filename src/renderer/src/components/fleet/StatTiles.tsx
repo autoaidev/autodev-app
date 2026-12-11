@@ -1,6 +1,7 @@
 import React from 'react'
 import { StatusDot } from '@renderer/ui'
 import { providerAccent } from '@renderer/services/identity'
+import { agentHeadline } from '@renderer/services/model'
 import { AgentState, ACTIVITY_LABEL, dotStatus, providerFamily } from './fleet-helpers'
 
 /** Uppercase section label shared by all three tiles. */
@@ -132,7 +133,8 @@ export function NeedsYouTile({ agents, actionFor }: NeedsYouTileProps): React.JS
                     whiteSpace: 'nowrap'
                   }}
                 >
-                  {a.name}
+                  {/* Same human headline as the table row below (was the raw folder id). */}
+                  {agentHeadline(a)}
                 </span>
                 <span
                   style={{

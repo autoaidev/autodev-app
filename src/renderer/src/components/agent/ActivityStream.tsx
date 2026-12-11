@@ -215,6 +215,8 @@ export interface ActivityStreamProps {
   tasksRemaining?: number
   /** start the agent from the empty state's primary CTA (idle only). */
   onStart?: () => void
+  /** focus the task composer — the empty state's primary CTA when TODO.md is empty. */
+  onAddTask?: () => void
 }
 
 export function ActivityStream({
@@ -227,7 +229,8 @@ export function ActivityStream({
   tasksDone = 0,
   tasksTotal = 0,
   tasksRemaining = 0,
-  onStart
+  onStart,
+  onAddTask
 }: ActivityStreamProps): React.JSX.Element {
   const ref = React.useRef<HTMLDivElement>(null)
   // Without the AutoDev CLI runner, Start is guaranteed to fail — so disable the
@@ -318,6 +321,14 @@ export function ActivityStream({
               copy points at it, matching what Start would actually do (R5). */}
           {!running && onStart && (
             <>
+              {/* No task yet → the real next step is writing one: a primary that drops
+                  the caret into the composer (Start stays, demoted, for a TODO.md the
+                  user filled by hand). */}
+              {!hasTask && onAddTask && (
+                <Button variant="primary" onClick={onAddTask}>
+                  <Icon name="plus" size={10} color="var(--tx-onaccent)" /> Add a first task
+                </Button>
+              )}
               <Button
                 variant={hasTask ? 'primary' : 'secondary'}
                 onClick={onStart}

@@ -171,8 +171,10 @@ export function AgentStream({
             {agent.officeSlug}/{agent.slug}
           </div>
         </div>
-        <Pill variant="amber" mono>
-          READ-ONLY
+        {/* Neutral, not amber: this is a normal watch view, not a warning. The
+            tooltip says what "watching" means and how to take the controls. */}
+        <Pill variant="neutral" mono title="You're watching this character's office activity. To type into its session, use Connect & operate on its card.">
+          WATCHING
         </Pill>
         <Button variant="secondary" size="sm" onClick={onOpenAgent} title="Open this character in the Agents tab">
           <Icon name="external" size={11} /> Open agent
@@ -237,7 +239,9 @@ export function AgentStream({
           value={text}
           onChange={(e) => setText(e.target.value)}
           disabled={disabled}
-          placeholder={disabled ? 'Select a character…' : `Message ${agent.name} in the office…`}
+          // Disabled = this character can't receive a message right now (offline);
+          // a character IS selected, so "Select a character…" was misleading.
+          placeholder={disabled ? `${agent.name} is offline — connect it to send a message` : `Message ${agent.name} in the office…`}
           aria-label={`Instant-message ${agent.name}`}
           style={{
             flex: 1,

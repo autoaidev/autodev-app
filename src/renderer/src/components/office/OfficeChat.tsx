@@ -183,7 +183,9 @@ export function OfficeChat({
   const busy = !!selected && operatingId === selected.officeSlug + selected.id
 
   const previewFor = (a: OfficeAgent): string =>
-    previews.get(a.id) || (a.status && a.status.trim()) || (a.online ? 'Online' : 'Offline')
+    // An offline character's server-side status is stale ("idle"), which contradicted
+    // the "offline" in the pane header — offline wins unless there's a real preview.
+    previews.get(a.id) || (a.online ? (a.status && a.status.trim()) || 'Online' : 'Offline')
 
   return (
     <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>

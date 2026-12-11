@@ -293,11 +293,15 @@ function AgentConfigModal(props: {
         footer={
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
             {status && <span style={{ fontSize: 'var(--fs-meta)', color: status.startsWith('Saved') && !/fail|couldn|pick/i.test(status) ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
+            {/* Say WHY Create is disabled, at the buttons (was a silent grey pair). */}
+            {isNew && !status && !folder.trim() && (
+              <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)' }}>Pick a folder to continue</span>
+            )}
             <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
             {isNew ? (
               <>
-                <Button variant="secondary" onClick={() => void create(true)} disabled={busy || !folder.trim()}>{busy ? '…' : 'Create & start'}</Button>
-                <Button variant="primary" onClick={() => void create(false)} disabled={busy || !folder.trim()}>{busy ? 'Creating…' : 'Create agent'}</Button>
+                <Button variant="secondary" onClick={() => void create(true)} disabled={busy || !folder.trim()} title="Create the agent and start its loop right away">{busy ? '…' : 'Create & start'}</Button>
+                <Button variant="primary" onClick={() => void create(false)} disabled={busy || !folder.trim()} title="Create the agent; add tasks, then press Start">{busy ? 'Creating…' : 'Create agent'}</Button>
               </>
             ) : (
               <>
@@ -317,6 +321,7 @@ function AgentConfigModal(props: {
                 value={folder}
                 onChange={(e) => { setFolder(e.target.value); setStatus('') }}
                 placeholder="/path/to/agent/folder"
+                aria-label="Agent folder"
                 style={{ ...inputStyle, flex: 1 }}
               />
               <Button variant="secondary" onClick={() => void pickFolder()} disabled={busy}>Browse</Button>
@@ -330,7 +335,7 @@ function AgentConfigModal(props: {
         {/* NAME (session display name) */}
         <div style={{ marginBottom: 14 }}>
           <span style={label}>Name</span>
-          <input value={sessionName} onChange={(e) => setSessionName(e.target.value)} placeholder={name || '(folder name)'} style={inputStyle} />
+          <input value={sessionName} onChange={(e) => setSessionName(e.target.value)} placeholder={name || '(folder name)'} aria-label="Agent name" style={inputStyle} />
         </div>
 
         {/* ENGINE + MODEL */}
@@ -349,7 +354,7 @@ function AgentConfigModal(props: {
                 where the subtitle describes folder creation, not model timing. */}
             {isNew && (
               <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 5 }}>
-                Applies when you Create
+                You can change this later in Setup
               </div>
             )}
           </div>
