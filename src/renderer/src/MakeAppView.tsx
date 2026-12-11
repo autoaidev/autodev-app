@@ -846,21 +846,22 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
             {edits.length === 0 && <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', padding: 12, background: 'var(--bg-panel)', border: '1px solid var(--bd-card)', borderRadius: 'var(--r-card)' }}>{office ? 'No team was generated — you can still set it up in the browser.' : 'No team was generated.'}</div>}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {/* Leader row first; `i` stays the row's real index into `edits` (patchEdit/key). */}
-              {leaderFirst(edits.map((a, i) => ({ a, i })), (r) => !!r.a.isLeader).map(({ a, i }) => (
+              {/* Leader row first; `i` stays the row's real index into `edits` (patchEdit/key),
+                  `pos` is the on-screen position the labels announce. */}
+              {leaderFirst(edits.map((a, i) => ({ a, i })), (r) => !!r.a.isLeader).map(({ a, i }, pos) => (
                 <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px', background: a.isLeader ? 'linear-gradient(var(--leader-wash), var(--leader-wash)), var(--bg-panel)' : 'var(--bg-panel)', border: `1px solid ${a.isLeader ? 'var(--leader-bd)' : 'var(--bd-card)'}`, borderRadius: 'var(--r-card)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span title={a.role} style={{ width: 30, height: 30, flex: '0 0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6, fontSize: 16, background: `color-mix(in srgb, ${a.color || 'var(--swatch-fallback)'} 13%, transparent)`, border: `1px solid ${a.color || 'var(--swatch-fallback)'}` }}>{a.emoji || '🧑'}</span>
                   {a.isLeader && <LeaderBadge title={`Team leader — ${LEADER_HELP}`} />}
-                  <input className="makeapp-input" value={a.name} onChange={(e) => patchEdit(i, { name: e.target.value })} aria-label={`Agent ${i + 1} name`}
+                  <input className="makeapp-input" value={a.name} onChange={(e) => patchEdit(i, { name: e.target.value })} aria-label={`Agent ${pos + 1}${a.isLeader ? ' (leader)' : ''} name`}
                     style={{ ...inp, margin: 0, flex: '1 1 140px', minWidth: 100 }} disabled={spawning} />
                   <select className="makeapp-input" value={a.provider}
                     onChange={(e) => { const p = e.target.value; patchEdit(i, a.model.trim() ? { provider: p } : { provider: p, model: defaultModelFor(defaults, p) }) }}
-                    aria-label={`Agent ${i + 1} provider`}
+                    aria-label={`Agent ${pos + 1}${a.isLeader ? ' (leader)' : ''} provider`}
                     style={{ ...inp, margin: 0, flex: '0 0 150px' }} disabled={spawning}>
                     {PROVIDER_GROUPS.map((g) => <optgroup key={g.vendor} label={g.vendor}>{g.options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</optgroup>)}
                   </select>
-                  <input className="makeapp-input" value={a.model} onChange={(e) => patchEdit(i, { model: e.target.value })} placeholder="default model" aria-label={`Agent ${i + 1} model`}
+                  <input className="makeapp-input" value={a.model} onChange={(e) => patchEdit(i, { model: e.target.value })} placeholder="default model" aria-label={`Agent ${pos + 1}${a.isLeader ? ' (leader)' : ''} model`}
                     list={`models-${a.provider.split('-')[0]}`}
                     style={{ ...inp, margin: 0, flex: '0 0 130px' }} disabled={spawning} />
                   {modelsForFamily(modelCatalog, a.provider).length > 0 && (

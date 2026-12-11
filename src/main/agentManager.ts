@@ -13,6 +13,7 @@ import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
 import { latestOutputSnapshot } from './tailRead'
+import { buildPresenceIndex, lookupPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 
 // Activity is defined (and unit-tested) in the pure ./hookActivity module; re-export
 // it here so existing `import { Activity } from './agentManager'` sites keep working.
@@ -415,14 +416,16 @@ export class AgentManager extends EventEmitter {
   /** State detected from the live stdout stream (reauth / rate-limit pauses). */
   private _streamState = new Map<string, { activity: Activity; error: string }>()
   /**
-   * Office presence, keyed by BOTH the office-agent slug and its id (either can
-   * match a workspace). Pushed by the main process from the pixel-office
+   * Office presence index (see officePresenceIndex.ts): keyed by agent id, by
+   * `<officeSlug>/<slug>`, and by bare slug only when no two offices share it —
+   * slugs are per-office (many offices have a `lead`), so a bare-slug match could
+   * hand one office's presence/isLeader to another office's agent. Pushed by the main process from the pixel-office
    * `listAgents` poll (setOfficeOnline). Lets readState() reflect an agent that
    * is ONLINE in the office but has no locally-detected `autodev start` loop —
    * e.g. an mcp-operate bridge or a loop on a remote VM — instead of falsely
    * painting it "Stopped". Empty when no office is connected (⇒ purely local truth).
    */
-  private _officeOnline = new Map<string, { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string; isLeader?: boolean }>()
+  private _officeOnline = new Map<string, PresenceEntry>()
   /**
    * Locally-operated office characters (Change 1), keyed by their office scratch
    * dir. Present ⇒ list()/readState() surface the character as a tracked, running
@@ -879,7 +882,7 @@ export class AgentManager extends EventEmitter {
         if (byPath.has(abs)) continue
         const settings = this._readJson(join(dir, '.autodev', 'settings.json'))
         const slug = this._endpointSlug(settings?.wsUrl) || settings?.agentId || basename(dir)
-        const presence = slug ? this._officeOnline.get(String(slug).toLowerCase()) : undefined
+        const presence = lookupPresence(this._officeOnline, { agentId: settings?.agentId, slug, officeSlug: basename(dirname(dir)) })
         const ownerUid = this._procUid(ent)
         const owner: { ownerUid?: number; ownerUser?: string; foreign?: boolean } = {}
         if (ownerUid !== undefined) {
@@ -973,24 +976,19 @@ export class AgentManager extends EventEmitter {
 
   /**
    * Push the latest pixel-office presence (from the main process's office
-   * listAgents poll). Rebuilds the lookup keyed by slug AND id so a workspace can
-   * be matched by whichever it carries. Returns whether anything actually changed
+   * listAgents poll). Rebuilds the id / office-scoped-slug / unique-slug index so a
+   * workspace can be matched by whichever it carries. Returns whether anything actually changed
    * (so the caller can skip a redundant renderer refresh).
    */
-  setOfficeOnline(entries: Array<{ slug?: string; id?: string; online: boolean; status?: string; officeSlug?: string; avatarUrl?: string; color?: string; isLeader?: boolean }>): boolean {
-    const next = new Map<string, { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string; isLeader?: boolean }>()
-    for (const e of entries) {
-      const v = { online: !!e.online, status: e.status, officeSlug: e.officeSlug, agentId: e.id, avatarUrl: e.avatarUrl, color: e.color, isLeader: e.isLeader === true }
-      if (e.slug) next.set(String(e.slug).toLowerCase(), v)
-      if (e.id) next.set(String(e.id).toLowerCase(), v)
-    }
+  setOfficeOnline(entries: PresenceInput[]): boolean {
+    const next = buildPresenceIndex(entries)
     // Cheap change-detection: same size + every key maps to the same online flag.
     let changed = next.size !== this._officeOnline.size
     if (!changed) {
       for (const [k, v] of next) {
         const prev = this._officeOnline.get(k)
         // A leader swap is a change too, so Fleet/Agents re-order + re-badge on this poll.
-        if (!prev || prev.online !== v.online || prev.status !== v.status || !!prev.isLeader !== v.isLeader) { changed = true; break }
+        if (!prev || prev.online !== v.online || prev.status !== v.status || !!prev.isLeader !== !!v.isLeader) { changed = true; break }
       }
     }
     this._officeOnline = next
@@ -1016,11 +1014,16 @@ export class AgentManager extends EventEmitter {
     return 'idle'
   }
 
-  private _officePresence(wsUrl?: string, agentId?: string): { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string; isLeader?: boolean } | undefined {
-    if (this._officeOnline.size === 0) return undefined
-    const slug = this._endpointSlug(wsUrl)
-    return (slug ? this._officeOnline.get(slug.toLowerCase()) : undefined)
-      ?? (agentId ? this._officeOnline.get(String(agentId).toLowerCase()) : undefined)
+  private _officePresence(wsUrl?: string, agentId?: string, path?: string): PresenceEntry | undefined {
+    // Unique agent id first, then the endpoint slug scoped to the office — an
+    // app-spawned workspace lives at `<root>/<officeSlug>/<agentSlug>`, so its parent
+    // folder is the office hint (a wrong hint just misses) — then a bare slug only
+    // when no two offices share it.
+    return lookupPresence(this._officeOnline, {
+      agentId,
+      slug: this._endpointSlug(wsUrl),
+      officeSlug: path ? basename(dirname(path)) : undefined
+    })
   }
 
   /** The office character's endpoint/agent slug from a wsUrl `endpoint=<slug>`. */
@@ -1040,9 +1043,7 @@ export class AgentManager extends EventEmitter {
    * character's slug/id) supplies the avatar/color/activity when it is online.
    */
   private _readOperateState(path: string, op: OperateMeta): AgentState {
-    const presence =
-      (op.officeAgentSlug ? this._officeOnline.get(String(op.officeAgentSlug).toLowerCase()) : undefined)
-      ?? (op.officeAgentId ? this._officeOnline.get(String(op.officeAgentId).toLowerCase()) : undefined)
+    const presence = lookupPresence(this._officeOnline, { agentId: op.officeAgentId, slug: op.officeAgentSlug, officeSlug: op.officeSlug })
     const officeOnline = !!presence?.online
     const todo = this._readTodoCounts(join(path, 'TODO.md'))
     return {
@@ -1087,7 +1088,7 @@ export class AgentManager extends EventEmitter {
     // locally — an mcp-operate bridge or a loop on a remote VM.
     const externalPid = ownProc ? null : this._externalPid(path)
     const localRunning = ownProc || externalPid !== null
-    const presence = this._officePresence(settings.wsUrl, settings.agentId)
+    const presence = this._officePresence(settings.wsUrl, settings.agentId, path)
     const officeOnline = !!presence?.online
     const running = localRunning || officeOnline
     // Running, but NOT by a child of ours: an external CLI loop owns the cwd, or
