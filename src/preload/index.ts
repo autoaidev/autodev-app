@@ -356,7 +356,7 @@ const api = {
   officeOffices: () => ipcRenderer.invoke('office:offices'),
   officeSetupUrl: (officeSlug: string, agentId: string) => ipcRenderer.invoke('office:setupUrl', officeSlug, agentId),
   officeConnectSession: (officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string) => ipcRenderer.invoke('office:connectSession', officeSlug, officeId, cwd, sessionId, name),
-  officeCreateOffice: (name: string, description: string) => ipcRenderer.invoke('office:createOffice', name, description),
+  officeCreateOffice: (name: string, description: string, withLeader?: boolean) => ipcRenderer.invoke('office:createOffice', name, description, withLeader),
   // Owner's office-template catalog (same owner-session auth as officeOffices).
   // Returns { templates:[{ id, name, description, icon, default_count, roles }] }
   // or { error }; the Make-app funnel feeds a picked template into generateTeam.
@@ -364,7 +364,15 @@ const api = {
   // `opts` is optional + backward-compatible: with a `templateId` the office AI
   // builds the roster from that template, treating `adjustments` as free-text
   // tweaks; with no opts it behaves exactly as before (free-text purpose).
-  officeGenerateTeam: (officeId: number, prompt: string, count: number, opts?: { templateId?: string; adjustments?: string }) => ipcRenderer.invoke('office:generateTeam', officeId, prompt, count, opts),
+  // `withLeader` (optional): ask the office to pick or add a team leader after
+  // creating the team; the reply then carries `leader` and rows carry `isLeader`.
+  officeGenerateTeam: (officeId: number, prompt: string, count: number, opts?: { templateId?: string; adjustments?: string; withLeader?: boolean }) => ipcRenderer.invoke('office:generateTeam', officeId, prompt, count, opts),
+  // Make sure the office has a team leader (an existing one is always kept).
+  // Errors (not owner / older server / network) come back as { error } — never throws.
+  officeEnsureLeader: (officeSlug: string): Promise<
+    { ok: true; leaderAgentId: string | null; outcome: 'kept' | 'picked' | 'created' | 'empty'; agent: { id: string; name: string; slug?: string; emoji?: string; color?: string; role?: string; personality?: string } | null }
+    | { error: string; status?: number; unsupported?: boolean }
+  > => ipcRenderer.invoke('office:ensureLeader', officeSlug),
   officeWriteSharedMcp: (folder: string, officeSlug: string, agents: Array<{ id?: string; slug?: string; name?: string }>, fileBrowser?: boolean) => ipcRenderer.invoke('office:writeSharedMcp', folder, officeSlug, agents, fileBrowser),
   officeBindWorkspace: (cwd: string, officeSlug: string, want: { id?: string; slug?: string; name?: string }, fileBrowser?: boolean) => ipcRenderer.invoke('office:bindWorkspace', cwd, officeSlug, want, fileBrowser),
   officeDeleteAgent: (officeSlug: string, agentId: string) => ipcRenderer.invoke('office:deleteAgent', officeSlug, agentId),

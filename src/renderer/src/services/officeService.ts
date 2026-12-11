@@ -281,7 +281,8 @@ function agentEqual(a: OfficeAgent, b: OfficeAgent): boolean {
     a.office === b.office &&
     a.officeSlug === b.officeSlug &&
     a.avatarUrl === b.avatarUrl &&
-    a.color === b.color
+    a.color === b.color &&
+    !!a.isLeader === !!b.isLeader
   )
 }
 function agentsEqual(a: OfficeAgent[], b: OfficeAgent[]): boolean {

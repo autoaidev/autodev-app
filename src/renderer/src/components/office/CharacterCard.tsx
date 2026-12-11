@@ -357,6 +357,7 @@ export function CharacterCard({
             textOverflow: 'ellipsis'
           }}
         >
+          {agent.isLeader && <span title="Team leader — gets Room messages and hands tasks to the team" aria-label="Team leader" style={{ color: 'var(--accent)', marginRight: 4 }}>★</span>}
           {agent.name}
         </div>
         </div>

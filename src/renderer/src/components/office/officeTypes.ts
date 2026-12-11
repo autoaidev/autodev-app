@@ -26,6 +26,8 @@ export interface OfficeAgent {
   /** Inline `data:image/png…` of the character's real pixel-art sprite (fetched
    *  main-side; CSP-safe). Shown when the character is online. */
   avatarUrl?: string
+  /** True when this character is the office's team leader. */
+  isLeader?: boolean
 }
 
 /**

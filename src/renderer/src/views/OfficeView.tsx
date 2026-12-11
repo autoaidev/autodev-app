@@ -16,6 +16,8 @@ import { OfficeChat } from '../components/office/OfficeChat'
 import { SignInForm } from '../components/office/SignInForm'
 import { OfficeTargetLine, NewOfficeFolderHint, ChangeFolderLink } from '../components/office/OfficeTargetLine'
 import { isWorkspaceFolderError, localizeHint } from '../lib/workspace'
+import { defaultWithLeader, leaderResultLine } from '../lib/leader'
+import { LeaderToggle } from '../components/office/LeaderToggle'
 import {
   OfficeAgent,
   OfficeGroup,
@@ -150,6 +152,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // remove-in-flight never wedges the Stop-all button (and vice-versa).
   const [removingOffice, setRemovingOffice] = useState('')
   const [spawnedOffices, setSpawnedOffices] = useState<Set<string>>(new Set())
+  // "Include a team leader" for ⚡ Spawn office, per office. Absent = untouched →
+  // default by roster size (ON for 2+). Notes = what happened on the last spawn.
+  const [leaderChoices, setLeaderChoices] = useState<Record<string, boolean>>({})
+  const [leaderNotes, setLeaderNotes] = useState<Record<string, { text: string; tone: 'ok' | 'warn'; outcome?: string }>>({})
+  // The connected office server has no leader endpoint (older server) → stop asking
+  // and hide the switch for the rest of the session.
+  const [leaderUnsupported, setLeaderUnsupported] = useState(false)
   // Errors surfaced by an explicit action (operate/spawn/stop/create). The list/auth
   // keep-alive notices come from officeService (`listError`) and the reap notice from
   // termRegistry (`notice`); all three share the rail's error box.
@@ -163,6 +172,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [newOfficeName, setNewOfficeName] = useState('')
   const [newOfficeDesc, setNewOfficeDesc] = useState('')
   const [genStarter, setGenStarter] = useState(false) // generate a starter team so the office isn't empty
+  const [starterLeader, setStarterLeader] = useState(true) // starter team is 4 agents → leader ON by default
   const [creatingOffice, setCreatingOffice] = useState(false)
 
   const [steerToast, setSteerToast] = useState('')
@@ -747,7 +757,25 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     if (pending.length === 0) return
     setActionErr(''); setSpawningOffice(g.slug)
     try {
-      const r = await window.api.officeSpawnOffice(g.slug, pending.map((a) => ({ agentId: a.id, provider: a.provider || '' })))
+      // Team leader BEFORE spawning, so a newly added Lead gets a terminal too. An
+      // existing leader is kept as-is. Any failure (not owner / older server /
+      // network) is a short note — the team still starts.
+      const selection = pending.map((a) => ({ agentId: a.id, provider: a.provider || '' }))
+      const hasLeader = g.agents.some((a) => a.isLeader)
+      if (!hasLeader && !leaderUnsupported && defaultWithLeader({ explicit: leaderChoices[g.slug], teamSize: g.agents.length })) {
+        const lr = await window.api.officeEnsureLeader(g.slug)
+        if ('error' in lr && lr.unsupported) setLeaderUnsupported(true)
+        const note = 'error' in lr
+          ? { text: `${lr.error} Starting the team without a leader.`, tone: 'warn' as const }
+          : { text: leaderResultLine(lr.outcome, lr.agent?.name), tone: (lr.outcome === 'empty' ? 'warn' : 'ok') as 'ok' | 'warn', outcome: lr.outcome }
+        setLeaderNotes((prev) => ({ ...prev, [g.slug]: note }))
+        if (!('error' in lr) && lr.agent && !g.agents.some((a) => a.id === lr.agent!.id)) {
+          selection.push({ agentId: lr.agent.id, provider: '' })
+        }
+      } else {
+        setLeaderNotes((prev) => { if (!prev[g.slug]) return prev; const n = { ...prev }; delete n[g.slug]; return n })
+      }
+      const r = await window.api.officeSpawnOffice(g.slug, selection)
       if ('error' in r) {
         const online = (r as { online?: string[] }).online
         const who = online && online.length ? ` (online: ${online.join(', ')})` : ''
@@ -770,7 +798,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       if (isAuthError(msg)) handleAuthExpiry()
       else setActionErr(msg)
     } finally { setSpawningOffice(''); setTargetRev((n) => n + 1) }
-  }, [spawningOffice, handleAuthExpiry])
+  }, [spawningOffice, handleAuthExpiry, leaderChoices, leaderUnsupported])
 
   const stopOffice = useCallback(async (g: OfficeGroup) => {
     if (stoppingOffice) return
@@ -877,20 +905,28 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     setCreateErr('')
     try {
       const desc = newOfficeDesc.trim()
-      const r = (await window.api.officeCreateOffice(name, desc)) as { ok?: boolean; office?: { slug: string; id: number }; error?: string }
+      const r = (await window.api.officeCreateOffice(name, desc, genStarter ? starterLeader : undefined)) as { ok?: boolean; office?: { slug: string; id: number }; error?: string }
       if (r?.ok && r.office) {
         // Optionally seed a starter team so a fresh office isn't empty (reuses the
         // same office-backed AI generation Make-app uses). Best-effort: a failure
         // to generate still leaves the created office selected.
         let seeded = false
+        let leaderNote = ''
         // Seed from the description when given, else fall back to the office name
         // (the name alone is a fine prompt — e.g. "railroad research"), so the
         // starter-team option works even when the optional description is blank.
         const seed = desc || name
         if (genStarter && seed && typeof r.office.id === 'number') {
-          try { await window.api.officeGenerateTeam(r.office.id, seed, 4); seeded = true } catch { /* keep the empty office */ }
+          try {
+            const gt = (await window.api.officeGenerateTeam(r.office.id, seed, 4, { withLeader: starterLeader })) as { agents?: Array<{ id?: string; name: string; isLeader?: boolean }>; leader?: { agentId: string | null; outcome: 'kept' | 'picked' | 'created' | 'empty' } }
+            seeded = true
+            if (starterLeader && gt?.leader) {
+              const lead = gt.agents?.find((a) => a.isLeader || (!!gt.leader?.agentId && a.id === gt.leader.agentId))
+              if (gt.leader.outcome !== 'empty') leaderNote = ` — ★ ${lead?.name || 'a lead'} leads`
+            }
+          } catch { /* keep the empty office */ }
         }
-        setNewOfficeName(''); setNewOfficeDesc(''); setGenStarter(false); setShowNewOffice(false)
+        setNewOfficeName(''); setNewOfficeDesc(''); setGenStarter(false); setStarterLeader(true); setShowNewOffice(false)
         // Refresh BEFORE selecting so the new office (empty offices now fold into the
         // rail) is already in the list — otherwise the keep-selection-valid effect
         // would bounce the selection back to grouped[0]. Then land on its Team tab so
@@ -898,11 +934,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         // a silent success can't read as a failure and invite a duplicate create.
         await officeService.refresh()
         if (r.office.slug) { setSelectedSlug(r.office.slug); setOfficeTab('team') }
-        actions.toast(seeded ? `Office “${name}” created with a starter team` : `Office “${name}” created — add its first agent`)
+        actions.toast(seeded ? `Office “${name}” created with a starter team${leaderNote}` : `Office “${name}” created — add its first agent`)
       } else setCreateErr(r?.error || 'Could not create the office')
     } catch (e) { setCreateErr(String((e as Error)?.message ?? e)) }
     finally { setCreatingOffice(false) }
-  }, [newOfficeName, newOfficeDesc, genStarter, creatingOffice, actions])
+  }, [newOfficeName, newOfficeDesc, genStarter, starterLeader, creatingOffice, actions])
 
   // Open a character in the Agents tab (2a): App brings the tab forward and
   // AgentsView resolves the office identity → local workspace and selects it.
@@ -1145,6 +1181,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   <span style={{ display: 'block', color: 'var(--tx-dim)' }}>Otherwise the office starts empty. Uses your description, or the office name.</span>
                 </span>
               </label>
+              {genStarter && (
+                <div style={{ paddingLeft: 20 }}>
+                  <LeaderToggle compact checked={starterLeader} onChange={setStarterLeader} disabled={creatingOffice} />
+                </div>
+              )}
               <NewOfficeFolderHint onOpenSettings={() => actions.navigate('settings')} />
               {createErr && (
                 <div role="alert" style={{ fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)', lineHeight: 1.45 }}>
@@ -1395,6 +1436,36 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               error={isWorkspaceFolderError(actionErr) ? actionErr : ''}
               onOpenSettings={() => actions.navigate('settings')}
             />
+
+            {/* Team leader for ⚡ Connect / Spawn — shown while there's someone left to
+                start (or a note from the last start). An existing leader is shown, never
+                offered for removal. The rail's ⚡ button follows the same choice. */}
+            {(online < total || leaderNotes[selectedGroup.slug]) && (() => {
+              const lead = selectedGroup.agents.find((a) => a.isLeader)
+              const raw = leaderNotes[selectedGroup.slug]
+              // Once the leader shows on the roster, "★ X leads — kept" already says it;
+              // only a freshly added Lead still deserves its own line.
+              const note = raw && lead && raw.tone === 'ok'
+                ? (raw.outcome === 'created' ? { ...raw, text: 'A dedicated lead was added to the team.' } : undefined)
+                : raw
+              // Older office server without leaders: show only a pending note, no switch.
+              if (leaderUnsupported && !lead) {
+                return note ? <div role="status" style={{ padding: '8px 18px 0', fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)' }}>{note.text}</div> : null
+              }
+              return (
+                <div style={{ padding: '8px 18px 0' }}>
+                  <LeaderToggle
+                    compact
+                    checked={defaultWithLeader({ explicit: leaderChoices[selectedGroup.slug], teamSize: total })}
+                    onChange={(v) => setLeaderChoices((prev) => ({ ...prev, [selectedGroup.slug]: v }))}
+                    disabled={spawningOffice === selectedGroup.slug}
+                    keptName={lead?.name}
+                    note={note?.text}
+                    noteTone={note?.tone}
+                  />
+                </div>
+              )
+            })()}
 
             {/* team management toolbar — bulk-select + the two single-office actions
                 (Add one character, Set model across the selection). A Team-view concern. */}

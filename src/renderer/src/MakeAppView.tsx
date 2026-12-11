@@ -10,13 +10,19 @@ import { useAgents } from '@renderer/services/agentStore'
 import { FreeSpaceText, ChangeFolderLink } from './components/office/OfficeTargetLine'
 import { samePath, joinPath, spaceWarning, spaceLevel, spaceColor, isWorkspaceFolderError, localizeHint, type OfficeTarget, type DiskSpace } from '@renderer/lib/workspace'
 import { PROVIDER_GROUPS, modelKeyFor, useModelCatalog, modelsForFamily, slugify, providerAuthFor, fetchDefaultModels, defaultModelFor } from '@renderer/lib/providers'
+import { defaultWithLeader, trimKeepingLeader, LEADER_HELP, type LeaderOutcome } from '@renderer/lib/leader'
+import { LeaderToggle } from './components/office/LeaderToggle'
 
-interface RosterAgent { id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; personality?: string; skills?: string[] }
+interface RosterAgent { id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; personality?: string; skills?: string[]; isLeader?: boolean }
 /** Per-agent editable fields the user can tweak before spawning. `id`/`slug` are
  *  the office character identity (present on the office-backed path) — needed to
  *  fetch each agent's MCP credentials for the single-shared-folder spawn.
  *  `personality`/`skills` are what the AI/template assigned (read-only surface). */
-interface AgentEdit { id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; provider: string; model: string; personality?: string; skills?: string[] }
+interface AgentEdit { id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; provider: string; model: string; personality?: string; skills?: string[]; isLeader?: boolean }
+
+/** What the office did about a team leader on the last Generate (or a later switch-on). */
+type LeaderResult = { outcome: LeaderOutcome; agentId: string | null; name?: string } | { warn: string }
+type EnsureReply = { ok?: true; leaderAgentId?: string | null; outcome?: LeaderOutcome; agent?: { id: string; name: string; slug?: string; emoji?: string; color?: string; role?: string; personality?: string } | null; error?: string }
 
 /** An office template from `GET /api/office-templates` — a starting blueprint
  *  (PHP/SQL web app, Game Studio, …) the office AI expands into a full roster. */
@@ -99,6 +105,12 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
 
   const [desc, setDesc] = useState('')
   const [count, setCount] = useState(4)
+  // Team leader switch. null = the user hasn't touched it → default by team size
+  // (ON for 2+, OFF for 1), recomputed as the size changes. Office path only.
+  const [leaderChoice, setLeaderChoice] = useState<boolean | null>(null)
+  const withLeader = defaultWithLeader({ explicit: leaderChoice, teamSize: count })
+  const [leaderResult, setLeaderResult] = useState<LeaderResult | null>(null)
+  const [leaderBusy, setLeaderBusy] = useState(false)
   const [defaultProvider, setDefaultProvider] = useState('claude-tui')
   // #8 — per-provider default-model preference (Settings), used to seed each
   // generated agent's model so a fresh team inherits the house model.
@@ -344,11 +356,37 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     if (st.base) setBase(st.base)
   }, [base, email, password, officeSel])
 
+  // Fold an ensure-leader reply into the roster: mark the leader row, and append a
+  // newly created dedicated Lead so it gets spawned with the rest of the team.
+  const applyEnsure = useCallback((r: EnsureReply): void => {
+    if (r?.error || !r?.outcome) { setLeaderResult({ warn: `${r?.error || 'Couldn’t set a team leader.'} The team works without one.` }); return }
+    const outcome = r.outcome
+    const agent = r.agent ?? null
+    const id = r.leaderAgentId ?? agent?.id ?? null
+    setEdits((prev) => {
+      if (!prev) return prev
+      let found = false
+      const next = prev.map((e) => { const on = !!id && e.id === id; if (on) found = true; return e.isLeader === on ? e : { ...e, isLeader: on } })
+      if (!found && agent && outcome === 'created') {
+        next.push({ id: agent.id, slug: agent.slug, name: agent.name, role: agent.role, emoji: agent.emoji || '🧭', color: agent.color || 'var(--role-1)', personality: agent.personality, provider: defaultProvider, model: defaultModelFor(defaults, defaultProvider), isLeader: true })
+      }
+      return next
+    })
+    setLeaderResult({ outcome, agentId: id, name: agent?.name })
+  }, [defaultProvider, defaults])
+
+  const ensureLeaderNow = useCallback(async (slug: string): Promise<void> => {
+    setLeaderBusy(true)
+    try { applyEnsure((await window.api.officeEnsureLeader(slug)) as EnsureReply) }
+    catch (e) { applyEnsure({ error: String((e as Error)?.message ?? e) }) }
+    finally { setLeaderBusy(false) }
+  }, [applyEnsure])
+
   const make = useCallback(async () => {
     // With a template chosen, the free-text box is optional (adjustments); without
     // one it's the required purpose.
     if (blankMode && !desc.trim()) { setErr('Describe what you want to build first.'); return }
-    setCreating(true); setErr(''); setOffice(null); setEdits(null); setSpawnMsg(''); setSpawnedOk(false)
+    setCreating(true); setErr(''); setOffice(null); setEdits(null); setSpawnMsg(''); setSpawnedOk(false); setLeaderResult(null)
     try {
       // Local-only path (checkbox unchecked OR not signed in): no office, no AI
       // call — build a generic default roster the user can rename/re-model, then
@@ -365,7 +403,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
       let target: { slug: string; id: number; name: string } | undefined
       if (selectedOfficeId === NEW_OFFICE) {
         const name = deriveName(desc)
-        const oc = (await window.api.officeCreateOffice(name, desc.trim())) as
+        const oc = (await window.api.officeCreateOffice(name, desc.trim(), withLeader)) as
           { ok?: boolean; office?: { slug: string; id: number; name: string }; error?: string }
         if (oc?.error || !oc?.office) { setErr(oc?.error || 'Could not create the office.'); setCreating(false); return }
         target = oc.office
@@ -380,18 +418,28 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
       // Blank/custom: send nothing extra (the box is the purpose, as today).
       const gt = (await window.api.officeGenerateTeam(
         target.id, desc.trim(), count,
-        activeTemplate ? { templateId: activeTemplate.id, adjustments: desc.trim() } : undefined
-      )) as { ok?: boolean; agents?: RosterAgent[]; error?: string }
+        { ...(activeTemplate ? { templateId: activeTemplate.id, adjustments: desc.trim() } : {}), withLeader }
+      )) as { ok?: boolean; agents?: RosterAgent[]; leader?: { agentId: string | null; outcome: LeaderOutcome }; error?: string }
       if (gt?.error) { setErr(gt.error); setEdits([]); setCreating(false); return }
       // Seed each agent's editable name + model, defaulting the provider. Keep the
       // office character id/slug so single-shared-folder mode can wire each one, and
       // carry the template/AI-assigned personality + skills so the roster can show them.
-      setEdits((gt.agents ?? []).map((a) => ({ id: a.id, slug: a.slug, name: a.name, role: a.role, emoji: a.emoji, color: a.color, personality: a.personality, skills: a.skills, provider: defaultProvider, model: defaultModelFor(defaults, defaultProvider) })))
+      const leadId = gt.leader?.agentId ?? null
+      const rows = (gt.agents ?? []).map((a) => ({ id: a.id, slug: a.slug, name: a.name, role: a.role, emoji: a.emoji, color: a.color, personality: a.personality, skills: a.skills, provider: defaultProvider, model: defaultModelFor(defaults, defaultProvider), isLeader: a.isLeader === true || (!!leadId && a.id === leadId) }))
+      setEdits(rows)
+      // A dedicated Lead is appended by the server — keep the size box honest.
+      if (rows.length > count) setCount(Math.min(12, rows.length))
+      if (withLeader) {
+        if (gt.leader) setLeaderResult({ outcome: gt.leader.outcome, agentId: leadId })
+        // Older server ignored withLeader → try the ensure endpoint once (it
+        // degrades to a short note when that's missing too).
+        else if (rows.length) await ensureLeaderNow(target.slug)
+      }
     } catch (e: any) {
       setErr(e?.message || 'Something went wrong.')
     }
     setCreating(false)
-  }, [desc, count, defaultProvider, defaults, officeMode, selectedOfficeId, offices, loadOffices, blankMode, activeTemplate])
+  }, [desc, count, defaultProvider, defaults, officeMode, selectedOfficeId, offices, loadOffices, blankMode, activeTemplate, withLeader, ensureLeaderNow])
 
   const patchEdit = (i: number, p: Partial<AgentEdit>): void =>
     setEdits((prev) => prev ? prev.map((e, k) => (k === i ? { ...e, ...p } : e)) : prev)
@@ -406,7 +454,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     setCount(n)
     setEdits((prev) => {
       if (!prev || n === prev.length) return prev
-      if (n < prev.length) return prev.slice(0, n) // trim from the end, keep edits
+      if (n < prev.length) return trimKeepingLeader(prev, n, (e) => !!e.isLeader) // trim from the end, keep edits + the leader
       const filled = defaultRoster(n, defaultProvider, defaults) // canonical rows for every index
       return [...prev, ...filled.slice(prev.length)]   // append only the NEW indices
     })
@@ -586,12 +634,12 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     window.api.openExternal(`${base.replace(/\/+$/, '')}/office/${office.slug}/setup`)
   }, [base, office])
 
-  const reset = useCallback(() => { setOffice(null); setEdits(null); setDesc(''); setErr(''); setSpawnMsg(''); setSpawnTone('ok'); setFolder(''); setSharedFolder(false); setFileBrowser(false); setWired(false); setSpawnedOk(false); setSelectedTemplateId(''); setAutoDesc('') }, [])
+  const reset = useCallback(() => { setOffice(null); setEdits(null); setDesc(''); setErr(''); setSpawnMsg(''); setSpawnTone('ok'); setFolder(''); setSharedFolder(false); setFileBrowser(false); setWired(false); setSpawnedOk(false); setSelectedTemplateId(''); setAutoDesc(''); setLeaderChoice(null); setLeaderResult(null) }, [])
 
   // A2: step-2 → step-1 without wiping the form. Unlike reset() this KEEPS the
   // description, team size, selected office and chosen folder, so a "← Back" only
   // discards the generated roster + spawn result, not everything the user typed.
-  const back = useCallback(() => { setEdits(null); setOffice(null); setErr(''); setSpawnMsg(''); setSpawnTone('ok'); setWired(false); setSpawnedOk(false) }, [])
+  const back = useCallback(() => { setEdits(null); setOffice(null); setErr(''); setSpawnMsg(''); setSpawnTone('ok'); setWired(false); setSpawnedOk(false); setLeaderResult(null) }, [])
 
   // A1: choosing an existing local office targets its folder as the spawn root.
   const pickLocalOffice = useCallback((path: string) => { setFolder(path); setWired(false) }, [])
@@ -637,6 +685,26 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // The distinct providers in the current roster — surfaced in the pre-flight
   // auth advisory so the user knows exactly which CLIs to log in before spawning.
   const rosterProviders = edits ? Array.from(new Set(edits.map((e) => e.provider))) : []
+
+  // Team leader, as the roster/office now stands. The name follows any rename in
+  // the roster; once a leader exists the switch turns into a read-only line (an
+  // existing leader is never removed from here).
+  const leaderRow = edits?.find((e) => e.isLeader)
+  const leaderKnown = leaderResult && 'outcome' in leaderResult && leaderResult.outcome !== 'empty' ? leaderResult : null
+  const leaderName = leaderRow?.name.trim() || leaderKnown?.name || (leaderKnown ? 'An existing leader' : undefined)
+  const leaderNote = !leaderResult ? undefined
+    : 'warn' in leaderResult ? leaderResult.warn
+    : leaderResult.outcome === 'created' ? 'A dedicated lead was added to the team.'
+    : leaderResult.outcome === 'kept' ? 'This office already had a leader — kept.'
+    : leaderResult.outcome === 'empty' ? 'No leader yet — the office has no agents.'
+    : undefined
+  const leaderNoteTone: 'ok' | 'warn' = leaderResult && ('warn' in leaderResult || leaderResult.outcome === 'empty') ? 'warn' : 'ok'
+  const onLeaderToggle = (v: boolean): void => {
+    setLeaderChoice(v)
+    if (!v) { setLeaderResult(null); return }
+    // The team already exists in an office → turning the switch on acts right away.
+    if (office && edits?.length && !leaderRow) void ensureLeaderNow(office.slug)
+  }
 
   // ── connected: spawn-agents form + editable roster ──
   return (
@@ -727,6 +795,22 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
           </div>
         </div>
 
+        {/* Team leader — office path only (a leader is an office role). Default ON
+            for 2+ agents, OFF for one, until the user flips it. */}
+        {officeMode && (
+          <div style={{ marginTop: 12 }}>
+            <LeaderToggle
+              checked={withLeader}
+              onChange={onLeaderToggle}
+              disabled={creating || leaderBusy || spawning}
+              keptName={edits && (leaderRow || leaderKnown) ? leaderName : undefined}
+              leadVerb="leads the team"
+              note={leaderBusy ? 'Choosing a team leader…' : leaderNote}
+              noteTone={leaderBusy ? 'ok' : leaderNoteTone}
+            />
+          </div>
+        )}
+
         {err && (
           <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 'var(--fs-desc)', margin: '10px 0 0', lineHeight: 1.5 }}>
             {localizeHint(err)}
@@ -766,6 +850,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                 <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px', background: 'var(--bg-panel)', border: '1px solid var(--bd-card)', borderRadius: 'var(--r-card)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span title={a.role} style={{ width: 30, height: 30, flex: '0 0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6, fontSize: 16, background: `color-mix(in srgb, ${a.color || 'var(--swatch-fallback)'} 13%, transparent)`, border: `1px solid ${a.color || 'var(--swatch-fallback)'}` }}>{a.emoji || '🧑'}</span>
+                  {a.isLeader && <LeadChip />}
                   <input className="makeapp-input" value={a.name} onChange={(e) => patchEdit(i, { name: e.target.value })} aria-label={`Agent ${i + 1} name`}
                     style={{ ...inp, margin: 0, flex: '1 1 140px', minWidth: 100 }} disabled={spawning} />
                   <select className="makeapp-input" value={a.provider}
@@ -1165,6 +1250,15 @@ const STEP_META = [
   { label: 'Spawn', hint: 'run locally' }
 ]
 const NODE = 28
+/** ★ Lead chip for the leader row in the roster. */
+function LeadChip(): JSX.Element {
+  return (
+    <span title={`Team leader — ${LEADER_HELP}`} style={{ flex: '0 0 auto', padding: '1px 7px', borderRadius: 'var(--r-chip)', background: 'var(--accent-tint)', border: '1px solid var(--accent)', color: 'var(--accent)', fontSize: 'var(--fs-micro)', fontWeight: 700, whiteSpace: 'nowrap' }}>
+      ★ Lead
+    </span>
+  )
+}
+
 function Steps({ current }: { current: number }): JSX.Element {
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', margin: '6px 0 24px' }}>

@@ -18,6 +18,7 @@ import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider } from './
 import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
+import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, type EnsureLeaderResult, type EnsureLeaderOutcome } from './officeLeader'
 
 /** Concise main-process tracing for the pixel-office flow. Always on (low
  *  volume) so the "can't see my agents" path is diagnosable from app logs. */
@@ -92,6 +93,8 @@ export interface OfficeAgent {
    *  sprite sheet, fetched + cached main-side (the renderer CSP forbids remote
    *  images, so we inline it). Undefined when the sprite couldn't be fetched. */
   avatarUrl?: string
+  /** True when this character is the office's team leader (rows carry `isLeader`). */
+  isLeader?: boolean
 }
 
 /** One row of an agent's in-office conversation, normalized from the office
@@ -1012,7 +1015,8 @@ export class PixelOfficeClient {
             avatarIndex, color: a.color, emoji: a.emoji,
             // Inline the pixel-art sprite (CSP-safe data: URI) so both the office
             // cards AND office-bound local agents can render the character's real face.
-            avatarUrl: await this.spriteDataUrl(avatarIndex)
+            avatarUrl: await this.spriteDataUrl(avatarIndex),
+            isLeader: a.isLeader === true
           })
         }
       } catch (e) {
@@ -1900,10 +1904,12 @@ export class PixelOfficeClient {
   }
 
   /** Create a new office (the "make app" flow: describe → office). */
-  async createOffice(name: string, description: string): Promise<{ ok: true; office: { slug: string; id: number; name: string } } | { error: string }> {
+  async createOffice(name: string, description: string, withLeader?: boolean): Promise<{ ok: true; office: { slug: string; id: number; name: string } } | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     try {
-      const r = await this.postJson('/api/offices', { name, description })
+      // `withLeader` only stores the office's preference (no agents are created);
+      // older servers ignore the key.
+      const r = await this.postJson('/api/offices', typeof withLeader === 'boolean' ? { name, description, withLeader } : { name, description })
       const o = r?.data?.office ?? r?.office
       if (!o?.slug) return { error: 'Office created but no slug returned.' }
       return { ok: true, office: { slug: o.slug, id: o.id, name: o.name } }
@@ -1945,7 +1951,7 @@ export class PixelOfficeClient {
    *  from the template) with `opts.adjustments` as free-text tweaks; with no opts
    *  it posts the free-text purpose exactly as before. `prompt`/`purpose` are sent
    *  together for forward/backward compatibility with the endpoint field rename. */
-  async generateTeam(officeId: number, prompt: string, count: number, opts?: { templateId?: string; adjustments?: string }): Promise<{ ok: true; agents: Array<{ id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; personality?: string; skills?: string[] }> } | { error: string }> {
+  async generateTeam(officeId: number, prompt: string, count: number, opts?: { templateId?: string; adjustments?: string; withLeader?: boolean }): Promise<{ ok: true; agents: Array<{ id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; personality?: string; skills?: string[]; isLeader?: boolean }>; leader?: { agentId: string | null; outcome: EnsureLeaderOutcome } } | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     try {
       const body: Record<string, unknown> = { officeId, count }
@@ -1958,6 +1964,9 @@ export class PixelOfficeClient {
         const adjustments = (opts?.adjustments ?? '').trim()
         if (adjustments) body.adjustments = adjustments
       }
+      // Team leader (optional): the server picks/creates one after creating the
+      // team and reports it as `data.leader`; a created "Lead" is appended to agents.
+      if (typeof opts?.withLeader === 'boolean') body.withLeader = opts.withLeader
       const r = await this.postJson('/api/agents/generate', body)
       const raw = (r?.data?.agents ?? r?.agents ?? []) as Array<Record<string, any>>
       const agents = raw.map((a) => ({
@@ -1965,10 +1974,31 @@ export class PixelOfficeClient {
         slug: a.slug != null ? String(a.slug) : undefined,
         name: String(a.name ?? ''), role: a.role, emoji: a.emoji, color: a.color,
         personality: a.personality != null ? String(a.personality) : undefined,
-        skills: Array.isArray(a.skills) ? a.skills.map((s: any) => String(s)) : undefined
+        skills: Array.isArray(a.skills) ? a.skills.map((s: any) => String(s)) : undefined,
+        isLeader: a.isLeader === true ? true : undefined
       }))
-      return { ok: true, agents }
+      const leader = normalizeGenerateLeader(r?.data ?? r)
+      return leader ? { ok: true, agents, leader } : { ok: true, agents }
     } catch (e) { return { error: String((e as Error)?.message ?? e) } }
+  }
+
+  /**
+   * Make sure the office has a team leader (`POST /api/offices/{slug}/leader/ensure`,
+   * remember:true). An existing leader is always kept; otherwise the server picks the
+   * best-suited character or adds a dedicated "Lead". Called BEFORE spawnOffice so a
+   * newly created Lead gets a terminal too. Never throws: 403 / 404 (older server) /
+   * network failures come back as `{ error }` with a short note.
+   */
+  async ensureOfficeLeader(officeSlug: string): Promise<EnsureLeaderResult> {
+    if (!this._authed) return { error: 'Not connected to a pixel-office.' }
+    if (!officeSlug) return { error: 'Pick an office first.' }
+    try {
+      const r = await this.postJson(`/api/offices/${encodeURIComponent(officeSlug)}/leader/ensure`, { remember: true })
+      return normalizeEnsureLeader(r)
+    } catch (e) {
+      dbg('ensureOfficeLeader error', e)
+      return ensureLeaderError(String((e as Error)?.message ?? e))
+    }
   }
 
   /**

@@ -833,9 +833,11 @@ ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, op
 ipcMain.handle('office:offices', () => office.offices())
 ipcMain.handle('office:setupUrl', (_e, officeSlug: string, agentId: string) => office.setupUrl(officeSlug, agentId))
 ipcMain.handle('office:connectSession', (_e, officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string) => office.connectSession(officeSlug, officeId, cwd, sessionId, name))
-ipcMain.handle('office:createOffice', (_e, name: string, description: string) => office.createOffice(name, description))
+ipcMain.handle('office:createOffice', (_e, name: string, description: string, withLeader?: boolean) => office.createOffice(name, description, typeof withLeader === 'boolean' ? withLeader : undefined))
 ipcMain.handle('office:templates', () => office.officeTemplates())
-ipcMain.handle('office:generateTeam', (_e, officeId: number, prompt: string, count: number, opts?: { templateId?: string; adjustments?: string }) => office.generateTeam(officeId, prompt, count, opts))
+ipcMain.handle('office:generateTeam', (_e, officeId: number, prompt: string, count: number, opts?: { templateId?: string; adjustments?: string; withLeader?: boolean }) => office.generateTeam(officeId, prompt, count, opts))
+// Make sure an office has a team leader (keeps an existing one; picks or adds a Lead).
+ipcMain.handle('office:ensureLeader', (_e, officeSlug: string) => office.ensureOfficeLeader(String(officeSlug ?? '')))
 ipcMain.handle('office:writeSharedMcp', (_e, folder: string, officeSlug: string, agents: Array<{ id?: string; slug?: string; name?: string }>, fileBrowser?: boolean) => office.writeSharedMcp(folder, officeSlug, agents, !!fileBrowser))
 // Bind an existing workspace to an office character (presence + office-MCP).
 ipcMain.handle('office:bindWorkspace', (_e, cwd: string, officeSlug: string, want: { id?: string; slug?: string; name?: string }, fileBrowser?: boolean) => office.bindWorkspaceToOffice(cwd, officeSlug, want, !!fileBrowser))
