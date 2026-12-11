@@ -3,6 +3,7 @@ import { StatusDot, DotStatus, Icon, AgentAvatar, LeaderBadge } from '@renderer/
 import { rowMeta, isDim, agentHeadline, needsUserAttention, isError, stateColor } from '@renderer/services/model'
 import { providerAccent } from '@renderer/services/identity'
 import type { AgentState, MetaTone } from '@renderer/services/model'
+import { memoRow } from '@renderer/lib/stableMemo'
 
 /**
  * AgentRow — one row of the Agents rail (2a). The row only carries what DIFFERS
@@ -103,7 +104,7 @@ export interface AgentRowProps {
   onMenu: (e: React.MouseEvent, agent: AgentState) => void
 }
 
-export function AgentRow({ agent, selected, checked, onSelect, onToggleCheck, modelLabel, showCheck = true, onMenu }: AgentRowProps): React.JSX.Element {
+function AgentRowView({ agent, selected, checked, onSelect, onToggleCheck, modelLabel, showCheck = true, onMenu }: AgentRowProps): React.JSX.Element {
   // showCheck mirrors the rail's Advanced flag; pass it through so Basic strips the
   // redundant "provider · slug-hash" meta line (identity already rides the ring).
   const meta = rowMeta(agent, modelLabel, showCheck)
@@ -299,5 +300,10 @@ export function AgentRow({ agent, selected, checked, onSelect, onToggleCheck, mo
     </div>
   )
 }
+
+/** Memoised: one agent's update re-renders only its own row. Callback props are
+ *  proxied to the latest closure (see lib/stableMemo), so inline handlers from the
+ *  rail stay correct without useCallback plumbing. */
+export const AgentRow = memoRow(AgentRowView, { displayName: 'AgentRow' })
 
 export default AgentRow

@@ -149,6 +149,11 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
   // counters can never disagree (R8).
   // Paused while the Agents tab is hidden (keep-alive layer), caught up on return.
   const todo = useAgentTasks(displayAgent, visible)
+  // Stable while the set of paths is unchanged, so the memoised AgentDetail is not
+  // re-rendered (and its PTY-prune effect not re-run) by every agent update.
+  const livePathsKey = agents.map((a) => a.path).join('\0')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const livePaths = React.useMemo(() => agents.map((a) => a.path), [livePathsKey])
 
   // The shell's "N need you" pill (top bar) is clickable — bring the first agent
   // that needs attention into focus so the tally isn't a dead-end (R5). App brings
@@ -379,7 +384,7 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
           {displayAgent && (
             <AgentDetail
               agent={displayAgent}
-              livePaths={agents.map((a) => a.path)}
+              livePaths={livePaths}
               taskCount={{ done: todo.done, total: todo.total }}
               tab={detailTab}
               onTabChange={setDetailTab}

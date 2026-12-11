@@ -1,3 +1,4 @@
+import { memoRow } from '@renderer/lib/stableMemo'
 import React, { useMemo, useRef, useState } from 'react'
 import { Icon, StatusPill, AgentAvatar, ProviderChip, LeaderBadge } from '@renderer/ui'
 import { ModelSelect } from '@renderer/components/ModelSelect'
@@ -63,6 +64,10 @@ export interface RowAction {
   kind: 'more' | 'verb'
   label: string
   onClick: (e: React.MouseEvent) => void
+}
+
+function flattenAction(a: RowAction): { actionKind: RowAction['kind']; actionLabel: string; onAction: RowAction['onClick'] } {
+  return { actionKind: a.kind, actionLabel: a.label, onAction: a.onClick }
 }
 
 /* ---------------------------------- atoms --------------------------------- */
@@ -356,7 +361,11 @@ export interface FleetRowProps {
   showElapsed: boolean
   elapsed: string
   elapsedColor: string
-  action: RowAction
+  /** The row's trailing action, flattened so the memo compares kind/label by value
+   *  and proxies the handler (a RowAction object is rebuilt every render). */
+  actionKind: RowAction['kind']
+  actionLabel: string
+  onAction: RowAction['onClick']
   catalog: ModelCatalogEntry[]
   onSetModel: (a: AgentState, id: string) => Promise<void> | void
   onToggleSelect: () => void
@@ -369,7 +378,7 @@ export interface FleetRowProps {
   onRestart: (path: string) => void
 }
 
-function FleetRow({
+function FleetRowView({
   agent,
   selected,
   showCheck,
@@ -377,7 +386,9 @@ function FleetRow({
   showElapsed,
   elapsed,
   elapsedColor,
-  action,
+  actionKind,
+  actionLabel,
+  onAction,
   catalog,
   onSetModel,
   onToggleSelect,
@@ -386,6 +397,7 @@ function FleetRow({
   onStop,
   onRestart
 }: FleetRowProps): React.JSX.Element {
+  const action: RowAction = { kind: actionKind, label: actionLabel, onClick: onAction }
   // Running truth for the lifecycle control: a live loop OR actively working.
   const running = agent.running || agent.activity === 'working'
   const tone = washTone(agent)
@@ -601,6 +613,10 @@ function FleetRow({
   )
 }
 
+/** Memoised: one agent's update re-renders only its own Fleet row (callbacks are
+ *  proxied to the latest closure, see lib/stableMemo). */
+const FleetRow = memoRow(FleetRowView, { displayName: 'FleetRow' })
+
 /* ---------------------------------- table --------------------------------- */
 
 export interface FleetTableProps {
@@ -672,7 +688,7 @@ export function FleetTable({
               showElapsed={showElapsed}
               elapsed={el.text}
               elapsedColor={el.color}
-              action={actionFor(a)}
+              {...flattenAction(actionFor(a))}
               catalog={catalog}
               onSetModel={onSetModel}
               onToggleSelect={() => onToggleSelect(a.path)}

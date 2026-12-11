@@ -1,4 +1,5 @@
 import React from 'react'
+import { memoRow } from '@renderer/lib/stableMemo'
 import { Button, StatusDot, StatusPill, Chip, Pill, Icon } from '@renderer/ui'
 import type { StatusVariant } from '@renderer/ui'
 import { AgentState, providerShort } from './AgentRow'
@@ -575,7 +576,7 @@ export interface InspectorProps {
   onWatch: () => void
 }
 
-export function Inspector({ agent, todo, configRev, onEditSetup, onEditMcp, onWatch }: InspectorProps): React.JSX.Element {
+function InspectorView({ agent, todo, configRev, onEditSetup, onEditMcp, onWatch }: InspectorProps): React.JSX.Element {
   // The SESSION card (Watch live, Open trace, All sessions) is shown in Basic too now,
   // so a restarted agent's PERSISTED prior transcript stays reachable (#5).
   return (
@@ -632,5 +633,9 @@ export function Inspector({ agent, todo, configRev, onEditSetup, onEditMcp, onWa
     </div>
   )
 }
+
+/** Memoised like AgentDetail: re-renders only when its own agent / TODO changes.
+ *  `todo` is rebuilt every render by useAgentTasks, so it is compared by value. */
+export const Inspector = memoRow(InspectorView, { displayName: 'Inspector', byValue: ['todo'] })
 
 export default Inspector

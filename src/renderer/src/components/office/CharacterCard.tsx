@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { memoRow } from '@renderer/lib/stableMemo'
 import { StatusPill, Chip, AgentAvatar, IconButton, Icon, ContextMenu, LeaderBadge } from '@renderer/ui'
 import type { StatusVariant } from '@renderer/ui'
 import { stateColor } from '@renderer/services/model'
@@ -157,7 +158,7 @@ function elapsedSince(since?: number): string {
 
 const noDiskUsage = async (): Promise<{ error: string }> => ({ error: 'Not available' })
 
-export function CharacterCard({
+function CharacterCardView({
   agent,
   selected,
   busy,
@@ -722,5 +723,11 @@ export function CharacterCard({
     </div>
   )
 }
+
+/** Memoised: a poll that changes one character re-renders only that card. Callback
+ *  props are proxied to the latest closure (lib/stableMemo), so OfficeView's inline
+ *  handlers stay current. Relies on officeService keeping unchanged OfficeAgent
+ *  objects identical across polls. */
+export const CharacterCard = memoRow(CharacterCardView, { displayName: 'CharacterCard' })
 
 export default CharacterCard

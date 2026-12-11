@@ -181,12 +181,14 @@ function createWindow(): void {
   // a fresh office-presence poll on regaining focus so nothing reads stale.
   const onFocusChange = (focused: boolean): void => {
     windowFocused = focused
+    updateScanBackground()
     broadcast('window:focus', focused)
     if (focused) void refreshOfficePresence()
     scheduleOfficePoll()
   }
   mainWindow.on('focus', () => onFocusChange(true))
   mainWindow.on('blur', () => onFocusChange(false))
+  for (const ev of ['show', 'hide', 'minimize', 'restore'] as const) mainWindow.on(ev as any, updateScanBackground)
   // Closing the window must NOT SIGKILL every running agent. If loops are active,
   // hide to the tray and keep them running; the user quits explicitly from the
   // tray (or the in-app Quit) which sets isQuitting.
@@ -423,6 +425,14 @@ function startOfficePolling(): void {
 const IDLE_THRESHOLD_S = 45
 const IDLE_POLL_MS = 6000
 let _idleWatch: NodeJS.Timeout | null = null
+/** Tell the agent manager whether anyone is looking, so its shared /proc scan can
+ *  age longer (30 s instead of 6 s) while the window is hidden, minimized,
+ *  unfocused or the system is idle. Force-fresh scans are unaffected. */
+function updateScanBackground(): void {
+  const w = mainWindow
+  const hidden = !w || w.isDestroyed() || !w.isVisible() || w.isMinimized()
+  manager.setBackground(hidden || !windowFocused || windowIdle)
+}
 function startIdleWatch(): void {
   if (_idleWatch) return
   const tick = (): void => {
@@ -430,6 +440,7 @@ function startIdleWatch(): void {
     try { idle = powerMonitor.getSystemIdleTime() >= IDLE_THRESHOLD_S } catch { idle = false }
     if (idle !== windowIdle) {
       windowIdle = idle
+      updateScanBackground()
       broadcast('window:idle', idle)
       if (!idle) void refreshOfficePresence() // someone's back — refresh now
       scheduleOfficePoll()

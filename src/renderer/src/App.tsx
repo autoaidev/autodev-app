@@ -19,6 +19,7 @@ import { AppActionsProvider, useAppActions } from '@renderer/services/appActions
 import { ensureHostedOfficeListener } from '@renderer/services/hostedOffice'
 import { HelpPanel } from '@renderer/components/help/HelpPanel'
 import { MAIN_NAV, SETTINGS_NAV, type NavId } from './nav'
+import { LAYER_CHANGE_EVENT } from './lib/visibility'
 
 /**
  * AutoDev redesign v2 — the app shell / router.
@@ -151,6 +152,30 @@ export default function App(): JSX.Element {
     active
       ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }
       : { display: 'none' }
+  // The Office layer is the heaviest DOM (cards, events rail, terminals). Hidden
+  // with display:none, every return to it rebuilt its whole layout (~90 ms of style
+  // + layout per visit). Instead it always sits absolutely over the content area and
+  // an inactive one is skipped with content-visibility:hidden, which keeps its
+  // layout cached, so switching back only repaints. visibility:hidden +
+  // pointer-events:none keep it out of hit-testing, focus and the a11y tree.
+  const officeLayer = (active: boolean): React.CSSProperties =>
+    active
+      ? { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }
+      : {
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
+          contentVisibility: 'hidden',
+          visibility: 'hidden',
+          pointerEvents: 'none'
+        }
+  // Tell self-detecting children (ChatTab) that a layer was shown/hidden: an
+  // IntersectionObserver is not guaranteed to fire on a content-visibility toggle.
+  useEffect(() => {
+    window.dispatchEvent(new Event(LAYER_CHANGE_EVENT))
+  }, [nav])
 
   // Chrome for the content-only screens. The inner flex:1 wrapper gives each view
   // a definite box to fill under the 34+46px chrome (their roots use height:100%
@@ -195,6 +220,8 @@ export default function App(): JSX.Element {
         display: 'flex',
         flexDirection: 'column',
         minHeight: 0,
+        // Containing block for the absolutely-stacked Office layer.
+        position: 'relative',
         background: 'var(--bg-0)'
       }}
     >
@@ -222,7 +249,7 @@ export default function App(): JSX.Element {
       )}
       {/* Content-only screens get the shell from here; kept mounted for keep-alive. */}
       {opened.has('office') && (
-        <div style={layer(nav === 'office')}>
+        <div style={officeLayer(nav === 'office')} aria-hidden={nav !== 'office' || undefined}>
           <ErrorBoundary resetKey={nav} label="Office">
             {contentShell(<OfficeView visible={nav === 'office'} />)}
           </ErrorBoundary>

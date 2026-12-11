@@ -82,6 +82,7 @@ import {
   type RawOfficeAgent
 } from '../components/office/officeTypes'
 import * as termRegistry from './termRegistry'
+import { agentEqual, reuseUnchanged } from './officeAgentEqual'
 import { leaderFirst, isLeaderRow } from '../lib/leader'
 import { isWindowActive } from './windowFocus'
 
@@ -279,23 +280,6 @@ function officeMetaEqual(a: OfficeMetaEntry[], b: OfficeMetaEntry[]): boolean {
   return true
 }
 
-/** Shallow field-equality for one character (avoid re-render on identical polls). */
-function agentEqual(a: OfficeAgent, b: OfficeAgent): boolean {
-  return (
-    a.id === b.id &&
-    a.name === b.name &&
-    a.slug === b.slug &&
-    a.status === b.status &&
-    a.online === b.online &&
-    a.provider === b.provider &&
-    a.model === b.model &&
-    a.office === b.office &&
-    a.officeSlug === b.officeSlug &&
-    a.avatarUrl === b.avatarUrl &&
-    a.color === b.color &&
-    !!a.isLeader === !!b.isLeader
-  )
-}
 function agentsEqual(a: OfficeAgent[], b: OfficeAgent[]): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (!agentEqual(a[i], b[i])) return false
@@ -359,7 +343,7 @@ async function applyAgents(raw: RawOfficeAgent[], meta?: OfficeMetaEntry[]): Pro
 
   // Fold optimistic (not-yet-polled) characters into the stored list so their
   // pending cards persist across polls until reconciled above.
-  const finalAgents = mergeOptimistic(merged)
+  const finalAgents = reuseUnchanged(mergeOptimistic(merged), state.agents)
   // Adopt the authoritative office list when this fetch carried one (a failed
   // /api/offices leaves `meta` undefined → keep the last-known list).
   const nextMeta = meta ?? state.officeMeta

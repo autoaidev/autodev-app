@@ -9,6 +9,7 @@ import { useAttachments } from './useAttachments'
 import './ChatTab.css'
 import './markdown.css'
 import { formatHourMinute } from '@renderer/lib/dateFormat'
+import { LAYER_CHANGE_EVENT, isShown } from '@renderer/lib/visibility'
 
 /**
  * ChatTab (redesign screen 2f — the agent detail "Chat" sub-tab).
@@ -81,12 +82,20 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
-    const compute = (): void => setOnScreen(!document.hidden && el.offsetParent !== null)
+    // checkVisibility also sees a content-visibility:hidden / visibility:hidden
+    // ancestor (the kept-alive Office layer), which offsetParent does not.
+    const compute = (): void => setOnScreen(!document.hidden && isShown(el))
     compute()
     const io = new IntersectionObserver(() => compute())
     io.observe(el)
+    const onLayer = (): void => { requestAnimationFrame(compute) }
     document.addEventListener('visibilitychange', compute)
-    return () => { io.disconnect(); document.removeEventListener('visibilitychange', compute) }
+    window.addEventListener(LAYER_CHANGE_EVENT, onLayer)
+    return () => {
+      io.disconnect()
+      document.removeEventListener('visibilitychange', compute)
+      window.removeEventListener(LAYER_CHANGE_EVENT, onLayer)
+    }
   }, [])
 
   // Clear the half-typed message (and any stale send error) when the agent changes.

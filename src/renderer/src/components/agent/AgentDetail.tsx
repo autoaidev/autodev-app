@@ -1,4 +1,5 @@
 import React from 'react'
+import { memoRow } from '@renderer/lib/stableMemo'
 import { SegmentedTabs, Button, StatusPill, StatusDot, Icon, AgentAvatar, ProviderChip } from '@renderer/ui'
 import {
   AgentState,
@@ -173,7 +174,7 @@ export interface AgentDetailProps {
   onMenu: (e: React.MouseEvent, agent: AgentState) => void
 }
 
-export function AgentDetail({
+function AgentDetailView({
   agent,
   livePaths,
   taskCount,
@@ -613,5 +614,10 @@ export function AgentDetail({
     </div>
   )
 }
+
+/** Memoised: another agent's update no longer re-renders the selected agent's
+ *  detail pane (tabs, modals, composer). Callback props are proxied to the latest
+ *  closure (lib/stableMemo); `taskCount` is compared by value. */
+export const AgentDetail = memoRow(AgentDetailView, { displayName: 'AgentDetail', byValue: ['taskCount'] })
 
 export default AgentDetail

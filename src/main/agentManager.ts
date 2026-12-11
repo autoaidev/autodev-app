@@ -13,7 +13,12 @@ import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
 import { latestOutputSnapshot } from './tailRead'
+import { readdir as readdirAsync } from 'fs/promises'
+import { ProcScanner, sameCandidates, matchCandidates, type ProcCandidate, type ExtCandidate } from './procScan'
 import { buildPresenceIndex, lookupPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
+
+/** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
+type ProcScanResult = { at: number; extCandidates: ExtCandidate[]; loops: DiscoveredLoop[] }
 
 // Activity is defined (and unit-tested) in the pure ./hookActivity module; re-export
 // it here so existing `import { Activity } from './agentManager'` sites keep working.
@@ -724,7 +729,26 @@ export class AgentManager extends EventEmitter {
    *  `extCandidates` = every `autodev … start` process with a READABLE cwd (the
    *  loose predicate _externalPids used); `loops` = the strict `…/autodev(.js) start
    *  <dir>` discovery set. */
-  private _scanCache: { at: number; extCandidates: Array<{ pid: number; cwd: string; cwdReal: string }>; loops: DiscoveredLoop[] } | null = null
+  private _scanCache: ProcScanResult | null = null
+  /** Monotonic scan sequence: a result is installed only if no newer scan landed. */
+  private _scanSeq = 0
+  private _scanCacheSeq = 0
+  private _scanInflight: Promise<void> | null = null
+  private _background = false
+  /** Incremental /proc walker: remembers non-candidate pids so a steady-state scan
+   *  only probes new pids + the few loop candidates (see procScan.ts). */
+  private _procScannerInst: ProcScanner | null = null
+  private get _procScanner(): ProcScanner {
+    return (this._procScannerInst ??= new ProcScanner(
+      {
+        readdir: (d) => readdirSync(d),
+        readdirAsync: (d) => readdirAsync(d),
+        readFile: (p) => readFileSync(p, 'utf8'),
+        readlink: (p) => readlinkSync(p)
+      },
+      AgentManager._RUNNER_COMMS
+    ))
+  }
   /** Shared-scan + per-path external-pid cache lifetime. Kept ≥ the renderer's
    *  local-loops poll interval (localLoopsService POLL_MS, currently 5s) so that an
    *  on-cadence poll does not force a fresh /proc walk every tick — the poll pauses
@@ -732,6 +756,8 @@ export class AgentManager extends EventEmitter {
    *  caches coalesce repeated reads. Force-fresh callers (stop / restart takeover /
    *  wait-for-exit / dispose) pass `fresh=true` to bypass them. */
   private static readonly PROC_SCAN_CACHE_MS = 6000
+  /** Scan TTL while the window is in the background (see setBackground). */
+  private static readonly PROC_SCAN_BACKGROUND_MS = 30_000
   private static readonly EXT_PID_CACHE_MS = 6000
   /** comm (process name, ≤15 chars) prefixes that could run an `autodev … start`
    *  loop — a node/provider runner or a bare launcher. Used as a CHEAP pre-filter
@@ -839,68 +865,109 @@ export class AgentManager extends EventEmitter {
    * a real loop is never dropped. `fresh` bypasses the cache (force-fresh callers).
    * Linux-only; callers guard the platform before relying on the result.
    */
-  private _scanProc(fresh = false): { at: number; extCandidates: Array<{ pid: number; cwd: string; cwdReal: string }>; loops: DiscoveredLoop[] } {
+  private _scanProc(fresh = false): ProcScanResult {
     const now = Date.now()
-    if (!fresh && this._scanCache && now - this._scanCache.at < AgentManager.PROC_SCAN_CACHE_MS) return this._scanCache
+    if (fresh || !this._scanCache) return this._scanProcSync()
+    // Stale-while-revalidate: a non-fresh reader never blocks on a walk. When the
+    // cache has aged past the TTL, serve it and refresh in the background (the
+    // /proc listing runs off the main thread). If the refresh finds a different
+    // set of loops, _applyScan pushes agentUpdated for every tracked workspace whose
+    // external pid changed, so the UI corrects itself without waiting for a poll.
+    const ttl = this._background ? AgentManager.PROC_SCAN_BACKGROUND_MS : AgentManager.PROC_SCAN_CACHE_MS
+    if (now - this._scanCache.at >= ttl) this._refreshScanAsync()
+    return this._scanCache
+  }
+
+  /** Synchronous scan: first use and force-fresh callers (stop / restart takeover /
+   *  wait-for-exit / workspace move) that must see /proc as it is right now. */
+  private _scanProcSync(): ProcScanResult {
+    const seq = ++this._scanSeq
+    const at = Date.now()
+    const result = this._buildScan(process.platform === 'linux' ? this._procScanner.scan(at) : [], at)
+    this._applyScan(result, seq)
+    return result
+  }
+
+  private _refreshScanAsync(): void {
+    if (this._scanInflight || this._disposing || process.platform !== 'linux') return
+    const seq = ++this._scanSeq
+    const at = Date.now()
+    this._scanInflight = this._procScanner.scanAsync(at)
+      .then((cands) => { if (!this._disposing) this._applyScan(this._buildScan(cands, at), seq) })
+      .catch(() => { /* keep the last good scan */ })
+      .finally(() => { this._scanInflight = null })
+  }
+
+  /** Install a scan result unless a NEWER scan already landed (a sync fresh scan can
+   *  overtake an in-flight async one), then notify paths whose external pid moved. */
+  private _applyScan(next: ProcScanResult, seq: number): void {
+    if (seq < this._scanCacheSeq) return
+    const prev = this._scanCache
+    this._scanCache = next
+    this._scanCacheSeq = seq
+    if (!prev || sameCandidates(prev.extCandidates, next.extCandidates)) return
+    // Loop set changed. Drop the per-path memo and push a fresh state for each
+    // tracked workspace whose match changed (a loop started/stopped outside the app).
+    this._extPidCache.clear()
+    for (const p of this._paths) {
+      let target = p
+      try { target = realpathSync(p) } catch { /* use raw */ }
+      const was = matchCandidates(prev.extCandidates, p, target)
+      const now = matchCandidates(next.extCandidates, p, target)
+      if (was === now) continue
+      try { this.emit('agentUpdated', this.readState(p)) } catch { /* ignore */ }
+    }
+  }
+
+  /** Turn raw /proc candidates into the two consumer views (see _scanCache). */
+  private _buildScan(cands: ProcCandidate[], at: number): ProcScanResult {
     const extCandidates: Array<{ pid: number; cwd: string; cwdReal: string }> = []
     const byPath = new Map<string, DiscoveredLoop>()
     const selfUid = typeof process.getuid === 'function' ? process.getuid() : undefined
-    try {
-      for (const ent of readdirSync('/proc')) {
-        if (!/^\d+$/.test(ent)) continue
-        // Cheap pre-filter: skip processes whose name can't be a loop runner BEFORE
-        // reading the larger cmdline. Unreadable comm → don't skip (stay correct).
-        try {
-          const comm = readFileSync(`/proc/${ent}/comm`, 'utf8').trim().toLowerCase()
-          if (comm && !AgentManager._RUNNER_COMMS.has(comm)) continue
-        } catch { /* unreadable comm — fall through to the cmdline check */ }
-        let raw: string
-        try { raw = readFileSync(`/proc/${ent}/cmdline`, 'utf8') } catch { continue }
-        const joined = raw.replace(/\0/g, ' ')
-        const isAutodevStart = /autodev/.test(joined) && /\bstart\b/.test(joined)
-        if (!isAutodevStart) continue
-        const pid = parseInt(ent, 10)
-        // Loose (external-pid) membership: an autodev+start process with a readable
-        // cwd. The office-presence / readState path matches these by workspace cwd.
-        let cwd: string | undefined
-        try { cwd = readlinkSync(`/proc/${ent}/cwd`) } catch { /* cross-user / gone */ }
-        if (cwd) {
-          let cwdReal = cwd
-          try { cwdReal = realpathSync(cwd) } catch { /* use raw */ }
-          extCandidates.push({ pid, cwd, cwdReal })
-        }
-        // Strict (discovery) membership: `…/autodev(.js)` IMMEDIATELY followed by
-        // `start`, then the first non-flag arg is the workspace dir.
-        const args = raw.split('\0').filter(Boolean)
-        const si = args.findIndex((a, i) => a === 'start' && i > 0 && /(?:^|[\\/])autodev(?:\.js)?$/.test(args[i - 1]))
-        if (si < 0) continue
-        let dir: string | undefined
-        for (let i = si + 1; i < args.length; i++) { if (!args[i].startsWith('-')) { dir = args[i]; break } }
-        if (!dir) continue
-        let abs = dir
-        try { abs = realpathSync(dir) } catch { /* cross-user / gone — use raw */ }
-        if (byPath.has(abs)) continue
-        const settings = this._readJson(join(dir, '.autodev', 'settings.json'))
-        const slug = this._endpointSlug(settings?.wsUrl) || settings?.agentId || basename(dir)
-        const presence = lookupPresence(this._officeOnline, { agentId: settings?.agentId, slug, officeSlug: basename(dirname(dir)) })
-        const ownerUid = this._procUid(ent)
-        const owner: { ownerUid?: number; ownerUser?: string; foreign?: boolean } = {}
-        if (ownerUid !== undefined) {
-          owner.ownerUid = ownerUid
-          owner.foreign = selfUid !== undefined && ownerUid !== selfUid
-          owner.ownerUser = owner.foreign ? this._uidToUser(ownerUid) : userInfo().username
-        }
-        byPath.set(abs, {
-          path: abs,
-          officeAgentSlug: slug || undefined,
-          officeAgentId: presence?.agentId,
-          ...owner
-        })
+    for (const c of cands) {
+      const ent = String(c.pid)
+      // Loose (external-pid) membership: an autodev+start process with a readable
+      // cwd. The office-presence / readState path matches these by workspace cwd.
+      if (c.cwd) {
+        let cwdReal = c.cwd
+        try { cwdReal = realpathSync(c.cwd) } catch { /* use raw */ }
+        extCandidates.push({ pid: c.pid, cwd: c.cwd, cwdReal })
       }
-    } catch { /* /proc unreadable — degrade to an empty scan */ }
-    this._scanCache = { at: now, extCandidates, loops: [...byPath.values()] }
-    return this._scanCache
+      // Strict (discovery) membership: `…/autodev(.js)` IMMEDIATELY followed by
+      // `start`, then the first non-flag arg is the workspace dir.
+      const args = c.cmdline.split('\0').filter(Boolean)
+      const si = args.findIndex((a, i) => a === 'start' && i > 0 && /(?:^|[\\/])autodev(?:\.js)?$/.test(args[i - 1]))
+      if (si < 0) continue
+      let dir: string | undefined
+      for (let i = si + 1; i < args.length; i++) { if (!args[i].startsWith('-')) { dir = args[i]; break } }
+      if (!dir) continue
+      let abs = dir
+      try { abs = realpathSync(dir) } catch { /* cross-user / gone — use raw */ }
+      if (byPath.has(abs)) continue
+      const settings = this._readJson(join(dir, '.autodev', 'settings.json'))
+      const slug = this._endpointSlug(settings?.wsUrl) || settings?.agentId || basename(dir)
+      const presence = lookupPresence(this._officeOnline, { agentId: settings?.agentId, slug, officeSlug: basename(dirname(dir)) })
+      const ownerUid = this._procUid(ent)
+      const owner: { ownerUid?: number; ownerUser?: string; foreign?: boolean } = {}
+      if (ownerUid !== undefined) {
+        owner.ownerUid = ownerUid
+        owner.foreign = selfUid !== undefined && ownerUid !== selfUid
+        owner.ownerUser = owner.foreign ? this._uidToUser(ownerUid) : userInfo().username
+      }
+      byPath.set(abs, {
+        path: abs,
+        officeAgentSlug: slug || undefined,
+        officeAgentId: presence?.agentId,
+        ...owner
+      })
+    }
+    return { at, extCandidates, loops: [...byPath.values()] }
   }
+
+  /** Window/presence hint from the main process: while nobody is looking (window
+   *  hidden, minimized, unfocused, or the system idle) the shared /proc scan may age
+   *  longer before a background refresh. Force-fresh callers are unaffected. */
+  setBackground(background: boolean): void { this._background = !!background }
 
   /**
    * Discover same-host autodev loops that are NOT in the agents registry (Part A
