@@ -1,3 +1,4 @@
+import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
 import { app, safeStorage } from 'electron'
 import { join, resolve, sep } from 'path'
 import { homedir } from 'os'
@@ -10,7 +11,7 @@ import { humanizeFetchError } from './netError'
 // NOTE: appSettings imports DEFAULT_OFFICE_BASE from this module; the dependency
 // is only ever used inside function bodies (never at module top level) on both
 // sides, so the cycle resolves before either is called.
-import { getOfficeBaseUrl, getCozempicAutoInit, getResetSessionEveryNTurns, getSkillSyncByDefault, getMcpSyncByDefault } from './appSettings'
+import { getOfficeBaseUrl, getCozempicAutoInit, getResetSessionEveryNTurns, getSkillSyncByDefault, getMcpSyncByDefault, getDefaultProvider } from './appSettings'
 import { markGrokFolderTrusted } from './grokTrust'
 import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider } from './operateCommand'
@@ -246,25 +247,6 @@ function officeMcpServer(key: string, url: string, fileBrowser = false): Record<
     return { type: 'stdio', command: cmd, args: [cli, 'mcp-operate', '--key', key, '--url', url, ...fb], env }
   }
   return { type: 'stdio', command: 'npx', args: ['-y', 'autodev-cli', 'mcp-operate', '--key', key, '--url', url, ...fb] }
-}
-
-/** Normalize an office provider to a VALID `autodev start -p <id>` provider id.
- *  The pixel-office stores the FAMILY name ("grok" / "claude"), but the CLI only
- *  accepts the full id ("grok-tui" / "claude-cli") — passing the bare family gives
- *  `Unknown provider "grok"` and the loop exits code=1 immediately. This is what
- *  every spawned loop hit. Maps family → the -tui/-cli id; passes a full id through. */
-function toAutodevProvider(provider?: string): string {
-  const p = String(provider ?? '').toLowerCase()
-  const VALID = new Set(['claude-cli', 'claude-tui', 'copilot-cli', 'copilot-sdk', 'opencode-cli', 'opencode-sdk', 'grok-cli', 'grok-tui', 'grok-acp'])
-  if (VALID.has(p)) return p
-  // Only a BARE/unknown grok family falls back to grok-tui. An explicit variant
-  // (grok-cli / grok-acp) is a VALID id handled above and must NOT be coerced —
-  // coercing grok-acp here would silently downgrade the persistent ACP session.
-  if (p.startsWith('grok')) return 'grok-tui'
-  if (p.startsWith('claude')) return 'claude-cli'
-  if (p.startsWith('opencode')) return 'opencode-cli'
-  if (p.startsWith('copilot')) return 'copilot-cli'
-  return 'claude-cli'
 }
 
 /**
@@ -1458,6 +1440,9 @@ export class PixelOfficeClient {
 
   async operate(officeSlug: string, agentId: string, agentSlug: string, provider = ''): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string } | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
+    // A character with no runner of its own operates on the user's default runner
+    // (Settings → Default runner & model); unset → '' = the historic claude TUI.
+    provider = resolveOperateProvider(provider, getDefaultProvider())
     try {
       let creds: any
       try {
@@ -1829,7 +1814,10 @@ export class PixelOfficeClient {
         const name = String(a.name ?? agentSlug)
         // Normalize the office provider ("grok"/"claude") to the CLI's -p id
         // ("grok-tui"/"claude-cli") — the loop rejects the bare family name.
-        const provider = toAutodevProvider(overrideMap.get(agentId) ?? String(a.provider ?? 'claude'))
+        // Runner: row override > the character's own provider > the user's default
+        // runner (Settings → Default runner & model) > built-in claude-cli. Same
+        // precedence as the CLI's `autodev office` (runnerDefaults.ts).
+        const provider = resolveSpawnProvider({ override: overrideMap.get(agentId), agent: a.provider != null ? String(a.provider) : '', userDefault: getDefaultProvider() }).provider
         // The shared resolver sanitizes each server-controlled path segment and
         // confirms the scratch dir stays inside its workspace root before any write.
         // OFFICE GENERATION: a brand-new office is created under the configured

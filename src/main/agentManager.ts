@@ -8,7 +8,8 @@ import { app } from 'electron'
 import { resolveCliJs, nodeRunner } from './cli'
 import { killTree } from './killTree'
 import { reapGrokLeader } from './leaderStop'
-import { getAlwaysOpenSessions } from './appSettings'
+import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
+import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
 
@@ -1431,7 +1432,14 @@ export class AgentManager extends EventEmitter {
     if (!cliJs) return { error: 'autodev CLI not found. Set AUTODEV_CLI_JS or place autodev-cli beside the app.' }
     const { cmd, baseEnv } = nodeRunner()
     const args = [cliJs, 'start', path]
-    if (provider) args.push('-p', provider)
+    // No runner given and the workspace has none of its own → the user's default
+    // runner (Settings → Default runner & model), passed explicitly so the launch
+    // never depends on the ~/.autodev/config.json mirror having landed. Same result
+    // the CLI would resolve itself; unset default → no -p (CLI built-in, as before).
+    // The MODEL is deliberately NOT passed: a --model flag would outrank the
+    // workspace's own <family>Model — the CLI resolves the default model at run time.
+    const runner = String(provider ?? '').trim() || (this._ownProvider(path) === null ? this._effectiveProvider(path) : '')
+    if (runner) args.push('-p', runner)
     // Fresh start clears any prior crash/pause state so a restart reads clean.
     this._lastExit.delete(path)
     this._streamState.delete(path)
@@ -1447,7 +1455,7 @@ export class AgentManager extends EventEmitter {
     // `autodev leader-stop` on every full teardown (see stop/disposeAll), so it
     // never leaks. When the toggle is OFF (or non-grok) the var is absent → the
     // CLI's default no-leader behavior, byte-for-byte unchanged.
-    const leaderEnv = this._leaderMode(path, provider) ? { AUTODEV_GROK_LEADER: '1' } : {}
+    const leaderEnv = this._leaderMode(path, runner || provider) ? { AUTODEV_GROK_LEADER: '1' } : {}
     // AUTODEV_WORKSPACE_ROOT: the effective workspace root (custom or default), so
     // anything the loop spawns that resolves `<root>/<office-slug>` agrees with
     // the app's resolver (workspaceRoot.ts) — same value mirrored into the CLI's
@@ -1544,11 +1552,29 @@ export class AgentManager extends EventEmitter {
    * agents use the leader+keepalive daemon, so this scopes every leader decision.
    */
   private _isGrokWorkspace(path: string, providerHint?: string): boolean {
-    const hint = String(providerHint ?? '').trim().toLowerCase()
-    if (hint) return hint.startsWith('grok')
+    return this._effectiveProvider(path, providerHint).toLowerCase().startsWith('grok')
+  }
+
+  /**
+   * The runner this workspace's loop actually launches on — the CLI's precedence
+   * (autodev-cli core/runnerDefaults): explicit hint (the `-p` start() passes) >
+   * the workspace's OWN `.autodev/settings.json` `provider` (present = explicit,
+   * exactly like the CLI's hasExplicitSetting) > the user's default runner
+   * (Settings → Default runner & model, a valid id only) > '' (the CLI built-in).
+   * Without the default fallback a no-provider workspace would launch on a grok
+   * default yet be treated as non-grok here (no leader env, wrong stop shape).
+   */
+  private _ownProvider(path: string): string | null {
     const s = this._readJson(join(path, '.autodev', 'settings.json'))
-    const p = String(s?.provider ?? '').trim().toLowerCase()
-    return p.startsWith('grok')
+    return s && Object.prototype.hasOwnProperty.call(s, 'provider') ? String(s.provider ?? '').trim() : null
+  }
+
+  private _effectiveProvider(path: string, providerHint?: string): string {
+    const hint = String(providerHint ?? '').trim()
+    if (hint) return hint
+    const own = this._ownProvider(path)
+    if (own) return own
+    return resolveOperateProvider('', getDefaultProvider())
   }
 
   /**

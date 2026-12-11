@@ -219,6 +219,18 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   //    already have a repo. Mirrors window.api.addAgent, which supports exactly this. ──
   const [existingFolder, setExistingFolder] = useState('')
   const [existingProvider, setExistingProvider] = useState('claude-tui')
+  // Pre-select the global default runner (Settings → Default runner & model) for the
+  // add-an-existing-folder path too; unset keeps the 'claude-tui' initial state.
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      try {
+        const st = (await window.api.getSettings()) as { defaultProvider?: string }
+        if (live && typeof st?.defaultProvider === 'string' && st.defaultProvider) setExistingProvider(st.defaultProvider)
+      } catch { /* keep the 'claude-tui' fallback */ }
+    })()
+    return () => { live = false }
+  }, [])
   const [addingExisting, setAddingExisting] = useState(false)
   const [existingMsg, setExistingMsg] = useState('')
   const [existingErr, setExistingErr] = useState('')

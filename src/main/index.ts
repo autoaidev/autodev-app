@@ -1,3 +1,4 @@
+import { resolveOperateProvider } from './runnerDefaults'
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
 import { join, isAbsolute } from 'path'
 import { AgentManager } from './agentManager'
@@ -516,6 +517,23 @@ ipcMain.handle('models:list', async (): Promise<ModelCatalog> => {
   if (gen) { _modelCatalog = gen; return gen }
   return []
 })
+// The runner list for Settings → Default runner & model, from the bundled CLI's
+// `autodev providers --json` (the CLI's real PROVIDERS map + install / sign-in
+// status on this machine + the CLI-side defaults). NOT cached: status changes the
+// moment the user installs a CLI or signs in, and the picker has a Re-check button.
+// An older bundled CLI without the command → {error}; the renderer then falls back
+// to its static provider list with status "unknown".
+ipcMain.handle('providers:list', async (): Promise<{ providers: unknown[]; defaults?: unknown } | { error: string }> => {
+  try {
+    const r = await manager.runCli(['providers', '--json'])
+    const out = r.stdout.trim()
+    if (r.code === 0 && out.startsWith('{')) {
+      const parsed = JSON.parse(out) as { providers?: unknown[]; defaults?: unknown }
+      if (Array.isArray(parsed.providers)) return { providers: parsed.providers, defaults: parsed.defaults }
+    }
+    return { error: (r.stderr || r.stdout || 'The bundled CLI could not list runners.').trim().slice(0, 300) }
+  } catch (e) { return { error: String((e as Error)?.message ?? e) } }
+})
 // The pickable MCP catalog (`autodev mcp catalog --json`) — the single source of
 // truth for the app's default/bulk/per-agent MCP pickers. STATIC per CLI version,
 // so cache after the first successful read; if the live CLI run fails, fall back
@@ -689,7 +707,9 @@ ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string
     try {
       manager.registerOperate(cwd, {
         name: name || agentSlug || agentId,
-        provider: provider || undefined,
+        // The EFFECTIVE runner (character's own, else the default runner) so the
+        // Agents-tab row shows what actually launched.
+        provider: resolveOperateProvider(provider, appSettings.getDefaultProvider()) || undefined,
         officeSlug,
         officeAgentSlug: agentSlug || agentId,
         officeAgentId: agentId
@@ -1191,6 +1211,9 @@ app.whenReady().then(() => {
   // Resolver config (custom/legacy roots) + CLI mirror, then finish any move a
   // crash/quit interrupted — before the window lists offices.
   try { appSettings.applyWorkspaceRootSettings({ startup: true }) } catch { /* default root */ }
+  // Re-assert the default runner/model into the CLI config (never strips a value
+  // the user set from a terminal) so bundled + terminal loops resolve the same default.
+  try { appSettings.applyRunnerDefaultsMirror({ startup: true }) } catch { /* best effort */ }
   createWindow()
   createTray()
   // Finish any move a crash/quit interrupted — after the window exists, async.

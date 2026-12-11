@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Modal, Button, ProviderChip } from '@renderer/ui'
 import { ModelSelect } from '@renderer/components/ModelSelect'
 import { PROVIDER_FAMILIES, providerAccent, type ProviderFamily } from '@renderer/services/identity'
-import { useDefaultModels, defaultModelFor } from '@renderer/lib/providers'
+import { useDefaultModels, defaultModelFor, vendorOf } from '@renderer/lib/providers'
 import * as officeService from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 
@@ -98,10 +98,36 @@ export function AddCharacterModal({
   // ref so the office's 8s roster poll — which re-supplies `existingCount`/`defaults`
   // while the modal is open — can't reset a half-typed character.
   const seeded = useRef(false)
+  // The user's default runner (Settings → Default runner & model), e.g. `grok-acp`.
+  // '' = not set → the historic Claude pre-selection.
+  const [defaultRunner, setDefaultRunner] = useState('')
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    void (async () => {
+      try {
+        const st = (await window.api.getSettings()) as { defaultProvider?: string }
+        const id = typeof st?.defaultProvider === 'string' ? st.defaultProvider.trim() : ''
+        if (!live) return
+        setDefaultRunner(id)
+        // Pre-select the default runner's family — unless the user already picked one.
+        const fam = vendorOf(id) as ProviderFamily
+        if (id && (PROVIDER_FAMILIES as string[]).includes(fam) && !familyTouched.current) {
+          setFamily(fam)
+          if (!modelTouchedRef.current) setModel(defaultModelFor(defaults, fam))
+        }
+      } catch { /* keep the Claude pre-selection */ }
+    })()
+    return () => { live = false }
+  }, [open, defaults])
+  const familyTouched = useRef(false)
+  const modelTouchedRef = useRef(false)
   useEffect(() => {
     if (!open) { seeded.current = false; return }
     if (seeded.current) return
     seeded.current = true
+    familyTouched.current = false
+    modelTouchedRef.current = false
     setMode('one')
     setName('')
     setFamily('claude')
@@ -118,6 +144,7 @@ export function AddCharacterModal({
   // On a provider switch, re-seed the model from that vendor's house default unless
   // the user already typed one (a grok id must never carry into a claude character).
   const onFamily = (fam: ProviderFamily): void => {
+    familyTouched.current = true
     setFamily(fam)
     if (!modelTouched) setModel(defaultModelFor(defaults, fam))
   }
@@ -150,7 +177,11 @@ export function AddCharacterModal({
       // grok runs two ways — default a NEW grok character to the persistent ACP runner
       // (grok-acp) rather than the bare family (which would operate as TUI); every other
       // family stores its bare family (the runner, where it has one, is chosen later).
-      const providerId = family === 'grok' ? 'grok-acp' : family
+      // When the chosen family IS the default runner's family, store that exact runner
+      // (e.g. `claude-cli`, `grok-cli`) so the character launches on the default.
+      const providerId = defaultRunner && vendorOf(defaultRunner) === family
+        ? defaultRunner
+        : family === 'grok' ? 'grok-acp' : family
       const r = await officeService.updateCharacter(created.id, { provider: providerId, model })
       if ('error' in r) {
         // The character exists — only the engine write failed; surface it but still
@@ -341,7 +372,7 @@ export function AddCharacterModal({
       {/* MODEL */}
       <div style={{ marginBottom: 16 }}>
         <span style={label}>Model</span>
-        <ModelSelect vendor={family} value={model} onChange={(v) => { setModel(v); setModelTouched(true) }} />
+        <ModelSelect vendor={family} value={model} onChange={(v) => { setModel(v); setModelTouched(true); modelTouchedRef.current = true }} />
         <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 6 }}>
           Leave as Provider default to use the engine&rsquo;s own model.
         </div>

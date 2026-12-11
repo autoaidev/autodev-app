@@ -28,6 +28,18 @@ export interface McpDetectApp {
 }
 
 /** One provider family's model catalog (mirrors main/index.ts + `autodev models`). */
+/** One runner as `autodev providers --json` reports it (existence-only auth probe). */
+export interface RunnerStatus {
+  id: string
+  label: string
+  family: string
+  runMode: string
+  bin: string
+  installed: boolean
+  auth: 'signed-in' | 'signed-out' | 'unknown'
+  hint: string
+  internal?: boolean
+}
 export interface ModelCatalogEntry {
   family: string
   default: string
@@ -261,6 +273,10 @@ const api = {
   // model-catalog.json shipped with the CLI, so this is populated even offline;
   // returns [] only when no bundled CLI/catalog is present at all.
   listModels: (): Promise<ModelCatalogEntry[]> => ipcRenderer.invoke('models:list'),
+  // Runners from the bundled CLI (`autodev providers --json`): the CLI's real provider
+  // list + install / sign-in status on this machine + the CLI-side defaults.
+  listProviders: (): Promise<{ providers: RunnerStatus[]; defaults?: { provider: string | null; models: Record<string, string> } } | { error: string }> =>
+    ipcRenderer.invoke('providers:list'),
   exportTrace: (path: string, output: string): Promise<{ ok: true; output: string; note?: string } | { error: string }> => ipcRenderer.invoke('agent:exportTrace', path, output),
   cliCheck: () => ipcRenderer.invoke('cli:check'),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),

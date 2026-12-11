@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Pill, StatusDot, InfoTip, Icon, IconButton } from '@renderer/ui'
 import {
   PROVIDER_GROUPS,
+  ALL_PROVIDER_IDS,
   providerLabel,
   providerAuthFor,
+  runModeLabel,
   vendorOf,
   fetchDefaultModels
 } from '@renderer/lib/providers'
@@ -67,7 +69,7 @@ type SectionId =
 const NAV_ALL: { id: SectionId; label: string; advancedOnly?: boolean }[] = [
   { id: 'general', label: 'General' },
   { id: 'providers', label: 'Providers' },
-  { id: 'default-models', label: 'Default models' },
+  { id: 'default-models', label: 'Default runner & model' },
   { id: 'pixel-office', label: 'Pixel Office' },
   { id: 'mcp', label: 'MCP servers' },
   { id: 'storage', label: 'Storage & logs' },
@@ -132,6 +134,31 @@ type KeyUsage = Awaited<ReturnType<typeof window.api.officeKeyUsage>>[number]
 type KeyUsageLimit = KeyUsage['limits'][number]
 
 type AgentLite = { path: string; name: string }
+
+// One runner as the bundled CLI reports it (`autodev providers --json`), derived
+// from the exposed IPC signature so it can never drift from preload.
+type RunnerStatus = Extract<Awaited<ReturnType<typeof window.api.listProviders>>, { providers: unknown }>['providers'][number]
+
+/** The vendor display name for a family, in PROVIDER_GROUPS order ('Grok', 'Claude', …). */
+const FAMILY_ORDER: { family: string; label: string }[] = PROVIDER_GROUPS.map((g) => ({ family: vendorOf(g.options[0].id), label: g.vendor }))
+
+/** Plain-words machine status for a runner — drives the option suffix + the status line. */
+function runnerState(r: RunnerStatus | undefined): { tone: 'ok' | 'warn' | 'bad' | 'muted'; text: string; suffix: string } {
+  if (!r) return { tone: 'muted', text: '', suffix: '' }
+  if (!r.installed) return { tone: 'bad', text: `Not installed on this computer. ${r.hint || ''}`.trim(), suffix: ' · not installed' }
+  if (r.auth === 'signed-out') return { tone: 'warn', text: `Installed, but not signed in. ${r.hint || ''}`.trim(), suffix: ' · needs sign-in' }
+  if (r.auth === 'signed-in') return { tone: 'ok', text: 'Installed and signed in.', suffix: '' }
+  return { tone: 'muted', text: `Installed. Sign-in can't be checked from here — if an agent asks you to log in, run \`${providerAuthFor(r.id).cmd}\`.`, suffix: '' }
+}
+const TONE_COLOR = { ok: 'var(--st-running)', warn: 'var(--st-needsyou)', bad: 'var(--st-error)', muted: 'var(--tx-4)' } as const
+/** Render `code` spans in a hint line (the CLI hints quote commands in backticks). */
+function withCode(text: string): React.ReactNode {
+  return text.split('`').map((part, i) =>
+    i % 2 ? <code key={i} style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, padding: '0 3px', borderRadius: 3, background: 'var(--bg-input)', color: 'var(--tx-2)' }}>{part}</code> : part
+  )
+}
+/** Display order of a provider id inside its family (app's PROVIDER_GROUPS order; unknown last). */
+const ID_ORDER = new Map(ALL_PROVIDER_IDS.map((id, i) => [id, i]))
 
 /** severity → bar colour, with a pct-based fallback when the deployer sent none. */
 function sevColor(sev?: string, pct?: number): string {
@@ -265,9 +292,40 @@ export function SettingsView2(): JSX.Element {
   // --- Global default provider — a single provider id (e.g. `claude-tui`,
   // `grok-acp`) the new-agent/office spawn flows pre-select. '' / unset falls back
   // to 'claude-tui' at each seed point. A UI seed only; existing agents are untouched.
-  const [defaultProvider, setDefaultProvider] = useState('claude-tui')
+  // '' = NOT SET: every flow keeps its historic built-in (Claude), byte-for-byte as
+  // before. Also mirrored into ~/.autodev/config.json by main so the CLI loops agree.
+  const [defaultProvider, setDefaultProvider] = useState('')
   const [defaultProviderSaved, setDefaultProviderSaved] = useState(false)
   const defaultProviderTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Failure feedback AT the runner/model controls (never silent).
+  const [runnerErr, setRunnerErr] = useState<{ at: 'runner' | 'model'; text: string } | null>(null)
+  // The runner list from the bundled CLI (`autodev providers --json`): its REAL
+  // provider map + installed / signed-in on this machine. null = loading.
+  const [runners, setRunners] = useState<RunnerStatus[] | null>(null)
+  const [runnersNote, setRunnersNote] = useState('')
+  const [runnersChecking, setRunnersChecking] = useState(false)
+  const loadRunners = useCallback(async () => {
+    setRunnersChecking(true)
+    try {
+      const r = await window.api.listProviders?.()
+      if (r && 'providers' in r && Array.isArray(r.providers) && r.providers.length) {
+        setRunners(r.providers.filter((p) => !p.internal))
+        setRunnersNote('')
+      } else {
+        // Older bundled CLI / CLI error: still offer every runner the app knows, but
+        // say plainly that install/sign-in couldn't be checked.
+        setRunners(ALL_PROVIDER_IDS.map((id) => ({ id, label: providerLabel(id), family: vendorOf(id), runMode: runModeLabel(id), bin: '', installed: true, auth: 'unknown' as const, hint: '' })))
+        setRunnersNote(`Couldn't check which runners are installed${r && 'error' in r && r.error ? ` (${r.error})` : ''}.`)
+      }
+    } catch (e) {
+      setRunners(ALL_PROVIDER_IDS.map((id) => ({ id, label: providerLabel(id), family: vendorOf(id), runMode: runModeLabel(id), bin: '', installed: true, auth: 'unknown' as const, hint: '' })))
+      setRunnersNote(`Couldn't check which runners are installed (${String((e as Error)?.message ?? e)}).`)
+    } finally {
+      setRunnersChecking(false)
+    }
+  }, [])
+  useEffect(() => { void loadRunners() }, [loadRunners])
+  const [otherModelsOpen, setOtherModelsOpen] = useState(false)
 
   // --- REAL, live connection signal for the Pixel Office card header ----------
   const [status, setStatus] = useState<OfficeStatus | null>(null)
@@ -537,16 +595,21 @@ export function SettingsView2(): JSX.Element {
     }
   }, [])
 
-  // Persist the global default provider — optimistic, then persist + flash Saved.
+  // Persist the global default provider — optimistic, then persist + flash Saved;
+  // a failed write reverts and says why right under the picker.
   const saveDefaultProvider = useCallback(async (id: string) => {
-    setDefaultProvider(id)
+    let prev = ''
+    setDefaultProvider((p) => { prev = p; return id })
+    setRunnerErr(null)
     try {
-      await window.api.setSettings({ defaultProvider: id })
+      const r = await window.api.setSettings({ defaultProvider: id })
+      if (r && 'error' in r) throw new Error(r.error)
       setDefaultProviderSaved(true)
       if (defaultProviderTimer.current) clearTimeout(defaultProviderTimer.current)
       defaultProviderTimer.current = setTimeout(() => setDefaultProviderSaved(false), 1600)
-    } catch {
-      /* a failed write leaves the optimistic value; the next open re-reads truth */
+    } catch (e) {
+      setDefaultProvider(prev)
+      setRunnerErr({ at: 'runner', text: `Couldn't save the default runner — ${String((e as Error)?.message ?? e)}` })
     }
   }, [])
 
@@ -558,13 +621,16 @@ export function SettingsView2(): JSX.Element {
       else delete next[vendor]
       return next
     })
+    setRunnerErr(null)
     try {
-      await window.api.setSettings({ defaultModels: { [vendor]: id.trim() } })
+      const r = await window.api.setSettings({ defaultModels: { [vendor]: id.trim() } })
+      if (r && 'error' in r) throw new Error(r.error)
       setSavedVendor(vendor)
       if (savedTimer.current) clearTimeout(savedTimer.current)
       savedTimer.current = setTimeout(() => setSavedVendor((v) => (v === vendor ? null : v)), 1600)
-    } catch {
-      /* a failed write leaves the optimistic value; the next open re-reads truth */
+    } catch (e) {
+      setRunnerErr({ at: 'model', text: `Couldn't save the default model — ${String((e as Error)?.message ?? e)}` })
+      void fetchDefaultModels().then(setDefaultModels) // re-read truth
     }
   }, [])
 
@@ -1499,81 +1565,172 @@ export function SettingsView2(): JSX.Element {
             </div>
           </Section>
 
-          {/* ── Default models (#8) ────────────────────────────────────── */}
+          {/* ── Default runner & model ─────────────────────────────────── */}
           <Section
             id="default-models"
             innerRef={setRef('default-models')}
-            title="Default models"
-            subtitle="A house model per provider, pre-selected when you create a new agent (single-agent Setup, Make-app teams, and add-a-folder). Leave a provider on “Provider default” to let it pick its own. Existing agents are unaffected — and you can still override the model per agent."
+            title="Default runner & model"
+            subtitle="Used for new agents and offices unless an agent has its own runner."
           >
-            {/* Global default provider — seeds the provider picker in every new-agent
-                / office spawn flow (still editable per agent). Above the per-provider
-                model rows so "which engine" is chosen before "which model". */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: 18,
-                padding: '0 0 14px',
-                borderBottom: '1px solid var(--bd-2)'
-              }}
-            >
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={S.rowLabel}>
-                  Default provider for new agents
-                  {defaultProviderSaved && (
-                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
-                      Saved <Icon name="check" size={9} strokeWidth={2} />
-                    </span>
-                  )}
-                </div>
-                <div style={S.rowDesc}>Pre-selected when you create an office or add an agent — still editable per agent.</div>
-              </div>
-              <div style={{ width: 240, flexShrink: 0, position: 'relative' }}>
-                <select
-                  className="sv2-select"
-                  aria-label="Default provider for new agents"
-                  value={defaultProvider}
-                  onChange={(e) => void saveDefaultProvider(e.target.value)}
-                  style={S.select}
-                >
-                  {PROVIDER_GROUPS.map((g) => <optgroup key={g.vendor} label={g.vendor}>{g.options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</optgroup>)}
-                </select>
-                <span style={S.selectCaret}>
-                  <Icon name="chevron" size={13} />
+            {(() => {
+              const list = runners ?? []
+              const current = list.find((r) => r.id === defaultProvider)
+              const st = runnerState(current)
+              const fam = defaultProvider ? vendorOf(defaultProvider) : ''
+              const famLabel = FAMILY_ORDER.find((f) => f.family === fam)?.label ?? fam
+              // Group the CLI's runners by family, in the app's canonical vendor order
+              // (unknown families last, in CLI order).
+              const fams = [...FAMILY_ORDER.map((f) => f.family), ...list.map((r) => r.family).filter((f) => !FAMILY_ORDER.some((x) => x.family === f))]
+                .filter((f, i, a) => a.indexOf(f) === i)
+              const groups = fams
+                .map((f) => ({
+                  family: f,
+                  label: FAMILY_ORDER.find((x) => x.family === f)?.label ?? f,
+                  items: list.filter((r) => r.family === f).sort((a, b) => (ID_ORDER.get(a.id) ?? 99) - (ID_ORDER.get(b.id) ?? 99))
+                }))
+                .filter((g) => g.items.length)
+              const otherVendors = DEFAULT_MODEL_VENDORS.filter((v) => v.key !== fam)
+              const otherSet = otherVendors.filter((v) => (defaultModels[v.key] ?? '').trim()).length
+              const savedChip = (
+                <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                  Saved <Icon name="check" size={9} strokeWidth={2} />
                 </span>
-              </div>
-            </div>
-            {DEFAULT_MODEL_VENDORS.map((v, i) => (
-              <div
-                key={v.key}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 18,
-                  padding: '14px 0',
-                  borderBottom: i === DEFAULT_MODEL_VENDORS.length - 1 ? 'none' : '1px solid var(--bd-2)'
-                }}
-              >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={S.rowLabel}>{v.label}</div>
-                  <div style={S.rowDesc}>Pre-selected for new {v.label} agents.</div>
-                </div>
-                <div style={{ width: 240, flexShrink: 0 }}>
-                  <ModelSelect
-                    compact
-                    vendor={v.key}
-                    value={defaultModels[v.key] ?? ''}
-                    onChange={(id) => void saveDefaultModel(v.key, id)}
-                  />
-                  {savedVendor === v.key && (
-                    <div style={{ marginTop: 5, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
-                      Saved <Icon name="check" size={9} strokeWidth={2} />
+              )
+              return (
+                <>
+                  {/* RUNNER */}
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '0 0 14px', borderBottom: '1px solid var(--bd-2)' }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={S.rowLabel}>
+                        Runner
+                        {defaultProviderSaved && savedChip}
+                      </div>
+                      <div style={S.rowDesc}>
+                        Which engine runs your agents. Grok ACP, for example, keeps one warm Grok session alive between tasks.
+                      </div>
                     </div>
-                  )}
-                </div>
-              </div>
-            ))}
+                    <div style={{ width: 300, flexShrink: 0 }}>
+                      <div style={{ position: 'relative' }}>
+                        <select
+                          className="sv2-select"
+                          aria-label="Default runner"
+                          value={defaultProvider}
+                          disabled={runners === null}
+                          onChange={(e) => void saveDefaultProvider(e.target.value)}
+                          style={S.select}
+                        >
+                          <option value="">Not set — Claude, as before</option>
+                          {defaultProvider && !list.some((r) => r.id === defaultProvider) && (
+                            <option value={defaultProvider}>{providerLabel(defaultProvider)} — not available in this CLI</option>
+                          )}
+                          {groups.map((g) => (
+                            <optgroup key={g.family} label={g.label}>
+                              {g.items.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {providerLabel(r.id) !== r.id ? providerLabel(r.id) : r.label}
+                                  {runnerState(r).suffix}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                        <span style={S.selectCaret}>
+                          <Icon name="chevron" size={13} />
+                        </span>
+                      </div>
+                      {/* Status AT the control: installed / signed in / how to fix. */}
+                      <div
+                        role="status"
+                        style={{ marginTop: 6, display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 10.5, lineHeight: 1.45, color: defaultProvider ? TONE_COLOR[st.tone] : 'var(--tx-4)' }}
+                      >
+                        {runners === null ? (
+                          <span>Checking which runners are installed…</span>
+                        ) : defaultProvider ? (
+                          <>
+                            <span aria-hidden style={{ marginTop: 4, width: 6, height: 6, borderRadius: 3, flexShrink: 0, background: TONE_COLOR[st.tone] }} />
+                            <span style={{ flex: 1 }}>{withCode(st.text)}</span>
+                          </>
+                        ) : (
+                          <span>Nothing set — each flow keeps its built-in Claude runner.</span>
+                        )}
+                      </div>
+                      {runnersNote && <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--st-needsyou)', lineHeight: 1.45 }}>{runnersNote}</div>}
+                      {runnerErr?.at === 'runner' && <div role="alert" style={{ marginTop: 4, fontSize: 11, color: 'var(--st-error)', lineHeight: 1.45 }}>{runnerErr.text}</div>}
+                      <button
+                        type="button"
+                        onClick={() => void loadRunners()}
+                        disabled={runnersChecking}
+                        style={{ marginTop: 5, padding: 0, background: 'none', border: 'none', color: 'var(--accent)', fontSize: 10.5, cursor: runnersChecking ? 'default' : 'pointer', opacity: runnersChecking ? 0.6 : 1 }}
+                      >
+                        {runnersChecking ? 'Checking…' : 'Re-check installed runners'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* MODEL for the chosen runner */}
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderBottom: '1px solid var(--bd-2)' }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={S.rowLabel}>
+                        Model{fam ? ` for ${famLabel}` : ''}
+                        {fam && savedVendor === fam && savedChip}
+                      </div>
+                      <div style={S.rowDesc}>
+                        {fam
+                          ? <>Only {famLabel} models are listed. “Provider default” lets the runner pick its own; choose “Custom…” to type any model id.</>
+                          : 'Pick a runner first — a model belongs to a runner.'}
+                      </div>
+                    </div>
+                    <div style={{ width: 300, flexShrink: 0 }}>
+                      {fam ? (
+                        <ModelSelect compact vendor={fam} value={defaultModels[fam] ?? ''} onChange={(id) => void saveDefaultModel(fam, id)} />
+                      ) : (
+                        <div style={{ ...S.select, color: 'var(--tx-5)', cursor: 'default' }}>Provider default</div>
+                      )}
+                      {runnerErr?.at === 'model' && <div role="alert" style={{ marginTop: 6, fontSize: 11, color: 'var(--st-error)', lineHeight: 1.45 }}>{runnerErr.text}</div>}
+                    </div>
+                  </div>
+
+
+                  {/* Other families' default models — still honoured for agents on those runners. */}
+                  <div style={{ paddingTop: 12 }}>
+                    <button
+                      type="button"
+                      aria-expanded={otherModelsOpen}
+                      onClick={() => setOtherModelsOpen((o) => !o)}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: 0, background: 'none', border: 'none', color: 'var(--tx-3)', fontSize: 11.5, cursor: 'pointer' }}
+                    >
+                      <span style={{ display: 'inline-flex', transform: otherModelsOpen ? 'rotate(0deg)' : 'rotate(-90deg)', transition: 'transform 120ms' }}>
+                        <Icon name="chevron" size={12} />
+                      </span>
+                      Default models for other runners{otherSet ? ` (${otherSet} set)` : ''}
+                    </button>
+                    {otherModelsOpen && (
+                      <div style={{ marginTop: 4 }}>
+                        <div style={{ ...S.rowDesc, marginTop: 0, marginBottom: 2 }}>
+                          Used when an agent runs on one of these runners but has no model of its own.
+                        </div>
+                        {otherVendors.map((v, i) => (
+                          <div
+                            key={v.key}
+                            style={{ display: 'flex', alignItems: 'center', gap: 18, padding: '12px 0', borderBottom: i === otherVendors.length - 1 ? 'none' : '1px solid var(--bd-2)' }}
+                          >
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={S.rowLabel}>
+                                {v.label}
+                                {savedVendor === v.key && savedChip}
+                              </div>
+                            </div>
+                            <div style={{ width: 300, flexShrink: 0 }}>
+                              <ModelSelect compact vendor={v.key} value={defaultModels[v.key] ?? ''} onChange={(id) => void saveDefaultModel(v.key, id)} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )
+            })()}
           </Section>
 
           {/* ── Pixel Office (REAL, wired) ─────────────────────────────── */}

@@ -24,6 +24,7 @@ import { join } from 'path'
 import { existsSync, readFileSync, writeFileSync, chmodSync } from 'fs'
 import { isSecureBaseUrl } from './officeSanitize'
 import { DEFAULT_OFFICE_BASE } from './pixelOffice'
+import { mirrorCliRunnerDefaults } from './runnerDefaults'
 import { configureWorkspaceRoots, mirrorCliWorkspaceRoots, DEFAULT_WORKSPACE_ROOT, samePath, getCustomWorkspaceRoot, getLegacyWorkspaceRoots as resolvedLegacyRoots, listOfficesIn } from './workspaceRoot'
 
 type ThemePref = 'system' | 'dark' | 'light'
@@ -114,6 +115,15 @@ export function setDefaultProvider(id: string): string {
   else delete next.defaultProvider
   persist(next)
   return getDefaultProvider()
+}
+
+/**
+ * Mirror the default runner + per-vendor default models into ~/.autodev/config.json
+ * (runnerDefaults.mirrorCliRunnerDefaults). At startup it only (re)asserts what the
+ * app has — never removes a default set from a terminal (`autodev defaults`).
+ */
+export function applyRunnerDefaultsMirror(opts: { startup?: boolean } = {}): boolean {
+  return mirrorCliRunnerDefaults({ provider: getDefaultProvider(), models: getDefaultModels() }, { keepUnset: !!opts.startup })
 }
 
 /** The default-MCP seed list (a fresh copy; `[]` when none configured). */
@@ -363,6 +373,11 @@ export function updateSettings(
     if ('defaultProvider' in patch) {
       setDefaultProvider(patch.defaultProvider ?? '')
     }
+    // Default runner/model are RUN-TIME defaults too (not only UI seeds): mirror them
+    // into the CLI config so loops — bundled or a terminal `autodev office` — use them
+    // for agents with no runner/model of their own. Explicit change → keys removed
+    // when cleared.
+    if ('defaultModels' in patch || 'defaultProvider' in patch) applyRunnerDefaultsMirror()
     if ('defaultMcp' in patch && Array.isArray(patch.defaultMcp)) {
       setDefaultMcp(patch.defaultMcp)
     }
