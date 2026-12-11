@@ -1,5 +1,5 @@
 import React from 'react'
-import { AgentAvatar, Button, Icon, ProviderChip } from '@renderer/ui'
+import { AgentAvatar, Button, Icon, ProviderChip, LeaderBadge } from '@renderer/ui'
 import { OfficeAgent, ChatMessage } from './officeTypes'
 import { ChatTab } from '@renderer/components/agent/ChatTab'
 import { AgentStream } from './AgentStream'
@@ -102,8 +102,8 @@ function ChatListRow({
         textAlign: 'left',
         padding: '9px 10px',
         borderRadius: 'var(--r-card)',
-        border: '1px solid transparent',
-        background: selected ? 'var(--bg-accent-soft)' : hover ? 'var(--bg-hover)' : 'transparent',
+        border: `1px solid ${agent.isLeader && !selected ? 'var(--leader-bd)' : 'transparent'}`,
+        background: selected ? 'var(--bg-accent-soft)' : hover ? 'var(--bg-hover)' : agent.isLeader ? 'var(--leader-wash)' : 'transparent',
         boxShadow: selected ? 'inset 0 0 0 1px var(--bd-accent)' : undefined,
         cursor: 'pointer',
         outline: 'none',
@@ -138,6 +138,7 @@ function ChatListRow({
           >
             {agent.name}
           </span>
+          {agent.isLeader && <LeaderBadge />}
           {time && (
             <span style={{ flex: 'none', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>{time}</span>
           )}

@@ -103,6 +103,15 @@
   --grad-cta-hover: linear-gradient(180deg, #5aa8ff 0%, #7d88ff 100%);
   --depth-cta: inset 0 1px 0 rgba(255, 255, 255, .22), 0 2px 8px rgba(60, 90, 200, .38);
   --accent-warm: #e8a05a;       /* warm secondary accent so blue isn't the only color */
+  /* ----- TEAM LEADER: the office's main agent. Built on the warm accent (not the
+   * reserved needs-you amber, so a leader never reads as "waiting on you") and
+   * matching pixel-office's amber ★ Leader pill. Aliases resolve per theme on
+   * <html>, so the light block only needs its darker ink. ----- */
+  --leader: var(--accent-warm);
+  --leader-ink: #f2b97c;        /* badge text — AA on the leader tint */
+  --leader-tint: color-mix(in srgb, var(--accent-warm) 16%, transparent);
+  --leader-bd: color-mix(in srgb, var(--accent-warm) 55%, transparent);
+  --leader-wash: color-mix(in srgb, var(--accent-warm) 6%, transparent);
 
   /* ----- PER-PROVIDER ACCENTS — hue answers "which tool". claude coral · grok
    * violet · opencode teal · copilot magenta. ----- */
@@ -425,6 +434,7 @@
   --grad-cta-hover: linear-gradient(180deg, #1d4ed8 0%, #4338ca 100%);
   --depth-cta: inset 0 1px 0 rgba(255, 255, 255, .3), 0 2px 6px rgba(37, 99, 235, .28);
   --accent-warm: #c2751f;
+  --leader-ink: #8a4d0f;        /* darker warm ink — AA on white + the leader tint */
 
   /* per-provider — hue kept identifiable, ink darkened for AA on white tints. The
    * tints are SOLID pale washes of each brand hue (parity with the status tint

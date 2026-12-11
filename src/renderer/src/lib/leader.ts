@@ -46,3 +46,21 @@ export function trimKeepingLeader<T>(rows: readonly T[], n: number, isLeader: (r
   }
   return out
 }
+
+/**
+ * Leader-first ordering for every list of office agents (Office grid, Chat
+ * sidebar, Room, Fleet, the Agents rail, spawned-office tabs, the Make-app
+ * roster). The leader row(s) move to the top; every other row keeps its existing
+ * relative order, and so do the leaders among themselves (a cross-office list can
+ * hold one leader per office). Stable and non-mutating: always returns a new
+ * array, and a list with no leader comes back in the same order.
+ */
+export function leaderFirst<T>(rows: readonly T[], isLeader: (row: T) => boolean): T[] {
+  const leaders: T[] = []
+  const rest: T[] = []
+  for (const r of rows) (isLeader(r) ? leaders : rest).push(r)
+  return leaders.length ? leaders.concat(rest) : rest
+}
+
+/** The common case: rows that carry an `isLeader` flag (office agents, AgentState). */
+export const isLeaderRow = (row: { isLeader?: boolean }): boolean => row.isLeader === true

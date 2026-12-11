@@ -19,6 +19,9 @@ export type { AgentAvatarProps, ProviderChipProps } from './AgentAvatar'
 export { Pill } from './Pill'
 export type { PillProps, PillVariant } from './Pill'
 
+export { LeaderBadge, LEADER_TITLE } from './LeaderBadge'
+export type { LeaderBadgeProps } from './LeaderBadge'
+
 export { StatusPill } from './StatusPill'
 export type { StatusPillProps, StatusVariant } from './StatusPill'
 

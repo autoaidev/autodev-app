@@ -4,6 +4,8 @@ import { Icon } from '@renderer/ui'
 import { TailPath } from '@renderer/components/TailPath'
 import { stripAnsi } from '@renderer/lib/ansi'
 import { runModeLabel } from '@renderer/lib/providers'
+import { leaderFirst } from '@renderer/lib/leader'
+import { LeaderBadge } from '@renderer/ui/LeaderBadge'
 
 /**
  * One open pane in the office view. Two kinds:
@@ -34,6 +36,8 @@ interface TerminalTabsProps {
   endedIds: Set<string>
   /** Agent ids currently online in the office — drives the per-tab live badge. */
   onlineAgentIds: Set<string>
+  /** Agent ids of team leaders — their tab sorts first and carries the ★ Leader badge. */
+  leaderAgentIds?: Set<string>
   /** Read the current log buffer for a tracked loop (keyed by workspace path). */
   getLog: (path: string) => string
   /** Subscribe to log-stream ticks; returns an unsubscribe. Shared, no re-subscribe. */
@@ -146,7 +150,7 @@ function saveAutoScroll(on: boolean): void {
 }
 
 export default function TerminalTabs({
-  terms, activeId, endedIds, onlineAgentIds, getLog, subscribeLog, onSelect, onClose, onExit
+  terms, activeId, endedIds, onlineAgentIds, leaderAgentIds, getLog, subscribeLog, onSelect, onClose, onExit
 }: TerminalTabsProps): JSX.Element {
   const active = terms.find((t) => t.id === activeId)
 
@@ -175,7 +179,9 @@ export default function TerminalTabs({
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       {/* Tab strip */}
       <div style={{ display: 'flex', overflowX: 'auto', borderBottom: '1px solid var(--border)', background: 'var(--surface-stage)' }}>
-        {terms.map((t) => {
+        {/* Leader's tab first; the panes below keep their own (mount) order so a
+            leader change never moves a live PTY's DOM node. */}
+        {leaderFirst(terms, (t) => !!leaderAgentIds?.has(t.agentId)).map((t) => {
           const isActive = t.id === activeId
           const ended = t.kind === 'pty' && endedIds.has(t.id)
           const online = onlineAgentIds.has(t.agentId)
@@ -196,6 +202,7 @@ export default function TerminalTabs({
               <span style={{ color: dotColor, fontSize: 10 }} title={ended ? 'ended' : online ? 'online (MCP)' : 'connecting…'}>{dot}</span>
               {t.kind === 'log' && <span title="Tracked loop — read-only log" style={{ fontSize: 10 }}>▸</span>}
               <span style={{ fontSize: 12, fontWeight: isActive ? 600 : 400 }}>{t.name.split(' · ')[0]}</span>
+              {leaderAgentIds?.has(t.agentId) && <LeaderBadge />}
               <button
                 title={t.kind === 'log'
                   ? 'Close this log view (the loop keeps running — stop it from the office header)'

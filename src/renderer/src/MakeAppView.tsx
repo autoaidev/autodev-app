@@ -3,14 +3,14 @@ import OfficeSelector from './OfficeSelector'
 import FileBrowserCheckbox from './FileBrowserCheckbox'
 import { SignInForm } from './components/office/SignInForm'
 import { useOfficeSelection, useLocalOffices, NEW_OFFICE } from './composables/useOfficeSelection'
-import { InfoTip, Button, Pill, Icon } from '@renderer/ui'
+import { InfoTip, Button, Pill, Icon, LeaderBadge } from '@renderer/ui'
 import { useAppActions } from '@renderer/services/appActions'
 import { useCliStatus } from '@renderer/services/cliStatus'
 import { useAgents } from '@renderer/services/agentStore'
 import { FreeSpaceText, ChangeFolderLink } from './components/office/OfficeTargetLine'
 import { samePath, joinPath, spaceWarning, spaceLevel, spaceColor, isWorkspaceFolderError, localizeHint, type OfficeTarget, type DiskSpace } from '@renderer/lib/workspace'
 import { PROVIDER_GROUPS, modelKeyFor, useModelCatalog, modelsForFamily, slugify, providerAuthFor, fetchDefaultModels, defaultModelFor } from '@renderer/lib/providers'
-import { defaultWithLeader, trimKeepingLeader, LEADER_HELP, type LeaderOutcome } from '@renderer/lib/leader'
+import { defaultWithLeader, trimKeepingLeader, leaderFirst, LEADER_HELP, type LeaderOutcome } from '@renderer/lib/leader'
 import { LeaderToggle } from './components/office/LeaderToggle'
 
 interface RosterAgent { id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; personality?: string; skills?: string[]; isLeader?: boolean }
@@ -846,11 +846,12 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
             {edits.length === 0 && <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', padding: 12, background: 'var(--bg-panel)', border: '1px solid var(--bd-card)', borderRadius: 'var(--r-card)' }}>{office ? 'No team was generated — you can still set it up in the browser.' : 'No team was generated.'}</div>}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {edits.map((a, i) => (
-                <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px', background: 'var(--bg-panel)', border: '1px solid var(--bd-card)', borderRadius: 'var(--r-card)' }}>
+              {/* Leader row first; `i` stays the row's real index into `edits` (patchEdit/key). */}
+              {leaderFirst(edits.map((a, i) => ({ a, i })), (r) => !!r.a.isLeader).map(({ a, i }) => (
+                <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px', background: a.isLeader ? 'linear-gradient(var(--leader-wash), var(--leader-wash)), var(--bg-panel)' : 'var(--bg-panel)', border: `1px solid ${a.isLeader ? 'var(--leader-bd)' : 'var(--bd-card)'}`, borderRadius: 'var(--r-card)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span title={a.role} style={{ width: 30, height: 30, flex: '0 0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6, fontSize: 16, background: `color-mix(in srgb, ${a.color || 'var(--swatch-fallback)'} 13%, transparent)`, border: `1px solid ${a.color || 'var(--swatch-fallback)'}` }}>{a.emoji || '🧑'}</span>
-                  {a.isLeader && <LeadChip />}
+                  {a.isLeader && <LeaderBadge title={`Team leader — ${LEADER_HELP}`} />}
                   <input className="makeapp-input" value={a.name} onChange={(e) => patchEdit(i, { name: e.target.value })} aria-label={`Agent ${i + 1} name`}
                     style={{ ...inp, margin: 0, flex: '1 1 140px', minWidth: 100 }} disabled={spawning} />
                   <select className="makeapp-input" value={a.provider}
@@ -1250,14 +1251,6 @@ const STEP_META = [
   { label: 'Spawn', hint: 'run locally' }
 ]
 const NODE = 28
-/** ★ Lead chip for the leader row in the roster. */
-function LeadChip(): JSX.Element {
-  return (
-    <span title={`Team leader — ${LEADER_HELP}`} style={{ flex: '0 0 auto', padding: '1px 7px', borderRadius: 'var(--r-chip)', background: 'var(--accent-tint)', border: '1px solid var(--accent)', color: 'var(--accent)', fontSize: 'var(--fs-micro)', fontWeight: 700, whiteSpace: 'nowrap' }}>
-      ★ Lead
-    </span>
-  )
-}
 
 function Steps({ current }: { current: number }): JSX.Element {
   return (

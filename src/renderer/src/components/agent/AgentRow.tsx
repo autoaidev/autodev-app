@@ -1,5 +1,5 @@
 import React from 'react'
-import { StatusDot, DotStatus, Icon, AgentAvatar } from '@renderer/ui'
+import { StatusDot, DotStatus, Icon, AgentAvatar, LeaderBadge } from '@renderer/ui'
 import { rowMeta, isDim, agentHeadline, needsUserAttention, isError, stateColor } from '@renderer/services/model'
 import { providerAccent } from '@renderer/services/identity'
 import type { AgentState, MetaTone } from '@renderer/services/model'
@@ -147,7 +147,9 @@ export function AgentRow({ agent, selected, checked, onSelect, onToggleCheck, mo
       ? 'var(--st-needsyou-wash)'
       : error
         ? 'var(--st-error-wash)'
-        : 'transparent'
+        : agent.isLeader
+          ? 'var(--leader-wash)'
+          : 'transparent'
   const boxShadow =
     `inset var(--spine-w) 0 0 ${spine}` + (selected ? ', inset 0 0 0 1px var(--bd-panel-sel)' : '')
 
@@ -234,6 +236,7 @@ export function AgentRow({ agent, selected, checked, onSelect, onToggleCheck, mo
           >
             {agentHeadline(agent)}
           </span>
+          {agent.isLeader && <LeaderBadge />}
         </div>
         {meta.text && (
           <div

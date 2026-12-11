@@ -64,6 +64,9 @@ export interface AgentState {
   officeAvatarUrl?: string
   /** The bound office character's identity color (e.g. '#00d4ff'). */
   officeColor?: string
+  /** The bound office character is its office's team leader (presence poll; undefined for
+   *  local, non-office agents — they have no leader). Lists sort it first + badge it. */
+  isLeader?: boolean
   /** This row is an office character being OPERATED locally (an interactive
    *  "Connect & operate" PTY in an app-owned office scratch dir), not a normal loop
    *  workspace. The Agents tab hides the destructive folder-delete Remove for these
@@ -480,6 +483,7 @@ export function agentEqual(a: AgentState, b: AgentState): boolean {
     a.officeAgentId === b.officeAgentId &&
     a.officeAvatarUrl === b.officeAvatarUrl &&
     a.officeColor === b.officeColor &&
-    a.officeOperate === b.officeOperate
+    a.officeOperate === b.officeOperate &&
+    !!a.isLeader === !!b.isLeader
   )
 }

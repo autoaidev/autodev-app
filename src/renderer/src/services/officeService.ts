@@ -82,6 +82,7 @@ import {
   type RawOfficeAgent
 } from '../components/office/officeTypes'
 import * as termRegistry from './termRegistry'
+import { leaderFirst, isLeaderRow } from '../lib/leader'
 import { isWindowActive } from './windowFocus'
 
 /* ------------------------------------------------------------------ config -- */
@@ -204,6 +205,11 @@ function foldOffices(agents: OfficeAgent[]): OfficeGroup[] {
     g.agents.push(a)
     if (a.online) g.onlineCount++
   }
+  // Leader first in every office: the grid, Chat sidebar, Room (avatars + default
+  // target), office-card ticks and the default focused character all read
+  // `group.agents`, so ordering it once here keeps them in step. Everyone else
+  // keeps the server's order.
+  for (const g of m.values()) g.agents = leaderFirst(g.agents, isLeaderRow)
   return [...m.values()]
 }
 

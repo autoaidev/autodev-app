@@ -3,7 +3,7 @@
 // (including the graceful 403 / 404 notes). Run: `npm test`
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { defaultWithLeader, trimKeepingLeader, leaderResultLine } from '../src/renderer/src/lib/leader.ts'
+import { defaultWithLeader, trimKeepingLeader, leaderResultLine, leaderFirst, isLeaderRow } from '../src/renderer/src/lib/leader.ts'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader } from '../src/main/officeLeader.ts'
 
 test('defaultWithLeader: ON for 2+, OFF for a single agent', () => {
@@ -95,4 +95,35 @@ test('Spawn office default: explicit choice > office.withLeader (non-null) > ros
   // The user flipped the switch → that wins over the office preference.
   assert.equal(defaultWithLeader({ explicit: true, officePref: false, teamSize: 4 }), true)
   assert.equal(defaultWithLeader({ explicit: false, officePref: true, teamSize: 4 }), false)
+})
+
+test('leaderFirst: the leader moves to the top, everyone else keeps their order', () => {
+  const rows = [{ n: 'a' }, { n: 'b' }, { n: 'Lead', isLeader: true }, { n: 'c' }]
+  assert.deepEqual(leaderFirst(rows, isLeaderRow).map((r) => r.n), ['Lead', 'a', 'b', 'c'])
+  // Already first → unchanged order.
+  assert.deepEqual(leaderFirst([rows[2], rows[0]], isLeaderRow).map((r) => r.n), ['Lead', 'a'])
+})
+
+test('leaderFirst: no leader keeps the order; never mutates; always a new array', () => {
+  const rows = [{ n: 'b' }, { n: 'a' }, { n: 'c', isLeader: false }]
+  const out = leaderFirst(rows, isLeaderRow)
+  assert.deepEqual(out.map((r) => r.n), ['b', 'a', 'c'])
+  assert.notEqual(out, rows)
+  const withLead = [{ n: 'x' }, { n: 'L', isLeader: true }]
+  leaderFirst(withLead, isLeaderRow)
+  assert.deepEqual(withLead.map((r) => r.n), ['x', 'L'])
+  assert.deepEqual(leaderFirst([], isLeaderRow), [])
+})
+
+test('leaderFirst: several leaders (one per office) stay in their relative order', () => {
+  const rows = [{ n: 'a' }, { n: 'L1', isLeader: true }, { n: 'b' }, { n: 'L2', isLeader: true }]
+  assert.deepEqual(leaderFirst(rows, isLeaderRow).map((r) => r.n), ['L1', 'L2', 'a', 'b'])
+})
+
+test('leaderFirst: custom predicate (e.g. a leader id set) and only strict true counts', () => {
+  const ids = new Set(['7'])
+  const tabs = [{ agentId: '3' }, { agentId: '7' }]
+  assert.deepEqual(leaderFirst(tabs, (t) => ids.has(t.agentId)).map((t) => t.agentId), ['7', '3'])
+  assert.equal(isLeaderRow({}), false)
+  assert.equal(isLeaderRow({ isLeader: true }), true)
 })

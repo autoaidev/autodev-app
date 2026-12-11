@@ -41,7 +41,7 @@ export function LeaderToggle({
     return (
       <div style={{ fontSize: fs, color: 'var(--tx-2)', lineHeight: 1.45 }}>
         <span title={LEADER_HELP}>
-          <span aria-hidden style={{ color: 'var(--accent)' }}>★</span> <strong>{keptName}</strong> {leadVerb}
+          <span aria-hidden style={{ color: 'var(--leader)' }}>★</span> <strong>{keptName}</strong> {leadVerb}
         </span>
         <span style={{ color: 'var(--tx-dim)' }}> · {LEADER_HELP}</span>
         {noteEl}

@@ -21,7 +21,7 @@ import '../agent/markdown.css'
  */
 export interface OfficeRoomProps {
   officeName: string
-  /** The office characters, in office order (agents[0] = the top/PM = default target). */
+  /** The office characters, leader first (agents[0] = the leader, else the top/PM = default target). */
   agents: OfficeAgent[]
   /** The merged, chronological, per-character-tagged room feed (officeService.useOfficeRoom). */
   entries: RoomEntry[]
@@ -72,7 +72,10 @@ export function OfficeRoom({
     for (const a of agents) m.set(a.slug, a)
     return m
   }, [agents])
+  // agents[0] is the team leader when the office has one (officeService orders
+  // leader-first), so the default target matches pixel-office's Room.
   const topAgent = agents[0]
+  const hasLeader = agents.some((a) => a.isLeader)
 
   // Resolve the effective target: an @mention in the draft wins, else the explicit
   // selection, else the top/PM character. Keeps a live "→ Name" truthful as you type.
@@ -133,7 +136,7 @@ export function OfficeRoom({
                 avatarColor={a.color}
                 online={a.online}
                 dim={!a.online}
-                title={a.name + (a.online ? '' : ' (offline)')}
+                title={a.name + (a.isLeader ? ' — ★ team leader' : '') + (a.online ? '' : ' (offline)')}
               />
             </div>
           ))}
@@ -226,7 +229,7 @@ export function OfficeRoom({
           >
             {agents.map((a, i) => (
               <option key={a.id} value={a.id}>
-                {a.name}{i === 0 ? ' (PM)' : ''}{a.online ? '' : ' · offline'}
+                {a.isLeader ? '★ ' : ''}{a.name}{a.isLeader ? ' (Leader)' : i === 0 && !hasLeader ? ' (PM)' : ''}{a.online ? '' : ' · offline'}
               </option>
             ))}
           </select>

@@ -19,6 +19,12 @@
 .fleet-row:hover {
   background: var(--bg-hover);
 }
+/* Team leader: a faint warm wash LAYERED over the zebra/hover colour (image only,
+   so hover still shows through). Declared before selected + the attention washes,
+   whose `background` shorthand resets the image — state always wins. */
+.fleet-row.is-leader {
+  background-image: linear-gradient(var(--leader-wash), var(--leader-wash));
+}
 /* Selected is UNMISTAKABLE: an accent-tinted fill + a full-height 4px accent
    spine. Wins over the zebra + hover at equal specificity (declared last). */
 .fleet-row.is-selected {

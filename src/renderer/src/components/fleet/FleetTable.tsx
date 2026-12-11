@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react'
-import { Icon, StatusPill, AgentAvatar, ProviderChip } from '@renderer/ui'
+import { Icon, StatusPill, AgentAvatar, ProviderChip, LeaderBadge } from '@renderer/ui'
 import { ModelSelect } from '@renderer/components/ModelSelect'
 import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
 import { useModelCatalog, effectiveModelDisplay, modelsForFamily, type ModelCatalogEntry } from '@renderer/lib/providers'
@@ -393,6 +393,7 @@ function FleetRow({
   const cls = [
     'fleet-row',
     selected ? 'is-selected' : '',
+    agent.isLeader ? 'is-leader' : '',
     tone === 'amber' ? 'wash-amber' : tone === 'red' ? 'wash-red' : ''
   ]
     .filter(Boolean)
@@ -442,19 +443,23 @@ function FleetRow({
           title={agent.name}
         />
         <div style={{ minWidth: 0 }}>
-          <div
-            style={{
-              fontFamily: 'var(--font-sans)',
-              fontSize: 'var(--fs-body)',
-              fontWeight: 600,
-              color: nameColor,
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-            title={agent.name}
-          >
-            {agentHeadline(agent)}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <div
+              style={{
+                fontFamily: 'var(--font-sans)',
+                fontSize: 'var(--fs-body)',
+                fontWeight: 600,
+                color: nameColor,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                minWidth: 0
+              }}
+              title={agent.name}
+            >
+              {agentHeadline(agent)}
+            </div>
+            {agent.isLeader && <LeaderBadge />}
           </div>
           {/* Provider chip + slug-hash sub-line — Basic-hidden: the avatar's provider
               ring already carries the tool, and the hash is machine noise. Advanced

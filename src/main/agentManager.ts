@@ -303,6 +303,9 @@ export interface AgentState {
   officeAvatarUrl?: string
   /** The office character's identity color (e.g. '#00d4ff'), from the presence poll. */
   officeColor?: string
+  /** The bound office character is its office's team leader (presence poll; undefined for
+   *  local, non-office agents — they have no leader). Lists sort it first + badge it. */
+  isLeader?: boolean
   /** This tracked row is an office character being OPERATED locally — an
    *  interactive "Connect & operate" PTY running in an app-owned office scratch
    *  dir (`<workspace root>/<office>/<agent>`, see workspaceRoot.ts), NOT a normal loop workspace. The Agents tab
@@ -419,7 +422,7 @@ export class AgentManager extends EventEmitter {
    * e.g. an mcp-operate bridge or a loop on a remote VM — instead of falsely
    * painting it "Stopped". Empty when no office is connected (⇒ purely local truth).
    */
-  private _officeOnline = new Map<string, { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string }>()
+  private _officeOnline = new Map<string, { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string; isLeader?: boolean }>()
   /**
    * Locally-operated office characters (Change 1), keyed by their office scratch
    * dir. Present ⇒ list()/readState() surface the character as a tracked, running
@@ -974,10 +977,10 @@ export class AgentManager extends EventEmitter {
    * be matched by whichever it carries. Returns whether anything actually changed
    * (so the caller can skip a redundant renderer refresh).
    */
-  setOfficeOnline(entries: Array<{ slug?: string; id?: string; online: boolean; status?: string; officeSlug?: string; avatarUrl?: string; color?: string }>): boolean {
-    const next = new Map<string, { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string }>()
+  setOfficeOnline(entries: Array<{ slug?: string; id?: string; online: boolean; status?: string; officeSlug?: string; avatarUrl?: string; color?: string; isLeader?: boolean }>): boolean {
+    const next = new Map<string, { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string; isLeader?: boolean }>()
     for (const e of entries) {
-      const v = { online: !!e.online, status: e.status, officeSlug: e.officeSlug, agentId: e.id, avatarUrl: e.avatarUrl, color: e.color }
+      const v = { online: !!e.online, status: e.status, officeSlug: e.officeSlug, agentId: e.id, avatarUrl: e.avatarUrl, color: e.color, isLeader: e.isLeader === true }
       if (e.slug) next.set(String(e.slug).toLowerCase(), v)
       if (e.id) next.set(String(e.id).toLowerCase(), v)
     }
@@ -986,7 +989,8 @@ export class AgentManager extends EventEmitter {
     if (!changed) {
       for (const [k, v] of next) {
         const prev = this._officeOnline.get(k)
-        if (!prev || prev.online !== v.online || prev.status !== v.status) { changed = true; break }
+        // A leader swap is a change too, so Fleet/Agents re-order + re-badge on this poll.
+        if (!prev || prev.online !== v.online || prev.status !== v.status || !!prev.isLeader !== v.isLeader) { changed = true; break }
       }
     }
     this._officeOnline = next
@@ -1012,7 +1016,7 @@ export class AgentManager extends EventEmitter {
     return 'idle'
   }
 
-  private _officePresence(wsUrl?: string, agentId?: string): { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string } | undefined {
+  private _officePresence(wsUrl?: string, agentId?: string): { online: boolean; status?: string; officeSlug?: string; agentId?: string; avatarUrl?: string; color?: string; isLeader?: boolean } | undefined {
     if (this._officeOnline.size === 0) return undefined
     const slug = this._endpointSlug(wsUrl)
     return (slug ? this._officeOnline.get(slug.toLowerCase()) : undefined)
@@ -1063,7 +1067,8 @@ export class AgentManager extends EventEmitter {
       officeSlug: op.officeSlug ?? presence?.officeSlug,
       officeAgentId: op.officeAgentId ?? presence?.agentId,
       officeAvatarUrl: presence?.avatarUrl,
-      officeColor: presence?.color
+      officeColor: presence?.color,
+      isLeader: presence?.isLeader === true || undefined
     }
   }
 
@@ -1199,6 +1204,8 @@ export class AgentManager extends EventEmitter {
       // undefined when offline), so an offline agent falls back to the monogram.
       officeAvatarUrl: presence?.avatarUrl,
       officeColor: presence?.color,
+      // The bound office character is its office's team leader (from the same presence poll).
+      isLeader: presence?.isLeader === true || undefined,
       authMessage,
       authProvider
     }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { StatusPill, Chip, AgentAvatar, IconButton, Icon, ContextMenu } from '@renderer/ui'
+import { StatusPill, Chip, AgentAvatar, IconButton, Icon, ContextMenu, LeaderBadge } from '@renderer/ui'
 import type { StatusVariant } from '@renderer/ui'
 import { stateColor } from '@renderer/services/model'
 import { isWindowActive } from '@renderer/services/windowFocus'
@@ -294,8 +294,10 @@ export function CharacterCard({
         // Lifted card (top-lit gradient + composite depth) that carries the PROVIDER
         // hue on its left edge even at rest / offline, so a stopped character is a
         // recognizable colored object rather than a dim grey tile.
-        background: 'var(--grad-card)',
-        border: `1px solid ${selected && connected ? 'var(--bd-panel-sel)' : 'var(--bd-card)'}`,
+        // The team leader gets a faint warm wash + warm hairline (theme tokens) so the
+        // main agent stands out at a glance; selection still wins the border.
+        background: agent.isLeader ? 'linear-gradient(var(--leader-wash), var(--leader-wash)), var(--grad-card)' : 'var(--grad-card)',
+        border: `1px solid ${selected && connected ? 'var(--bd-panel-sel)' : agent.isLeader ? 'var(--leader-bd)' : 'var(--bd-card)'}`,
         boxShadow: [
           `inset 3px 0 0 ${accent.fg}`,
           selected && connected ? 'inset 0 0 0 1px var(--accent)' : '',
@@ -357,9 +359,10 @@ export function CharacterCard({
             textOverflow: 'ellipsis'
           }}
         >
-          {agent.isLeader && <span title="Team leader — gets Room messages and hands tasks to the team" aria-label="Team leader" style={{ color: 'var(--accent)', marginRight: 4 }}>★</span>}
           {agent.name}
         </div>
+        {/* After the name (flex:none) so a long name truncates but the badge never does. */}
+        {agent.isLeader && <LeaderBadge />}
         </div>
         {/* ROW 2 — action controls on their own row so ROW 1's name is never clipped. */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end', flexWrap: 'wrap' }}>

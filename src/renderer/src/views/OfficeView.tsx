@@ -16,7 +16,7 @@ import { OfficeChat } from '../components/office/OfficeChat'
 import { SignInForm } from '../components/office/SignInForm'
 import { OfficeTargetLine, NewOfficeFolderHint, ChangeFolderLink } from '../components/office/OfficeTargetLine'
 import { isWorkspaceFolderError, localizeHint } from '../lib/workspace'
-import { defaultWithLeader, leaderResultLine } from '../lib/leader'
+import { defaultWithLeader, leaderResultLine, leaderFirst, isLeaderRow } from '../lib/leader'
 import { LeaderToggle } from '../components/office/LeaderToggle'
 import {
   OfficeAgent,
@@ -394,6 +394,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     () => new Set(office.agents.filter((a) => a.online).map((a) => a.id)),
     [office.agents]
   )
+  // Team leaders (one per office at most) — spawned-office tabs list theirs first + badge it.
+  const leaderAgentIds = useMemo(
+    () => new Set(office.agents.filter(isLeaderRow).map((a) => a.id)),
+    [office.agents]
+  )
 
   // Effective model as a friendly label for a character card (e.g. "Grok 4"), so a
   // set — or a just-applied bulk-set — model is confirmable in-app without reading
@@ -443,12 +448,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // order, then the rest in their existing order — pinning only lifts a card to the
   // top, it never reshuffles the groups. Used for the card grid and the Chat list so
   // the star state and the ordering can never disagree.
+  // The team leader stays above pinned cards: the list arrives leader-first from
+  // officeService, and pinning only reorders the rest.
   const orderedAgents = useMemo(() => {
     const list = selectedGroup?.agents ?? EMPTY_AGENTS
     if (!pinnedAgents.size) return list
     const pinnedList = list.filter((a) => pinnedAgents.has(a.id))
     if (!pinnedList.length) return list
-    return [...pinnedList, ...list.filter((a) => !pinnedAgents.has(a.id))]
+    return leaderFirst([...pinnedList, ...list.filter((a) => !pinnedAgents.has(a.id))], isLeaderRow)
   }, [selectedGroup, pinnedAgents])
 
   // Keep selection valid as the list changes.
@@ -1057,6 +1064,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           activeId={oActiveId}
           endedIds={endedIds as Set<string>}
           onlineAgentIds={onlineAgentIds}
+          leaderAgentIds={leaderAgentIds}
           getLog={getLog}
           subscribeLog={subscribeLog}
           onSelect={(id) => {

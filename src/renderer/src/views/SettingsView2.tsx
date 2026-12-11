@@ -14,6 +14,7 @@ import { ServerRow } from '@renderer/components/mcp/ServerRow'
 import { McpCatalogPicker } from '@renderer/components/mcp/McpCatalogPicker'
 import { summarize, type McpServerStatus } from '@renderer/components/mcp/mcpStatus'
 import { useDefaultMcp, saveDefaultMcp, CORE_BUILTIN_MCP, CORE_BUILTIN_IDS, type DefaultMcpEntry } from '@renderer/lib/mcp'
+import { leaderFirst, isLeaderRow } from '@renderer/lib/leader'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { useOfficeConnection } from '@renderer/services/officeService'
 import { useAgents } from '@renderer/services/agentStore'
@@ -135,7 +136,7 @@ interface OfficeStatus {
 type KeyUsage = Awaited<ReturnType<typeof window.api.officeKeyUsage>>[number]
 type KeyUsageLimit = KeyUsage['limits'][number]
 
-type AgentLite = { path: string; name: string }
+type AgentLite = { path: string; name: string; isLeader?: boolean }
 
 // One runner as the bundled CLI reports it (`autodev providers --json`), derived
 // from the exposed IPC signature so it can never drift from preload.
@@ -359,7 +360,8 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // (+ on agents:changed), which missed agents discovered by the 5 s poll (office
   // loops found in /proc emit no change event) and kept saying "no agents".
   const fleet = useAgents()
-  const agents = useMemo<AgentLite[]>(() => fleet.map((a) => ({ path: a.path, name: a.name })), [fleet])
+  // Office team leaders first (same order as the Fleet + Agents lists).
+  const agents = useMemo<AgentLite[]>(() => leaderFirst(fleet, isLeaderRow).map((a) => ({ path: a.path, name: a.name, isLeader: a.isLeader })), [fleet])
 
   // --- Editable DEFAULT MCP servers (seed for NEW agents) ---------------------
   // Mirrors "Default models": persisted app-side (app-settings.json defaultMcp),
@@ -1963,7 +1965,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     <option value="">Select an agent…</option>
                     {agents.map((a) => (
                       <option key={a.path} value={a.path}>
-                        {a.name || a.path}
+                        {a.isLeader ? '★ ' : ''}{a.name || a.path}{a.isLeader ? ' (Leader)' : ''}
                       </option>
                     ))}
                   </select>

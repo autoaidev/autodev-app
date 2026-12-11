@@ -13,6 +13,7 @@ import { FleetStatusBar, BulkVerb } from '@renderer/components/fleet/FleetStatus
 import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed, agentHeadline } from '@renderer/services/model'
 import { useAgents, getAgents, getElapsedMs, actions } from '@renderer/services/agentStore'
 import { modelKeyFor } from '@renderer/lib/providers'
+import { leaderFirst, isLeaderRow } from '@renderer/lib/leader'
 import { BulkModelModal } from '@renderer/modals/BulkModelModal'
 import { BulkMcpModal } from '@renderer/modals/BulkMcpModal'
 import { GrokSignInModal } from '@renderer/modals/GrokSignInModal'
@@ -102,11 +103,12 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
 
   /* ------------------------------- derived -------------------------------- */
 
-  // Attention first, then running, then idle; stable name order within a band.
+  // Office team leaders on top (the main agents), then attention, running, idle;
+  // stable name order within a band. Local agents have no leader → triage order.
   const sorted = useMemo(() => {
     const rank = (a: AgentState): number =>
       ATTENTION_STATES.has(a.activity) ? 0 : a.running ? 1 : 2
-    return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    return leaderFirst([...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)), isLeaderRow)
   }, [agents])
 
   // Applied filter for the table + status-bar count. Matches on agent name,

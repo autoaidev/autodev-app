@@ -23,6 +23,7 @@ import {
 import { useAppActions } from '@renderer/services/appActions'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { useModelCatalog, modelLabel } from '@renderer/lib/providers'
+import { leaderFirst, isLeaderRow } from '@renderer/lib/leader'
 
 /**
  * AgentRail — the 262px left rail of the Agent-detail screen (2a): a live filter
@@ -498,6 +499,8 @@ export function AgentRail({
       if (cur) cur.agents.push(a)
       else map.set(g.key, { label: g.label, sub: g.sub, agents: [a] })
     }
+    // Each group lists its office's team leader first (local agents have none).
+    for (const g of map.values()) g.agents = leaderFirst(g.agents, isLeaderRow)
     return Array.from(map.entries())
   }, [filtered, effectiveGroupBy, modelNameFor])
 
