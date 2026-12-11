@@ -39,6 +39,7 @@
  *   close(id): void          — close ONE term (ptyKill if it is a pty; log = view-only).
  *   stopAll(): void          — kill+remove EVERY Operate PTY (log terms untouched).
  *   closeLogsForOffice(slug) — drop an office's log terms (loop stop is separate).
+ *   closeLogsForPaths(paths) — drop the log terms of specific loops (hosted-office removal).
  *   setActiveTerm(id) · markEnded(id) · clearNotice()
  *   reconcilePresence(presentSlugs): void
  *       Feed the set of office slugs present in the latest poll. Reaps the orphan
@@ -270,7 +271,8 @@ export async function login(
 export function openLogs(
   officeSlug: string,
   officeName: string,
-  entries: Array<{ agentId: string; name: string; path: string; provider?: string }>
+  entries: Array<{ agentId: string; name: string; path: string; provider?: string }>,
+  opts?: { focus?: boolean }
 ): string {
   seenSlugs.add(officeSlug)
   let firstId = ''
@@ -291,8 +293,11 @@ export function openLogs(
     changed = true
   }
   if (changed) terms = next
-  if (firstId) activeId = firstId
-  if (changed || firstId) emit()
+  // `focus: false` (a background auto-start) only takes focus when nothing has it,
+  // so a pane the user is reading is never yanked away.
+  const focus = opts?.focus !== false || !activeId
+  if (firstId && focus) activeId = firstId
+  if (changed || (firstId && focus)) emit()
   return firstId
 }
 
@@ -342,6 +347,24 @@ export function closeLogsForOffice(officeSlug: string): void {
   reactive(next, removed)
   dropEnded(removed)
   emit()
+}
+
+/**
+ * Drop the read-only log terms streaming the given loop paths (a character the
+ * hosted office removed). View-only, like closeLogsForOffice — the loop was
+ * already stopped in main. Returns the closed terms so the caller can name them.
+ */
+export function closeLogsForPaths(paths: Iterable<string>): OpenTerm[] {
+  const want = new Set(paths)
+  const hit = terms.filter((t) => t.kind === 'log' && !!t.path && want.has(t.path))
+  if (!hit.length) return []
+  const removed = new Set(hit.map((t) => t.id))
+  const next = terms.filter((t) => !removed.has(t.id))
+  terms = next
+  reactive(next, removed)
+  dropEnded(removed)
+  emit()
+  return hit
 }
 
 /** Focus a tab. No-op if the id is not open. */

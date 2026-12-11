@@ -11,8 +11,12 @@ import { SessionsView } from '@renderer/views/SessionsView'
 const FleetView = lazy(() => import('@renderer/views/FleetView'))
 const SettingsView2 = lazy(() => import('@renderer/views/SettingsView2').then((m) => ({ default: m.SettingsView2 })))
 const MakeAppView = lazy(() => import('./MakeAppView'))
+// A hosted office's auto-start / removal events must reach the log panes whichever
+// view is mounted, so subscribe once at app load.
+ensureHostedOfficeListener()
 import { useFleetCounts } from '@renderer/services/agentStore'
 import { AppActionsProvider, useAppActions } from '@renderer/services/appActions'
+import { ensureHostedOfficeListener } from '@renderer/services/hostedOffice'
 import { HelpPanel } from '@renderer/components/help/HelpPanel'
 import { MAIN_NAV, SETTINGS_NAV, type NavId } from './nav'
 

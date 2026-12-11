@@ -480,6 +480,11 @@ export class AgentManager extends EventEmitter {
     return this._paths.map((p) => this.readState(p))
   }
 
+  /** The tracked workspace paths, without the cost of a readState per path. */
+  paths(): string[] {
+    return this._paths.slice()
+  }
+
   add(path: string): AgentState | { error: string } {
     if (!existsSync(join(path, '.autodev', 'settings.json')) && !existsSync(join(path, 'TODO.md'))) {
       return { error: 'Not an AutoDev workspace (no .autodev/settings.json or TODO.md). Use "Create agent" to init one.' }
@@ -1502,10 +1507,17 @@ export class AgentManager extends EventEmitter {
       // what made a user Stop render as "INTERRUPTED — retries exhausted (2/2)" with
       // a Retry banner (model.ts keys that framing on exitCode 130/143). Only a
       // genuine UNEXPECTED exit (flag unset) keeps the real code → crash/interrupted.
+      // The loop can also stop ITSELF on purpose: the CLI exits when the office
+      // removes its character (`agent_removed`, CLI ≥1.4.226) and writes the same
+      // `.autodev/stopped` marker. start() clears that marker before spawning, so
+      // one present now was written during this run → a stop, not a crash; flag it
+      // as intentional so _maybeAutoRestart doesn't respawn a removed character.
+      const selfStopped = !this._intentionalStop.has(path) && !this._disposing && this.isUserStopped(path)
+      if (selfStopped) this._intentionalStop.add(path)
       const userStopped = this._intentionalStop.has(path) || this._disposing
       this._lastExit.set(path, userStopped ? 0 : code)
       if (userStopped) this._crashRetries.delete(path)
-      this.emit('log', { path, line: `\n[loop exited code=${code ?? '?'}${userStopped ? ' (user stop)' : ''}]\n` })
+      this.emit('log', { path, line: `\n[loop exited code=${code ?? '?'}${selfStopped ? ' (stopped by the office)' : userStopped ? ' (user stop)' : ''}]\n` })
       this.emit('changed')
       this._maybeAutoRestart(path, provider, code)
     })
@@ -1772,6 +1784,11 @@ export class AgentManager extends EventEmitter {
   // A `.autodev/stopped` file that tells an `autodev office` supervisor NOT to
   // auto-respawn this workspace. Written on Stop, cleared on Start.
   private _stopMarkerPath(path: string): string { return join(path, '.autodev', 'stopped') }
+
+  /** The workspace carries the stay-stopped marker (app Stop, or the loop's own stop). */
+  isUserStopped(path: string): boolean {
+    try { return existsSync(this._stopMarkerPath(path)) } catch { return false }
+  }
 
   private _markUserStopped(path: string): void {
     // Never resurrect a folder that's gone (e.g. an office that was just moved —

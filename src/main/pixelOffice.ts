@@ -1023,11 +1023,21 @@ export class PixelOfficeClient {
   }
 
   async listAgents(): Promise<OfficeAgent[]> {
+    return (await this.listAgentsDetailed()).agents
+  }
+
+  /**
+   * listAgents plus WHICH offices' rosters were fetched successfully this time
+   * (`rosters`, keyed by lower-cased office slug). An office whose roster request
+   * failed is simply absent — the hosted-office reconcile must never act on it.
+   */
+  async listAgentsDetailed(): Promise<{ agents: OfficeAgent[]; rosters: Map<string, OfficeAgent[]> }> {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
+    const rosters = new Map<string, OfficeAgent[]>()
     const offices = (await this.getJson('/api/offices'))?.data?.offices ?? []
     this._lookups.set(this._lk('offices'), offices)
     dbg('listAgents: offices', offices.length)
-    if (!offices.length) return []
+    if (!offices.length) return { agents: [], rosters }
     const out: OfficeAgent[] = []
     const errors: string[] = []
     for (const o of offices) {
@@ -1036,9 +1046,12 @@ export class PixelOfficeClient {
         // Accept {data:[...]}, {data:{agents:[...]}} or a bare array.
         const arr: any[] = rosterArray(ags)
         this._lookups.set(this._lk(`roster:${String(o.slug).toLowerCase()}`), arr)
+        // Only a recognised roster shape counts as a successful fetch.
+        const wellFormed = Array.isArray(ags) || Array.isArray(ags?.data) || Array.isArray(ags?.data?.agents) || Array.isArray(ags?.agents)
+        const mine: OfficeAgent[] = []
         for (const a of arr) {
           const avatarIndex = typeof a.avatarIndex === 'number' ? a.avatarIndex : undefined
-          out.push({
+          mine.push({
             office: o.name, officeSlug: o.slug, id: a.id, name: String(a.name ?? a.slug ?? 'Agent'), slug: a.slug,
             // Presence is online over EITHER transport: a WebSocket (loop/spawn +
             // the mcp-operate bridge) OR a pure office-MCP poll (an operate-mode TUI
@@ -1054,6 +1067,8 @@ export class PixelOfficeClient {
             isLeader: a.isLeader === true
           })
         }
+        out.push(...mine)
+        if (wellFormed) rosters.set(String(o.slug).toLowerCase(), mine)
       } catch (e) {
         // A 401 here means the session died mid-list — surface it, don't hide it.
         if ((e as Error)?.message?.includes('expired')) throw e
@@ -1064,7 +1079,7 @@ export class PixelOfficeClient {
     // Never present a silent empty list when every office actually errored —
     // that misleading "No agents" state is the reported bug.
     if (!out.length && errors.length) throw new Error(`Couldn't load agents — ${errors.join('; ')}`)
-    return out
+    return { agents: out, rosters }
   }
 
   /** Prepare a scratch workspace with this agent's office-MCP wired, so a PTY
@@ -1815,7 +1830,7 @@ export class PixelOfficeClient {
    * stream. `overrides` maps an agentId → the provider to launch it with.
    */
   async spawnOffice(officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>):
-    Promise<{ ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }> }
+    Promise<{ ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>; rosterIds: string[] }
            | { error: string; online?: string[] }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     if (!officeSlug) return { error: 'Pick an office to spawn.' }
@@ -1903,7 +1918,10 @@ export class PixelOfficeClient {
         out.push({ agentId, agentSlug, name, path: dir, provider, officeSlug })
       }
       dbg('spawnOffice: prepared', out.length, 'loop(s) in', officeSlug)
-      return { ok: true, agents: out }
+      // The whole roster as fetched — the hosted-office reconcile's baseline, so only
+      // characters added AFTER this spawn auto-start (see hostedOffices.ts).
+      const rosterIds = roster.map((a) => String(a?.id ?? '')).filter(Boolean)
+      return { ok: true, agents: out, rosterIds }
     } catch (e) {
       if ((e as Error)?.message?.includes('expired')) return { error: 'Session expired — reconnect.' }
       dbg('spawnOffice error', e); return { error: String((e as Error)?.message ?? e) }

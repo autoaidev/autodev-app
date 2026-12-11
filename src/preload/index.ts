@@ -454,7 +454,16 @@ const api = {
   // System-idle changes (main `powerMonitor`). True once nobody has touched the
   // machine for a while — the renderer folds it into "active" so an unattended but
   // still-focused VNC window pauses its animations/pollers. Resets on first input.
-  onWindowIdle: (cb: (idle: boolean) => void) => sub('window:idle', cb)
+  onWindowIdle: (cb: (idle: boolean) => void) => sub('window:idle', cb),
+  // A HOSTED office (spawned from this app) followed a roster change on its own —
+  // the team leader (or anyone) added a character, which was auto-started, or
+  // removed one, whose loop was stopped (folder kept). The renderer opens/closes the
+  // matching log panes and shows a one-line note (services/hostedOffice.ts).
+  onOfficeHosted: (cb: (ev:
+    | { kind: 'started'; officeSlug: string; officeName: string; agents: Array<{ agentId: string; name: string; path: string; provider: string }> }
+    | { kind: 'removed'; officeSlug: string; officeName: string; agents: Array<{ name: string; path: string }> }
+    | { kind: 'failed'; officeSlug: string; officeName: string; name: string; error: string }
+  ) => void) => sub('office:hosted', cb)
 }
 
 function sub(channel: string, cb: (...a: any[]) => void): () => void {

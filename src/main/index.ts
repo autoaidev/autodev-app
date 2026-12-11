@@ -1,10 +1,11 @@
 import { resolveOperateProvider } from './runnerDefaults'
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
-import { join, isAbsolute } from 'path'
+import { join, isAbsolute, basename } from 'path'
 import { AgentManager } from './agentManager'
 import { SessionManager } from './sessionManager'
 import { PtyManager } from './ptyManager'
-import { PixelOfficeClient } from './pixelOffice'
+import { PixelOfficeClient, type OfficeAgent } from './pixelOffice'
+import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveModelCatalogJson, resolveMcpCatalogJson } from './cli'
 import { killTree } from './killTree'
 import type { McpCatalogServer, McpJsonEntry } from './agentManager'
@@ -250,11 +251,145 @@ const OFFICE_POLL_BLURRED_MS = 30000
 let _officePoll: NodeJS.Timeout | null = null
 let _officePollingStarted = false
 async function refreshOfficePresence(): Promise<void> {
+  let rosters: Map<string, OfficeAgent[]> | null = null
   try {
-    const ags = await office.listAgents()
-    const changed = manager.setOfficeOnline(ags.map((a) => ({ slug: a.slug, id: a.id, online: a.online, status: a.status, officeSlug: a.officeSlug, avatarUrl: a.avatarUrl, color: a.color })))
+    const r = await office.listAgentsDetailed()
+    rosters = r.rosters
+    const changed = manager.setOfficeOnline(r.agents.map((a) => ({ slug: a.slug, id: a.id, online: a.online, status: a.status, officeSlug: a.officeSlug, avatarUrl: a.avatarUrl, color: a.color })))
     if (changed) broadcast('agents:changed', null)
   } catch { /* not connected / offline — leave office presence empty */ }
+  // Piggyback the hosted-office reconcile on the same roster fetch (no extra
+  // request). Not awaited — a slow spawn must never hold up presence.
+  if (rosters && hostedOffices.size) void reconcileHostedOffices(rosters)
+}
+
+// --- hosted offices: follow the leader's spawn_agent / remove_agent ---------
+// An office is HOSTED by this app once ⚡ Spawn office / Connect-all (or a
+// reconnect) succeeds, and stops being hosted on Stop office / Remove office /
+// sign-out. In memory only — an app restart reaps the office loops anyway. On
+// each presence poll, a hosted office's SUCCESSFUL roster is reconciled against
+// what runs here (pure decision in hostedOffices.ts):
+//   • characters added since hosting began that are offline, untracked, not
+//     operated and not user-stopped → prepared through the SAME office.spawnOffice
+//     path + started like a manual spawn; the renderer opens their log panes;
+//   • tracked loops whose character left the roster → manager.remove (the
+//     existing stop: kill by pid + leader reap, stay-stopped marker), untracked,
+//     folder KEPT; the renderer closes their log panes with a short note.
+// A failed/malformed fetch is skipped, an empty roster never removes, and a
+// per-office busy flag keeps overlapping polls from double-spawning.
+interface HostedOffice { slug: string; known: Set<string>; attempts: Map<string, number>; busy: boolean }
+const hostedOffices = new Map<string, HostedOffice>()
+/** Failed auto-start attempts per character before we stop retrying it. */
+const HOSTED_MAX_ATTEMPTS = 3
+/** Presence-poll ceiling while an office is hosted, so roster changes land fast even when blurred. */
+const HOSTED_POLL_MAX_MS = 15000
+
+/** Payload of the `office:hosted` broadcast (renderer: services/hostedOffice.ts). */
+type HostedOfficeEvent =
+  | { kind: 'started'; officeSlug: string; officeName: string; agents: Array<{ agentId: string; name: string; path: string; provider: string }> }
+  | { kind: 'removed'; officeSlug: string; officeName: string; agents: Array<{ name: string; path: string }> }
+  | { kind: 'failed'; officeSlug: string; officeName: string; name: string; error: string }
+
+function hostOffice(slug: string, rosterIds: string[]): void {
+  if (!slug) return
+  const key = slug.toLowerCase()
+  const h = hostedOffices.get(key) ?? { slug, known: new Set<string>(), attempts: new Map<string, number>(), busy: false }
+  for (const id of rosterIds) h.known.add(String(id))
+  hostedOffices.set(key, h)
+  scheduleOfficePoll()
+}
+function unhostOffice(slug: string): void {
+  if (slug) hostedOffices.delete(slug.toLowerCase())
+}
+
+/**
+ * Register + start the loops office.spawnOffice prepared — shared by the manual
+ * ⚡ Spawn office IPC and the hosted-office auto-start. Skips a character that is
+ * being OPERATED (two processes in one dir fight over the office connection).
+ * Returns the paths whose loop started (or was already running).
+ */
+async function startPreparedLoops(agents: Array<{ path: string; provider: string }>): Promise<string[]> {
+  const started: string[] = []
+  for (const a of agents) {
+    if (manager.isOperating(a.path)) continue
+    const added = manager.add(a.path)
+    if ((added as { error?: string })?.error) continue // bind should have written settings.json; skip if not a workspace
+    const r = await manager.start(a.path, a.provider)
+    if ('ok' in r) started.push(a.path)
+  }
+  return started
+}
+
+async function reconcileHostedOffices(rosters: Map<string, OfficeAgent[]>): Promise<void> {
+  if (moveInFlight || office.hasPendingPurge()) return
+  for (const [key, h] of [...hostedOffices]) {
+    const roster = rosters.get(key)
+    if (!roster || h.busy) continue // fetch failed for this office / a pass is still running
+    h.busy = true
+    officeOpsInFlight++ // a sign-out's folder purge waits for us
+    try { await reconcileHostedOffice(key, h, roster) } catch (e) {
+      console.warn('[hosted-office] reconcile failed:', String((e as Error)?.message ?? e))
+    } finally {
+      h.busy = false
+      officeOpsInFlight--
+      if (officeOpsInFlight === 0) runPendingLogoutPurge()
+    }
+  }
+}
+
+async function reconcileHostedOffice(key: string, h: HostedOffice, roster: OfficeAgent[]): Promise<void> {
+  const root = office.officeLoopRoot(h.slug)
+  if (!root) return
+  const officeName = roster.find((a) => a.office)?.office || h.slug
+  const entries: HostedRosterEntry[] = roster.map((a) => {
+    const id = String(a.id ?? '')
+    const slug = String(a.slug || a.id || '')
+    const dir = id ? office.resolveOperateCwd(h.slug, slug, id) : null
+    return { id, slug, name: a.name, online: a.online, dir, userStopped: dir ? manager.isUserStopped(dir) : false }
+  })
+  const tracked: HostedTrackedLoop[] = manager.paths()
+    .filter((p) => ws.isSameOrInside(p, root) && !ws.samePath(p, root))
+    .map((p) => ({ path: p, ids: readLoopIdentity(p).ids, operating: manager.isOperating(p), running: manager.isRunning(p) }))
+  const plan = planHostedOfficeChanges({ roster: entries, known: h.known, tracked })
+  for (const id of plan.markKnown) h.known.add(id)
+  const stillHosted = (): boolean => hostedOffices.get(key) === h && !moveInFlight
+
+  if (plan.remove.length && stillHosted()) {
+    const gone: Array<{ name: string; path: string }> = []
+    for (const t of plan.remove) {
+      const name = readLoopIdentity(t.path).name || basename(t.path)
+      manager.remove(t.path) // stop (kill by pid, leader reap, stay-stopped marker) + untrack; folder kept
+      gone.push({ name, path: t.path })
+    }
+    console.log(`[hosted-office] ${h.slug}: removed ${gone.length} character(s) no longer on the roster`)
+    broadcast('office:hosted', { kind: 'removed', officeSlug: h.slug, officeName, agents: gone } satisfies HostedOfficeEvent)
+  }
+
+  for (const e of plan.start) {
+    if (!stillHosted()) return
+    const prep = await office.spawnOffice(h.slug, [{ agentId: e.id, provider: '' }])
+    if (!stillHosted()) return // Stop office / sign-out landed while we prepared — don't start
+    if ('error' in prep) {
+      const n = (h.attempts.get(e.id) ?? 0) + 1
+      h.attempts.set(e.id, n)
+      // Came online elsewhere in the meantime → someone else hosts it; not a failure.
+      if (prep.online?.length) { h.known.add(e.id); continue }
+      if (n >= HOSTED_MAX_ATTEMPTS) {
+        h.known.add(e.id)
+        broadcast('office:hosted', { kind: 'failed', officeSlug: h.slug, officeName, name: e.name, error: prep.error } satisfies HostedOfficeEvent)
+      }
+      continue
+    }
+    h.known.add(e.id)
+    h.attempts.delete(e.id)
+    const started = new Set(await startPreparedLoops(prep.agents))
+    const agents = prep.agents.filter((a) => started.has(a.path))
+      .map((a) => ({ agentId: a.agentId, name: a.name, path: a.path, provider: a.provider }))
+    if (agents.length) {
+      console.log(`[hosted-office] ${h.slug}: auto-started ${agents.length} new character(s)`)
+      broadcast('office:hosted', { kind: 'started', officeSlug: h.slug, officeName, agents } satisfies HostedOfficeEvent)
+    }
+  }
 }
 /** (Re)arm the presence poll at the cadence matching the current focus state. */
 function scheduleOfficePoll(): void {
@@ -262,7 +397,10 @@ function scheduleOfficePoll(): void {
   if (_officePoll) { clearTimeout(_officePoll); _officePoll = null }
   // Fast only when the window is focused AND someone is actually at the machine;
   // an unattended-but-focused VNC box gains nothing from 8s presence freshness.
-  const delay = windowFocused && !windowIdle ? OFFICE_POLL_FOCUSED_MS : OFFICE_POLL_BLURRED_MS
+  const base = windowFocused && !windowIdle ? OFFICE_POLL_FOCUSED_MS : OFFICE_POLL_BLURRED_MS
+  // A hosted office must notice a leader's spawn/remove within ~15s even when the
+  // window is blurred; only while something is hosted.
+  const delay = hostedOffices.size ? Math.min(base, HOSTED_POLL_MAX_MS) : base
   _officePoll = setTimeout(() => { void refreshOfficePresence().finally(scheduleOfficePoll) }, delay)
 }
 function startOfficePolling(): void {
@@ -671,6 +809,7 @@ ipcMain.handle('app:consumeOpenFolder', () => {
 // workspace move/recovery (or an office op) is running, the keys inside workspace
 // roots and the folder purge are deferred until it ends (runPendingLogoutPurge).
 ipcMain.handle('office:logout', () => {
+  hostedOffices.clear() // signed out → this app hosts nothing any more
   try {
     if (moveInFlight || officeOpsInFlight > 0) {
       const roots = ws.cleanupWorkspaceRoots()
@@ -751,16 +890,15 @@ ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string
 ipcMain.handle('office:spawnOffice', officeOp(async (_e: unknown, officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>) => {
   const prep = await office.spawnOffice(officeSlug, overrides)
   if ('error' in prep) return prep
-  for (const a of prep.agents) {
-    // MUTUAL EXCLUSION (reverse of office:operate): if this character is currently
-    // being OPERATED (an interactive PTY runs in its scratch dir), do NOT also start
-    // a tracked loop there — two grok/claude processes in one dir fight over the
-    // single office connection + provider session. Skip it; the active Operate wins.
-    if (manager.isOperating(a.path)) continue
-    const added = manager.add(a.path)
-    if ((added as { error?: string })?.error) continue // bind should have written settings.json; skip if not a workspace
-    await manager.start(a.path, a.provider)
-  }
+  // MUTUAL EXCLUSION (reverse of office:operate): a character currently being
+  // OPERATED (an interactive PTY in its scratch dir) gets no tracked loop — two
+  // grok/claude processes in one dir fight over the single office connection +
+  // provider session. startPreparedLoops skips it; the active Operate wins.
+  await startPreparedLoops(prep.agents)
+  // This app now HOSTS the office: characters the leader adds from here on start
+  // automatically, removed ones stop (reconcileHostedOffices). The roster as of
+  // this spawn is the baseline — those characters are never auto-started.
+  hostOffice(officeSlug, prep.rosterIds)
   // Reflect the freshly-online characters without waiting for the 8s poll.
   void refreshOfficePresence()
   return { ok: true as const, agents: prep.agents }
@@ -777,6 +915,7 @@ ipcMain.handle('office:spawnOffice', officeOp(async (_e: unknown, officeSlug: st
 ipcMain.handle('office:stopOffice', async (_e, officeSlug: string) => {
   const root = office.officeLoopRoot(officeSlug)
   if (!root) return { error: 'Invalid office identifier.' }
+  unhostOffice(officeSlug) // first, so an in-flight reconcile won't start anything after this
   const paths = manager.list()
     .map((s) => s.path)
     .filter((p) => ws.isSameOrInside(p, root))
@@ -808,6 +947,7 @@ ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
   if (moveInFlight) return { error: MOVE_BUSY }
   const root = office.officeLoopRoot(officeSlug)
   if (!root) return { error: 'Invalid office identifier.' }
+  unhostOffice(officeSlug)
   const paths = manager.list()
     .map((s) => s.path)
     .filter((p) => ws.isSameOrInside(p, root))

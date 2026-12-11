@@ -32,6 +32,7 @@ import {
 import * as officeService from '../services/officeService'
 import * as localLoopsService from '../services/localLoopsService'
 import * as termRegistry from '../services/termRegistry'
+import { useHostedNotes } from '../services/hostedOffice'
 import { onPathRemap } from '../services/pathRemap'
 import { useAgents } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
@@ -81,6 +82,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const office = officeService.useOffice()
   // ── open Operate/log terminals (owned by termRegistry) ──
   const { terms: allTerms, activeId, endedIds, notice } = termRegistry.useTerms()
+  // One-line notes from a hosted office following its roster (leader added/removed someone).
+  const hostedNotes = useHostedNotes()
 
   // ── login form (local editable fields; seeded from the resolved connection) ──
   const [base, setBase] = useState('')
@@ -1458,6 +1461,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 </div>
               )
             })()}
+
+            {/* Hosted office followed a roster change by itself — e.g. the team leader
+                added a character (auto-started here) or removed one (stopped here). */}
+            {hostedNotes[selectedGroup.slug] && (
+              <div role="status" style={{ padding: '8px 18px 0', fontSize: 'var(--fs-meta)', lineHeight: 1.45, color: hostedNotes[selectedGroup.slug].tone === 'warn' ? 'var(--st-needsyou)' : 'var(--st-running)' }}>
+                {hostedNotes[selectedGroup.slug].text}
+              </div>
+            )}
 
             {/* team management toolbar — bulk-select + the two single-office actions
                 (Add one character, Set model across the selection). A Team-view concern. */}
