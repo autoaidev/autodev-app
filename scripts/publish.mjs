@@ -33,6 +33,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pruneDownloads } from './prune-downloads.mjs';
+import { refreshAliases } from './download-aliases.mjs';
 
 // How many past release versions to retain in a /download dir. Older versioned
 // AutoDev-* binaries are pruned after staging so the dir can't balloon (it hit
@@ -147,7 +148,11 @@ for (const f of fs.readdirSync(dist)) {
 // Prune old versioned binaries so the download dir keeps only the newest N
 // releases (current + one prior for rollback). Runs AFTER all current-version
 // files are staged, so it never removes what we just wrote.
-pruneDownloads(downloadDir, KEEP_RELEASES, say);
+pruneDownloads(downloadDir, KEEP_RELEASES, say, { preserveMacZips: true });
+// Repoint the stable AutoAIDev-desktop-latest.* aliases in THIS (dev) dir too —
+// without them the dev office's SPA fallback answers the download buttons with
+// its index.html. PROD + the mirror get theirs in distribute.mjs.
+refreshAliases(downloadDir, say);
 
 // ── 3. Re-pin the launcher's sha256 (it fetches + verifies the AppImage) ──────
 const launcherPath = path.join(ROOT, 'npm', 'bin', 'autodev-app.js');

@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pruneDownloads } from './prune-downloads.mjs';
+import { REQUIRED_ALIASES, devDownloadUrl, isServedDownload, refreshAliases } from './download-aliases.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -64,65 +65,14 @@ const MIRROR_URL = process.env.AUTODEV_MIRROR_URL || 'https://autoaidev.com/rele
 // The three auto-update feeds that travel with the artifacts.
 const YML_FEEDS = ['latest-linux.yml', 'latest.yml', 'latest-mac.yml'];
 
-// Stable download-button aliases: versioned-glob → alias name. The self-host
-// pages (pixeloffice.org + autoaidev.com) link to these STABLE names so the
-// markup never changes per release. The autoaidev MIRROR gets them via its
-// remote refresh-latest-aliases.sh; PROD (app.pixeloffice.org/download) had no
-// such step, so its /download/AutoAIDev-desktop-latest.* 404'd and the buttons
-// were dead. refreshAliases() below reconciles them locally on PROD, matching
-// autoaidev.com/scripts/refresh-latest-aliases.sh exactly (same names, cp-copy
-// so each alias is a standalone file the versioned-prune never touches — the
-// prune regex only matches AutoDev-<ver>-).
-const ALIAS_MAP = [
-  ['x86_64.AppImage',  'AutoAIDev-desktop-latest.AppImage'],
-  ['amd64.deb',        'AutoAIDev-desktop-latest.deb'],
-  ['setup.exe',        'AutoAIDev-desktop-latest-setup.exe'],
-  ['portable.exe',     'AutoAIDev-desktop-latest-portable.exe'],
-  ['arm64-mac.zip',    'AutoAIDev-desktop-latest-arm64-mac.zip'],
-  ['x64-mac.zip',      'AutoAIDev-desktop-latest-x64-mac.zip'],
-];
+// Stable AutoAIDev-desktop-latest.* download-button aliases: the logic lives in
+// scripts/download-aliases.mjs (shared with publish.mjs, which reconciles the DEV
+// dir it stages into). PROD is reconciled below; the mirror runs its own
+// refresh-latest-aliases.sh with the same names.
 
-// Highest-semver versioned file ending in `suffix` (e.g. 'x86_64.AppImage'),
-// among `AutoDev-<ver>-*` files. Returns null when none match.
-function newestVersioned(files, suffix) {
-  const re = new RegExp(`^AutoDev-(\\d+)\\.(\\d+)\\.(\\d+)-.*${suffix.replace(/[.]/g, '\\$&')}$`);
-  let best = null, bestV = [-1, -1, -1];
-  for (const f of files) {
-    const m = re.exec(f);
-    if (!m) continue;
-    const v = [+m[1], +m[2], +m[3]];
-    if (v[0] > bestV[0] || (v[0] === bestV[0] && (v[1] > bestV[1] || (v[1] === bestV[1] && v[2] > bestV[2])))) {
-      best = f; bestV = v;
-    }
-  }
-  return best;
-}
-
-// Reconcile the stable aliases in a local /download dir against its newest
-// versioned artifacts. Idempotent: copies only when the alias is missing or a
-// different size than its source; leaves an alias untouched when no versioned
-// source of that type is present (so a Linux-only release never clobbers an
-// existing Windows/mac alias). Mirrors refresh-latest-aliases.sh.
-function refreshAliases(dir) {
-  say(`\n• refreshing stable download-button aliases in ${dir}`);
-  const files = fs.readdirSync(dir);
-  for (const [suffix, alias] of ALIAS_MAP) {
-    const newest = newestVersioned(files, suffix);
-    const dst = path.join(dir, alias);
-    if (!newest) {
-      say(`  (skip) no versioned *${suffix} — leaving ${alias} ${fs.existsSync(dst) ? 'as-is' : 'absent'}`);
-      continue;
-    }
-    const src = path.join(dir, newest);
-    if (fs.existsSync(dst) && fs.statSync(dst).size === fs.statSync(src).size) {
-      say(`  current  ${alias}  ==  ${newest}`);
-      continue;
-    }
-    fs.copyFileSync(src, dst);
-    if (alias.endsWith('.AppImage')) fs.chmodSync(dst, 0o755);
-    say(`  updated  ${alias}  <-  ${newest}`);
-  }
-}
+// DEV public /download URL — from pixel-office's own .env APP_URL (or
+// $AUTODEV_DEV_URL). Verified when resolvable; never hardcoded.
+const DEV_URL = devDownloadUrl(path.resolve(ROOT, '..', 'pixel-office'));
 
 const appPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = appPkg.version;
@@ -188,7 +138,7 @@ function distributeProd(files) {
   pruneDownloads(PROD_DOWNLOAD_DIR, KEEP_RELEASES, say, { preserveMacZips: true });
   // Reconcile the stable AutoAIDev-desktop-latest.* aliases so the self-host
   // download buttons resolve on app.pixeloffice.org/download (not just the mirror).
-  refreshAliases(PROD_DOWNLOAD_DIR);
+  refreshAliases(PROD_DOWNLOAD_DIR, say);
 }
 
 // ── 2. autoaidev mirror (SSH) ─────────────────────────────────────────────────
@@ -236,10 +186,22 @@ function curlText(url) {
   } catch { return null; }
 }
 function curlStatus(url) {
+  return curlHead(url).status;
+}
+// HEAD → { status, type }. A missing file on a pixel-office host is answered by
+// the SPA fallback with 200 text/html, so callers that verify a DOWNLOAD must
+// check the type too (isServedDownload), not just the status.
+function curlHead(url) {
   try {
-    return execFileSync('curl', ['-sS', '-o', '/dev/null', '-w', '%{http_code}',
+    const out = execFileSync('curl', ['-sS', '-o', '/dev/null', '-w', '%{http_code} %{content_type}',
       '--max-time', '30', '-I', url], { encoding: 'utf8' }).trim();
-  } catch { return '000'; }
+    const [status, ...rest] = out.split(' ');
+    return { status, type: rest.join(' ') };
+  } catch { return { status: '000', type: '' }; }
+}
+function aliasCheck(label, base, alias) {
+  const h = curlHead(`${base}/${alias}`);
+  return [`${label} ${alias} → HTTP ${h.status} ${h.type || ''}`.trimEnd(), isServedDownload(h.status, h.type)];
 }
 function ymlVersion(text) {
   const m = text && /^version:\s*([^\s]+)/m.exec(text);
@@ -263,9 +225,16 @@ function verify() {
   // pair always exists for a Linux release; the Windows/mac aliases are only
   // asserted when a build of that type exists in PROD (else the alias is a
   // carried-over copy or legitimately absent — don't fail the release on it).
-  for (const alias of ['AutoAIDev-desktop-latest.AppImage', 'AutoAIDev-desktop-latest.deb']) {
-    const h = curlStatus(`${PROD_URL}/${alias}`);
-    checks.push([`prod   ${alias} → HTTP ${h}`, h === '200']);
+  for (const alias of REQUIRED_ALIASES) {
+    checks.push(aliasCheck('prod  ', PROD_URL, alias));
+  }
+  // DEV (the office this repo stages into) serves the same stable aliases.
+  if (DEV_URL) {
+    for (const alias of REQUIRED_ALIASES) {
+      checks.push(aliasCheck('dev   ', DEV_URL, alias));
+    }
+  } else {
+    say('  (skip) dev URL unknown — no APP_URL in ../pixel-office/.env and $AUTODEV_DEV_URL unset');
   }
 
   const mirrorHead = curlStatus(`${MIRROR_URL}/${APPIMAGE}`);
@@ -302,7 +271,7 @@ export function distribute() {
 
   const ok = verify();
   if (ok) {
-    say(`\n✓ distributed v${VERSION} — prod + mirror both serve ${VERSION}`);
+    say(`\n✓ distributed v${VERSION} — dev + prod + mirror serve ${VERSION}`);
   } else {
     die(`verification FAILED — prod and/or mirror do not report ${VERSION} (see ✗ above)`);
   }
