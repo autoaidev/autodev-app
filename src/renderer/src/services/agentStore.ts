@@ -41,9 +41,10 @@
  * here — only the AgentState fetch/subscribe/poll loop is unified. A future
  * logStore can mirror this pattern; the AgentState loop each view ran is replaced.
  */
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { needsUserAttention, agentEqual, type AgentState } from './model'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
+import { OutputWatch, type OutputSnapshot } from './outputWatch'
 
 /* ------------------------------------------------------------------ config -- */
 
@@ -61,6 +62,7 @@ type Api = {
   openPath: (p: string) => Promise<unknown>
   onAgentsChanged: (cb: () => void) => () => void
   onAgentUpdated: (cb: (s: AgentState) => void) => () => void
+  watchAgentOutput?: (paths: string[]) => Promise<OutputSnapshot>
 }
 const api = (): Api => (window as unknown as { api: Api }).api
 
@@ -87,11 +89,15 @@ const elapsedListeners = new Set<() => void>()
 // whenever an agent writes output (up to ~1/s), and when it was part of list
 // equality every such change re-rendered every agents/fleet consumer. Only the
 // Activity pane reads it (useAgentLastOutput). See model.agentEqual.
+// Main only ships it for paths that pane WATCHES (outputWatch → IPC
+// `agent:watchOutput`); a state for an unwatched path has no `lastOutput` key.
 const lastOutputs = new Map<string, string | undefined>()
 const outputListeners = new Set<() => void>()
 
-/** Record `a.lastOutput`; true when it differs from what we had for that path. */
+/** Record `a.lastOutput`; true when it differs from what we had for that path.
+ *  A state WITHOUT the key (path not watched by main) leaves the entry alone. */
 function absorbOutput(a: AgentState): boolean {
+  if (!('lastOutput' in a)) return false
   if (lastOutputs.has(a.path) && lastOutputs.get(a.path) === a.lastOutput) return false
   lastOutputs.set(a.path, a.lastOutput)
   return true
@@ -99,6 +105,19 @@ function absorbOutput(a: AgentState): boolean {
 function notifyOutput(): void {
   outputListeners.forEach((cb) => cb())
 }
+
+const outputWatch = new OutputWatch({
+  invoke: (paths) => api().watchAgentOutput?.(paths),
+  onSnapshot: (snap) => {
+    let changed = false
+    for (const p of Object.keys(snap)) {
+      if (lastOutputs.has(p) && lastOutputs.get(p) === snap[p]) continue
+      lastOutputs.set(p, snap[p])
+      changed = true
+    }
+    if (changed) notifyOutput()
+  }
+})
 
 // Lifecycle: subscriptions + intervals live only while ≥1 hook is mounted.
 let refCount = 0
@@ -278,6 +297,8 @@ function onVisibility(): void {
 function startLoop(): void {
   if (started_) return
   started_ = true
+  // Re-assert the watched-output set: main may still hold a previous renderer's.
+  outputWatch.request(true)
   void reload() // ONE seed
   unsubChanged = api().onAgentsChanged(() => { if (isWindowActive()) void reload() })
   unsubUpdated = api().onAgentUpdated((s) => applyUpdate(s))
@@ -455,6 +476,8 @@ export function useAgent(path: string | undefined): AgentState | undefined {
  * changed (so the fleet doesn't re-render), which leaves that field stale.
  */
 export function useAgentLastOutput(path: string | undefined): string | undefined {
+  // Ask main to ship this agent's lastOutput while the reader is mounted.
+  useEffect(() => (path ? outputWatch.acquire(path) : undefined), [path])
   return useSyncExternalStore(subscribeOutput, () => (path ? lastOutputs.get(path) : undefined))
 }
 

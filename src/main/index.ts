@@ -2,6 +2,7 @@ import { resolveOperateProvider } from './runnerDefaults'
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
 import { join, isAbsolute, basename } from 'path'
 import { AgentManager } from './agentManager'
+import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { SessionManager } from './sessionManager'
 import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, type OfficeAgent } from './pixelOffice'
@@ -432,6 +433,7 @@ function updateScanBackground(): void {
   const w = mainWindow
   const hidden = !w || w.isDestroyed() || !w.isVisible() || w.isMinimized()
   manager.setBackground(hidden || !windowFocused || windowIdle)
+  agentUpdates.setHidden(hidden) // coalesce agent:updated while hidden; showing flushes
 }
 function startIdleWatch(): void {
   if (_idleWatch) return
@@ -449,8 +451,15 @@ function startIdleWatch(): void {
   _idleWatch = setInterval(tick, IDLE_POLL_MS)
   tick()
 }
-manager.on('agentUpdated', (s) => broadcast('agent:updated', s))
+// agent:updated → renderer goes through the forwarder: drops a state byte-identical
+// to what the renderer already has for that path, and while the window is hidden /
+// minimised coalesces to one trailing send per path per ~2 s (flushed on show).
+// Main-process listeners (notifications below, tray, quit-guard) still get EVERY raw
+// manager event.
+const agentUpdates = new AgentUpdateForwarder({ send: (s) => broadcast('agent:updated', s) })
+manager.on('agentUpdated', (s) => agentUpdates.push(s))
 manager.on('changed', () => broadcast('agents:changed', null))
+manager.on('changed', () => agentUpdates.prune(manager.paths()))
 manager.on('log', (l) => broadcast('agent:log', l))
 
 // --- OS notifications on meaningful transitions ---------------------------
@@ -571,7 +580,14 @@ ipcMain.handle('app:version', () => app.getVersion())
 // menu item; electron-updater's own events surface the result (up-to-date /
 // available / downloaded) as native dialogs.
 ipcMain.handle('update:check', () => { checkForUpdatesManually() })
-ipcMain.handle('agents:list', () => manager.list())
+ipcMain.handle('agents:list', () => {
+  const list = manager.list()
+  for (const s of list) agentUpdates.noteDelivered(s) // renderer now holds these
+  return list
+})
+// The Activity pane's lastOutput subscription: replaces the watched set, returns
+// each watched path's current snapshot (see AgentManager.setOutputWatch).
+ipcMain.handle('agent:watchOutput', (_e, paths: string[]) => manager.setOutputWatch(paths))
 // Same-host loops NOT in the registry (Part A): lets the renderer mark a locally-
 // running office loop this app didn't spawn as LOCAL, not "on another PC".
 ipcMain.handle('agents:discoverLocal', () => manager.discoverLocalLoops())
@@ -586,7 +602,11 @@ ipcMain.handle('agents:remove', (_e, path: string) => { manager.remove(path); re
 // registered/`.autodev`-bearing path, never a filesystem/home root).
 ipcMain.handle('agents:removeFolder', (_e, path: string) =>
   moveInFlight && ws.isInsideKnownRoot(path) ? { error: MOVE_BUSY } : manager.removeFolder(path))
-ipcMain.handle('agent:state', (_e, path: string) => manager.readState(path))
+ipcMain.handle('agent:state', (_e, path: string) => {
+  const s = manager.readState(path)
+  agentUpdates.noteDelivered(s)
+  return s
+})
 ipcMain.handle('agent:start', (_e, path: string, provider?: string) =>
   // While offices are being moved, don't let a Start race the copy/swap of a
   // workspace inside a known root (the move restarts what it stopped itself).

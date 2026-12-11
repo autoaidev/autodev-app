@@ -287,6 +287,8 @@ const api = {
   openLogsFolder: (): Promise<{ ok: true } | { error: string }> => ipcRenderer.invoke('app:openLogsFolder'),
   agentTodoItems: (path: string): Promise<Array<{ state: 'done' | 'active' | 'pending'; text: string }>> => ipcRenderer.invoke('agent:todoItems', path),
   onAgentUpdated: (cb: (s: any) => void) => sub('agent:updated', cb),
+  /** Replace the set of agents whose lastOutput the renderer shows; returns their current snapshots. */
+  watchAgentOutput: (paths: string[]): Promise<Record<string, string | undefined>> => ipcRenderer.invoke('agent:watchOutput', paths),
   onAgentsChanged: (cb: () => void) => sub('agents:changed', cb),
   onAgentLog: (cb: (l: { path: string; line: string }) => void) => sub('agent:log', cb),
   // Sessions — capture existing sessions across providers (discover + read; claude live-tail)

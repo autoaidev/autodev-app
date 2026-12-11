@@ -13,6 +13,8 @@ import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
 import { latestOutputSnapshot } from './tailRead'
+import { TodoCountsCache, type TodoCounts } from './todoCounts'
+import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
@@ -795,6 +797,15 @@ export class AgentManager extends EventEmitter {
   private _extTail = new Map<string, { file: string; offset: number }>()
   // _latestOutput memo: path → the snapshot computed for (file, size, mtime).
   private _outSnap = new Map<string, { file: string; size: number; mtimeMs: number; text: string }>()
+  /** TODO.md counts memoised on (size, mtime, ino) — see todoCounts.ts. */
+  private _todo = new TodoCountsCache()
+  /**
+   * Workspaces whose `lastOutput` the renderer is showing (the Activity pane via
+   * agentStore.useAgentLastOutput → IPC `agent:watchOutput`). readState only
+   * carries the ~4 KB snapshot for these, so `agents:list` / `agent:updated` stop
+   * shipping it for every agent. Nothing in main reads lastOutput off a state.
+   */
+  private _outputWatch = new Set<string>()
   /**
    * When stop() SIGINTs an external loop we record it here. A subsequent start()
    * for the same path within the window is a RESTART: the external loop is still
@@ -1275,7 +1286,8 @@ export class AgentManager extends EventEmitter {
       activity,
       tasks: { total: todo.total, remaining: todo.remaining, done: todo.done },
       currentTask: todo.currentTask,
-      lastOutput: this._latestOutput(path, settings.provider),
+      // Only for workspaces the renderer's Activity pane is watching (setOutputWatch).
+      ...(this._outputWatch.has(path) ? { lastOutput: this._latestOutput(path, settings.provider) } : {}),
       error,
       exitCode,
       external,
@@ -1299,19 +1311,33 @@ export class AgentManager extends EventEmitter {
     try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null }
   }
 
-  private _readTodoCounts(file: string): { total: number; remaining: number; done: number; currentTask?: string } {
-    try {
-      const t = readFileSync(file, 'utf8')
-      const pending = (t.match(/^- \[ \]/gm) || []).length
-      const inProgress = (t.match(/^- \[~\]/gm) || []).length
-      const done = (t.match(/^- \[x\]/gim) || []).length
-      // What the agent is actually on: prefer an in-progress [~] item, else the
-      // next pending [ ] item — so the fleet view can answer "what's it doing?".
-      const cur = (t.match(/^- \[~\] (.+)$/m) || [])[1] ?? (t.match(/^- \[ \] (.+)$/m) || [])[1]
-      const currentTask = cur ? cur.trim().replace(/\s+/g, ' ').slice(0, 140) : undefined
-      return { total: pending + inProgress + done, remaining: pending + inProgress, done, currentTask }
-    } catch { return { total: 0, remaining: 0, done: 0 } }
+  /** TODO.md counts — one stat when unchanged (TodoCountsCache), a read + parse otherwise. */
+  private _readTodoCounts(file: string): TodoCounts {
+    return this._todo.get(file)
   }
+
+  /**
+   * Set the workspaces whose lastOutput the renderer wants (replaces the whole
+   * set, so a reloaded renderer's first call resets it). Returns the current
+   * snapshot for each watched path so the pane fills immediately.
+   */
+  setOutputWatch(paths: string[]): Record<string, string | undefined> {
+    const next = new Set((Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string' && p))
+    this._outputWatch = next
+    const out: Record<string, string | undefined> = {}
+    for (const p of next) {
+      try {
+        const op = this._operating.get(p)
+        if (op) { out[p] = undefined; continue } // operate characters never carried lastOutput
+        const settings = this._readJson(join(p, '.autodev', 'settings.json')) ?? {}
+        out[p] = this._latestOutput(p, settings.provider)
+      } catch { out[p] = undefined }
+    }
+    return out
+  }
+
+  /** Whether readState includes lastOutput for `path`. */
+  isOutputWatched(path: string): boolean { return this._outputWatch.has(path) }
 
   /**
    * Read the tail of a workspace's hooks-events.jsonl and classify the agent's
@@ -2342,7 +2368,11 @@ export class AgentManager extends EventEmitter {
       const dir = join(path, '.autodev')
       if (!existsSync(dir)) return
       let timer: NodeJS.Timeout | null = null
-      const w = watch(dir, { persistent: false }, () => {
+      const w = watch(dir, { persistent: false }, (_ev, filename) => {
+        // Lock-file heartbeats (hook-forwarder.lock / ws-presence.lock, ~every
+        // 25 s per loop) never change AgentState — skip the full sync readState
+        // + IPC they used to trigger.
+        if (isWatchNoise(filename)) return
         if (timer) return
         timer = setTimeout(() => { timer = null; this.emit('agentUpdated', this.readState(path)) }, 300)
       })
@@ -2354,6 +2384,7 @@ export class AgentManager extends EventEmitter {
     const w = this._watchers.get(path)
     if (w) { try { w.close() } catch { /* ignore */ } this._watchers.delete(path) }
     this._extTail.delete(path); this._outSnap.delete(path)
+    this._todo.forget(join(path, 'TODO.md'))
     this._extStopping.delete(path)
   }
 
@@ -2393,6 +2424,7 @@ export class AgentManager extends EventEmitter {
     this._watchers.clear()
     this._extPidCache.clear()
     this._extTail.clear(); this._outSnap.clear()
+    this._todo.forget()
     this._extStopping.clear()
   }
 }
