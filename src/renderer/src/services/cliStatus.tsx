@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
 /**
  * CLI status — one shared source of truth for "is the AutoDev CLI (the runner
@@ -52,5 +52,7 @@ export function CliStatusProvider({ children }: { children: React.ReactNode }): 
     void recheck()
   }, [recheck])
 
-  return <CliStatusContext.Provider value={{ missing, checking, recheck }}>{children}</CliStatusContext.Provider>
+  // Stable context value (see theme.tsx) — only a real change re-renders consumers.
+  const value = useMemo(() => ({ missing, checking, recheck }), [missing, checking, recheck])
+  return <CliStatusContext.Provider value={value}>{children}</CliStatusContext.Provider>
 }

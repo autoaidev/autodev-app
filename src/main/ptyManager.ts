@@ -1,5 +1,15 @@
 import { EventEmitter } from 'events'
-import * as pty from 'node-pty'
+import type * as NodePty from 'node-pty'
+
+// node-pty is a native addon (~5–9 ms to load + dlopen); it is only needed when the
+// first interactive terminal opens, so load it then instead of at app start. The
+// packaged path (asarUnpack'd node_modules/node-pty) resolves exactly as before.
+let _pty: typeof NodePty | null = null
+function loadPty(): typeof NodePty {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  if (!_pty) _pty = require('node-pty') as typeof NodePty
+  return _pty
+}
 import { augmentPath } from './spawnEnv'
 import { buildPtyInvocation, friendlySpawnError } from './ptyShell'
 
@@ -15,7 +25,7 @@ import { buildPtyInvocation, friendlySpawnError } from './ptyShell'
  * its exit propagates as a real `exit` event instead of being masked by the shell.
  */
 export class PtyManager extends EventEmitter {
-  private _ptys = new Map<string, pty.IPty>()
+  private _ptys = new Map<string, NodePty.IPty>()
 
   /** Start a PTY. `command` (e.g. "claude") runs first, then — unless
    *  `keepShell` is false — an interactive shell; omit `command` for a plain
@@ -28,7 +38,7 @@ export class PtyManager extends EventEmitter {
     // Cross-platform shell + argv (win32 cmd.exe vs unix bash) — see ptyShell.ts.
     const { file, args } = buildPtyInvocation(opts.command, opts.keepShell)
     try {
-      const p = pty.spawn(file, args, {
+      const p = loadPty().spawn(file, args, {
         name: 'xterm-256color',
         cols: opts.cols || 80,
         rows: opts.rows || 24,

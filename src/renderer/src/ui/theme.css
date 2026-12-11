@@ -665,6 +665,42 @@
 }
 
 /*
+ * SOFTWARE COMPOSITING — <html>.gpu-soft (set by the preload when main reports
+ * gpu_compositing = disabled_software/unavailable_*; see main/gpuMode.ts). Without a
+ * GPU every running animation is a full CPU raster+composite EVERY frame, whatever
+ * its timing function: measured +5.5 % CPU for one smooth pulse and still +2.6 % for
+ * a steps() blink, vs ~0 % static. So the infinite status motions go STATIC here
+ * (the idle-gate pause above still covers GPU boxes). Meaning is kept without
+ * motion: a working/live dot stays SOLID in the running hue with its halo, idle and
+ * stopped stay HOLLOW rings (StatusDot/StatusPill), the working card keeps its three
+ * thinking dots (frozen as a dim→bright ramp) plus its "Working…" line, and a
+ * stalled dot keeps its amber glow. Short-lived progress motion (.ad-spin /
+ * .ad-indet) only runs while something is in flight, so it stays.
+ */
+:root.gpu-soft .ad-live-dot,
+:root.gpu-soft .ad-thinking > i,
+:root.gpu-soft .ad-caret,
+:root.gpu-soft .dot.working,
+:root.gpu-soft .dot.stalled,
+:root.gpu-soft .sv-typing i {
+  animation: none !important;
+  will-change: auto !important;
+}
+:root.gpu-soft .ad-thinking > i:nth-child(1),
+:root.gpu-soft .sv-typing i:nth-child(1) { opacity: .35; }
+:root.gpu-soft .ad-thinking > i:nth-child(2),
+:root.gpu-soft .sv-typing i:nth-child(2) { opacity: .65; }
+:root.gpu-soft .ad-thinking > i:nth-child(3),
+:root.gpu-soft .sv-typing i:nth-child(3) { opacity: 1; }
+:root.gpu-soft .ad-caret { opacity: 1; }
+/* A full-window backdrop blur is re-rendered on the CPU for every change beneath
+ * it; the dimmed scrim alone keeps the dialog reading as foreground. */
+:root.gpu-soft .ad-scrim {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/*
  * REDUCED-MOTION GUARD — one place that silences ALL app motion (the new
  * state motions AND the legacy blink/pulse in styles.css / sessions.css) for
  * users who ask the OS to reduce motion. Live states then read by colour/shape

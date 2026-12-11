@@ -34,12 +34,15 @@ export interface AdvancedMode {
 // retired (0.3.63) — every expert control is shown app-wide. The hook API is kept
 // intact so the ~21 useAdvancedMode() consumers keep compiling; they all just read
 // `advanced: true`. setAdvanced/toggle are retained as no-ops for the same reason.
-const AdvancedModeContext = createContext<AdvancedMode>({
+// ONE module-level value: the provider used to build a fresh object (and two fresh
+// no-op closures) on every render, re-rendering every consumer whenever App did.
+const ALWAYS_ADVANCED: AdvancedMode = Object.freeze({
   advanced: true,
   loaded: true,
   setAdvanced: () => {},
   toggle: () => {}
 })
+const AdvancedModeContext = createContext<AdvancedMode>(ALWAYS_ADVANCED)
 
 export function useAdvancedMode(): AdvancedMode {
   return useContext(AdvancedModeContext)
@@ -48,9 +51,7 @@ export function useAdvancedMode(): AdvancedMode {
 export function AdvancedModeProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
   // Hardcoded on. No persisted read, no state — the value never changes.
   return (
-    <AdvancedModeContext.Provider
-      value={{ advanced: true, loaded: true, setAdvanced: () => {}, toggle: () => {} }}
-    >
+    <AdvancedModeContext.Provider value={ALWAYS_ADVANCED}>
       {children}
     </AdvancedModeContext.Provider>
   )

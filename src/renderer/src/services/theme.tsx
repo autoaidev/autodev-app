@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
 /**
  * Theme — the app-wide light/dark selection. Mirrors the AdvancedModeProvider:
@@ -113,8 +113,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }): Reac
     void window.api.setSettings({ theme: t }).catch(() => {})
   }, [])
 
+  // Stable context value: a fresh object every render would re-render every
+  // useTheme() consumer (bypassing memoRow) whenever App re-renders.
+  const value = useMemo(() => ({ theme, resolved, loaded, setTheme }), [theme, resolved, loaded, setTheme])
   return (
-    <ThemeContext.Provider value={{ theme, resolved, loaded, setTheme }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   )

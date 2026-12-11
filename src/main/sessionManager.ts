@@ -1,7 +1,19 @@
 import { EventEmitter } from 'events'
 import { existsSync, readdirSync, readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'fs'
 import { execFile } from 'child_process'
-import { watch, FSWatcher } from 'chokidar'
+import type { FSWatcher } from 'chokidar'
+
+// chokidar (+ its readdirp/anymatch/braces graph, ~12–22 ms of sync require) is only
+// needed once a session transcript is opened for live tail — require it then, not at
+// app start. Externalized CJS dependency, so a runtime require resolves it as before.
+let _chokidarWatch: typeof import('chokidar').watch | null = null
+function watch(...args: Parameters<typeof import('chokidar').watch>): FSWatcher {
+  if (!_chokidarWatch) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    _chokidarWatch = (require('chokidar') as typeof import('chokidar')).watch
+  }
+  return _chokidarWatch(...args)
+}
 import { homedir } from 'os'
 import { join } from 'path'
 import { resolveCliJs, nodeRunner } from './cli'

@@ -209,6 +209,8 @@ export function Modal({
       // own action buttons). A stray backdrop click used to discard an in-progress
       // dialog (e.g. the bulk Set-model or Add-character forms) — too easy to lose
       // work, so the scrim is inert and the ✕ is the deliberate close affordance.
+      // `ad-scrim` lets theme.css drop the backdrop blur under software compositing.
+      className="ad-scrim"
       style={{
         position: 'fixed',
         inset: 0,

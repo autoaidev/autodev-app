@@ -11,7 +11,8 @@
  * key (`claudeModel`, `grokModel`, …) is what `autodev config set` writes.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { createCatalogStore, type CatalogApi } from './modelCatalogStore'
 
 export interface ProviderOption {
   id: string
@@ -179,35 +180,22 @@ export interface ModelCatalogEntry {
   models: ModelInfo[]
 }
 
-// Cache the single catalog fetch process-wide — the catalog is static per CLI
-// version, so every picker shares one round-trip.
-let _catalogPromise: Promise<ModelCatalogEntry[]> | null = null
+// ONE catalog store process-wide (lib/modelCatalogStore.ts): a single models:list
+// round-trip shared by every picker, plus main's `models:changed` push once its
+// background CLI refresh lands (main serves the generated catalog first).
+const _catalogStore = createCatalogStore<ModelCatalogEntry>(() =>
+  typeof window === 'undefined' ? undefined : (window.api as unknown as CatalogApi<ModelCatalogEntry> | undefined)
+)
+/** The latest catalog (kicks the one shared fetch on first use). */
 export function fetchModelCatalog(): Promise<ModelCatalogEntry[]> {
-  if (!_catalogPromise) {
-    const call = window.api?.listModels?.()
-    _catalogPromise = (call ? Promise.resolve(call) : Promise.resolve([]))
-      .then((c) => (Array.isArray(c) ? (c as ModelCatalogEntry[]) : []))
-      .catch(() => [])
-  }
-  return _catalogPromise
+  return _catalogStore.fetch()
 }
 
-/** React hook: the full catalog (empty until loaded / on older CLI). */
+/** React hook: the full catalog (empty until loaded / on older CLI); live-updates. */
 export function useModelCatalog(): { catalog: ModelCatalogEntry[]; loading: boolean } {
-  const [catalog, setCatalog] = useState<ModelCatalogEntry[]>([])
-  const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    let live = true
-    void fetchModelCatalog().then((c) => {
-      if (!live) return
-      setCatalog(c)
-      setLoading(false)
-    })
-    return () => {
-      live = false
-    }
-  }, [])
-  return { catalog, loading }
+  const state = useSyncExternalStore(_catalogStore.subscribe, _catalogStore.getState)
+  useEffect(() => { void _catalogStore.fetch() }, [])
+  return state
 }
 
 /**

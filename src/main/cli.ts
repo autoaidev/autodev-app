@@ -51,6 +51,22 @@ export function resolveModelCatalogJson(): string | null {
 }
 
 /**
+ * Where a GENERATED model-catalog.json may live, best first: beside the CLI that
+ * will actually run (resolveModelCatalogJson), then the packaged bundled-CLI copy
+ * (<resources>/autodev-cli), then the dev staging copy (<app>/vendor/autodev-cli,
+ * written by `npm run bundle:cli`). Only the first one that exists is used; it is
+ * the instant first-screen answer for `models:list` until the live CLI refresh lands.
+ */
+export function modelCatalogJsonCandidates(): string[] {
+  const out: string[] = []
+  const beside = resolveModelCatalogJson()
+  if (beside) out.push(beside)
+  if (process.resourcesPath) out.push(join(process.resourcesPath, 'autodev-cli', 'model-catalog.json'))
+  try { out.push(join(app.getAppPath(), 'vendor', 'autodev-cli', 'model-catalog.json')) } catch { /* no app path */ }
+  return [...new Set(out)].filter((p) => existsSync(p))
+}
+
+/**
  * The GENERATED MCP catalog shipped next to the bundled CLI
  * (resources/autodev-cli/mcp-catalog.json, written by scripts/bundle-cli.mjs from
  * `autodev mcp catalog --json` at build time). Twin of resolveModelCatalogJson —
@@ -64,9 +80,21 @@ export function resolveMcpCatalogJson(): string | null {
   return existsSync(p) ? p : null
 }
 
-import { execFileSync } from 'child_process'
+import { execFile, execFileSync } from 'child_process'
 
 let _systemNode: string | null | undefined
+let _systemNodeProbe: Promise<string | null> | null = null
+
+/** Candidate system node binaries, in preference order. */
+function nodeCandidates(): string[] {
+  return [process.env['AUTODEV_NODE'], '/usr/bin/node', '/usr/local/bin/node', 'node'].filter((c): c is string => !!c)
+}
+
+/** Parse `node -v` output (e.g. "v22.22.2") → true when it is Node ≥ 22. */
+export function isNode22Plus(version: string): boolean {
+  const major = parseInt(String(version).trim().replace(/^v/, '').split('.')[0], 10)
+  return Number.isFinite(major) && major >= 22
+}
 
 /**
  * Locate a SYSTEM Node ≥ 22 binary. Electron's bundled node (process.execPath +
@@ -74,16 +102,44 @@ let _systemNode: string | null | undefined
  * opencode session/export features silently fail when the CLI runs under it.
  * Prefer a real system node so the CLI runs in its native environment; fall back
  * to Electron's node if none is found (claude/copilot still work).
+ *
+ * ASYNC + cached: probing runs `node -v` per candidate (~11 ms each when run
+ * synchronously, on the main thread). index.ts warms this after the window has
+ * loaded, so the sync `nodeRunner()` callers below hit the cache. Concurrent calls
+ * share one probe.
+ */
+export function findSystemNodeAsync(): Promise<string | null> {
+  if (_systemNode !== undefined) return Promise.resolve(_systemNode)
+  if (!_systemNodeProbe) {
+    _systemNodeProbe = (async () => {
+      for (const c of nodeCandidates()) {
+        const v = await new Promise<string | null>((res) => {
+          try {
+            execFile(c, ['-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout) => res(err ? null : String(stdout)))
+          } catch { res(null) }
+        })
+        // A sync probe may have resolved it meanwhile — never contradict it.
+        if (_systemNode !== undefined) return _systemNode
+        if (v && isNode22Plus(v)) { _systemNode = c; return c }
+      }
+      if (_systemNode === undefined) _systemNode = null
+      return _systemNode
+    })().finally(() => { _systemNodeProbe = null })
+  }
+  return _systemNodeProbe
+}
+
+/**
+ * Sync twin for the sync `nodeRunner()` callers. Uses the cache the async probe
+ * filled; only when nothing has been resolved yet (a CLI run before the deferred
+ * warm-up) does it fall back to the old synchronous probe.
  */
 function findSystemNode(): string | null {
   if (_systemNode !== undefined) return _systemNode
-  const candidates = [process.env['AUTODEV_NODE'], '/usr/bin/node', '/usr/local/bin/node', 'node']
-  for (const c of candidates) {
-    if (!c) continue
+  for (const c of nodeCandidates()) {
     try {
-      const v = execFileSync(c, ['-v'], { encoding: 'utf8' }).trim() // e.g. v22.22.2
-      const major = parseInt(v.replace(/^v/, '').split('.')[0], 10)
-      if (major >= 22) { _systemNode = c; return c }
+      const v = execFileSync(c, ['-v'], { encoding: 'utf8', windowsHide: true })
+      if (isNode22Plus(v)) { _systemNode = c; return c }
     } catch { /* not present */ }
   }
   _systemNode = null

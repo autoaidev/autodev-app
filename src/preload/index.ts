@@ -273,6 +273,9 @@ const api = {
   // model-catalog.json shipped with the CLI, so this is populated even offline;
   // returns [] only when no bundled CLI/catalog is present at all.
   listModels: (): Promise<ModelCatalogEntry[]> => ipcRenderer.invoke('models:list'),
+  // The live CLI catalog, pushed when it differs from what listModels() returned
+  // (main serves the generated catalog first and refreshes in the background).
+  onModelsChanged: (cb: (catalog: ModelCatalogEntry[]) => void) => sub('models:changed', cb),
   // Runners from the bundled CLI (`autodev providers --json`): the CLI's real provider
   // list + install / sign-in status on this machine + the CLI-side defaults.
   listProviders: (): Promise<{ providers: RunnerStatus[]; defaults?: { provider: string | null; models: Record<string, string> } } | { error: string }> =>
@@ -478,6 +481,26 @@ function sub(channel: string, cb: (...a: any[]) => void): () => void {
   ipcRenderer.on(channel, h)
   return () => ipcRenderer.removeListener(channel, h)
 }
+
+// Software compositing (main: gpuMode.ts) → `gpu-soft` on <html>, which swaps the
+// infinite status animations for static dots in CSS. The launch verdict arrives as a
+// renderer argv flag (no IPC round-trip before first paint); a later GPU fallback is
+// pushed as `gpu:soft`. The preload shares the page's DOM, so it sets the class
+// itself — the renderer bundle needs no code for it.
+const GPU_SOFT_ARG = '--autodev-gpu-soft' // mirror of main/gpuMode.ts GPU_SOFT_ARG
+function setGpuSoft(on: boolean): void {
+  const applyNow = (): boolean => {
+    const el = document.documentElement
+    if (!el) return false
+    el.classList.toggle('gpu-soft', on)
+    return true
+  }
+  if (!applyNow()) document.addEventListener('readystatechange', () => { applyNow() }, { once: true })
+}
+try {
+  if (Array.isArray(process.argv) && process.argv.includes(GPU_SOFT_ARG)) setGpuSoft(true)
+} catch { /* no argv in this context — keep full motion */ }
+ipcRenderer.on('gpu:soft', (_e, on: unknown) => setGpuSoft(on === true))
 
 contextBridge.exposeInMainWorld('api', api)
 export type Api = typeof api

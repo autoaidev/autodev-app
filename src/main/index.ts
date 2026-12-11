@@ -7,7 +7,10 @@ import { SessionManager } from './sessionManager'
 import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
 import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
-import { resolveCliJs, resolveModelCatalogJson, resolveMcpCatalogJson } from './cli'
+import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync } from './cli'
+import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
+import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
+import { runAfterFirstLoad } from './deferredStart'
 import { killTree } from './killTree'
 import type { McpCatalogServer, McpJsonEntry } from './agentManager'
 import * as appSettings from './appSettings'
@@ -31,14 +34,6 @@ import {
   runWorkspaceMove, recoverInterruptedMove, waitForProcessesGone, migrateProviderSessions, processesWithCwdInside, forceRemove,
   agentDirRemaps, type RestartItem, type StopOutcome, type WorkspaceMoveProgress, type PathRemap
 } from './workspaceMove'
-
-/** One provider family's model catalog, as emitted by `autodev models --json`. */
-interface ModelCatalogEntry {
-  family: string
-  default: string
-  models: Array<{ id: string; label: string; contextLimit: number }>
-}
-type ModelCatalog = ModelCatalogEntry[]
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -134,7 +129,18 @@ function openExternalSafe(url: string): void {
   } catch { /* not a valid URL — drop */ }
 }
 
+// Software-compositing verdict (see gpuMode.ts). Computed per window creation and
+// re-evaluated on `gpu-info-update` (a GPU process that fails init falls back to
+// software AFTER the window exists); a change is pushed as `gpu:soft`.
+let gpuSoft = false
+function computeGpuSoft(): boolean {
+  let status: Record<string, string> | undefined
+  try { status = app.getGPUFeatureStatus() as unknown as Record<string, string> } catch { status = undefined }
+  return isSoftwareCompositing(status, process.env['AUTODEV_GPU_SOFT'])
+}
+
 function createWindow(): void {
+  gpuSoft = computeGpuSoft()
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 760,
@@ -151,7 +157,10 @@ function createWindow(): void {
       // so the OS-level sandbox costs nothing while containing a renderer
       // compromise away from the privileged IPC surface (pty/cli/file reads).
       sandbox: true,
-      contextIsolation: true
+      contextIsolation: true,
+      // Software compositing → the preload puts `gpu-soft` on <html> and the CSS
+      // swaps the infinite status animations for static dots (see gpuMode.ts).
+      additionalArguments: gpuSoft ? [GPU_SOFT_ARG] : []
     }
   })
 
@@ -713,34 +722,29 @@ ipcMain.handle('cli:run', (_e, args: string[], cwd?: string) => manager.runCli(a
 // the Agents view spawning `autodev status <path> --all` every 4 s per running agent.
 ipcMain.handle('agent:todoItems', (_e, path: string) => readTodoStatus(String(path ?? '')))
 // The provider model catalog (id/label/contextLimit per family) sourced from the
-// bundled CLI's `autodev models --json`. The catalog is STATIC for a given CLI
-// version, so cache it in-memory after the first successful read. If the live CLI
-// run ever fails (slow/errored IPC), fall back to the GENERATED model-catalog.json
-// shipped beside the bundled CLI (written from that same `autodev models --json`
-// at build time) — a REAL, versioned catalog, so the fallback can never drift.
-// Only when neither is available (no CLI at all) do we return [].
-function readGeneratedCatalog(): ModelCatalog | null {
-  try {
-    const p = resolveModelCatalogJson()
-    if (!p) return null
-    const parsed = JSON.parse(readFileSync(p, 'utf8')) as ModelCatalog
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null
-  } catch { return null }
-}
-let _modelCatalog: ModelCatalog | null = null
-ipcMain.handle('models:list', async (): Promise<ModelCatalog> => {
-  if (_modelCatalog) return _modelCatalog
-  try {
-    const r = await manager.runCli(['models', '--json'])
-    if (r.code === 0 && r.stdout.trim().startsWith('[')) {
-      const parsed = JSON.parse(r.stdout) as ModelCatalog
-      if (Array.isArray(parsed) && parsed.length > 0) { _modelCatalog = parsed; return parsed }
+// bundled CLI's `autodev models --json`. Served by ModelCatalogService (see
+// modelCatalog.ts): the GENERATED model-catalog.json shipped beside the bundled CLI
+// answers the first screen instantly (no `node -v` probe, no CLI spawn); the live
+// CLI refresh runs a few seconds after the window loaded (whenReady below), is
+// cached for the session, and is pushed as `models:changed` when it differs. A
+// failed refresh is cached too, so nothing respawns the CLI every few seconds.
+const modelCatalog = new ModelCatalogService({
+  runCli: async () => {
+    await findSystemNodeAsync() // never let runCli's sync node probe run on the main thread
+    return manager.runCli(['models', '--json'])
+  },
+  readGenerated: async () => {
+    for (const p of modelCatalogJsonCandidates()) {
+      try {
+        const parsed = JSON.parse(await fsp.readFile(p, 'utf8')) as ModelCatalog
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed
+      } catch { /* try the next candidate */ }
     }
-  } catch { /* live CLI failed — fall through to the generated on-disk catalog */ }
-  const gen = readGeneratedCatalog()
-  if (gen) { _modelCatalog = gen; return gen }
-  return []
+    return null
+  },
+  onChange: (catalog) => broadcast('models:changed', catalog)
 })
+ipcMain.handle('models:list', (): Promise<ModelCatalog> => modelCatalog.get())
 // The runner list for Settings → Default runner & model, from the bundled CLI's
 // `autodev providers --json` (the CLI's real PROVIDERS map + install / sign-in
 // status on this machine + the CLI-side defaults). NOT cached: status changes the
@@ -1461,8 +1465,30 @@ app.whenReady().then(() => {
   // Re-assert the default runner/model into the CLI config (never strips a value
   // the user set from a terminal) so bundled + terminal loops resolve the same default.
   try { appSettings.applyRunnerDefaultsMirror({ startup: true }) } catch { /* best effort */ }
+  // Until the window has loaded, `models:list` must not spawn the CLI (it serves the
+  // generated catalog, or waits for the deferred refresh below when there is none).
+  modelCatalog.holdUntilGateOpens()
   createWindow()
   createTray()
+  // Deferred startup work, keyed off the window's first did-finish-load so none of it
+  // competes with the first paint: warm the system-node probe (async `node -v`, so
+  // later sync nodeRunner() callers hit the cache), then refresh the model catalog
+  // from the live CLI once the first screen has settled.
+  const firstWc = mainWindow ? (mainWindow as BrowserWindow).webContents : null
+  runAfterFirstLoad(firstWc, 1500, () => { void findSystemNodeAsync() })
+  runAfterFirstLoad(firstWc, 6000, () => {
+    modelCatalog.openGate()
+    void modelCatalog.refresh()
+  })
+  // A GPU process that failed init can fall back to software compositing after the
+  // window exists — re-derive the flag and push only a real change.
+  app.on('gpu-info-update', () => {
+    const next = computeGpuSoft()
+    if (next === gpuSoft) return
+    gpuSoft = next
+    console.log(`[gpu] compositing changed → gpu-soft=${next}`)
+    broadcast('gpu:soft', next)
+  })
   // Finish any move a crash/quit interrupted — after the window exists, async.
   setTimeout(() => { void recoverInterruptedMoves() }, 0)
   // Windows shell integration: if the user enabled the "Open as AutoDev agent"
@@ -1475,6 +1501,8 @@ app.whenReady().then(() => {
   if (coldFolder) deliverOpenFolder(coldFolder)
   // Auto-update (packaged builds only; guarded + try/catch so a missing feed is a
   // no-op). Downloads in the background, then ASKS before restarting to install.
+  // electron-updater is required lazily and the first check runs ~4 s after the
+  // window's first did-finish-load (autoUpdate.ts), not on the startup path.
   initAutoUpdate(() => mainWindow)
   // Re-verify the stored office token, then start polling office presence so the
   // Agents list reflects which characters are live in the office from launch.
