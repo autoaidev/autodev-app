@@ -111,6 +111,26 @@ test('forwarder: drops a byte-identical state, sends any change', () => {
   assert.equal(f.stats.deduped, 1)
 })
 
+test('forwarder: CLI 1.6.0 root-lock states (exit 75 stop, restart-wait) are never deduped', () => {
+  const { f, sent, fire } = mkForwarder()
+  const base = { path: '/a', running: true, activity: 'working', tasks: { total: 1, remaining: 1, done: 0 } }
+  f.push(base)
+  // The loop refused to start: the ONLY delta is exitCode / error / activity / running.
+  const busy = { ...base, running: false, activity: 'stopped', exitCode: 75,
+    error: 'Already running in this workspace — another autodev loop or harness owns it (.autodev/harness.lock). Stop that one first, then Start.' }
+  f.push(busy)
+  f.push({ ...busy }) // repeat → deduped
+  // Restart waited for the old child, then the new loop came up: back to running.
+  f.push({ ...base, exitCode: undefined, error: undefined })
+  assert.deepEqual(sent.map((s) => `${s.activity}:${s.exitCode ?? '-'}`), ['working:-', 'stopped:75', 'working:-'])
+  // Hidden (minimised during the restart): the trailing send still carries the newest state.
+  f.setHidden(true)
+  f.push(busy); f.push({ ...base, pid: 42 })
+  fire()
+  assert.equal(sent.at(-1).pid, 42)
+  assert.equal(sent.at(-1).activity, 'working')
+})
+
 test('forwarder: an out-of-band delivery that differs invalidates the dedupe entry', () => {
   const { f, sent } = mkForwarder()
   f.push({ path: '/a', activity: 'working' })
