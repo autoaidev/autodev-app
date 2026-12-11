@@ -84,3 +84,15 @@ test('normalizeGenerateLeader: present / absent / invalid', () => {
   assert.equal(normalizeGenerateLeader({ leader: { outcome: 'nope' } }), undefined)
   assert.equal(normalizeGenerateLeader(undefined), undefined)
 })
+
+test('Spawn office default: explicit choice > office.withLeader (non-null) > roster size', () => {
+  // Untouched switch, office never chose → roster size decides.
+  assert.equal(defaultWithLeader({ explicit: undefined, officePref: null, teamSize: 4 }), true)
+  assert.equal(defaultWithLeader({ explicit: undefined, officePref: undefined, teamSize: 1 }), false)
+  // Office saved a preference → it beats the roster size, both ways.
+  assert.equal(defaultWithLeader({ explicit: undefined, officePref: false, teamSize: 4 }), false)
+  assert.equal(defaultWithLeader({ explicit: undefined, officePref: true, teamSize: 1 }), true)
+  // The user flipped the switch → that wins over the office preference.
+  assert.equal(defaultWithLeader({ explicit: true, officePref: false, teamSize: 4 }), true)
+  assert.equal(defaultWithLeader({ explicit: false, officePref: true, teamSize: 4 }), false)
+})

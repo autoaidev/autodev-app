@@ -111,6 +111,7 @@ type Api = {
       createdAt?: string | null
       agentsCount?: number | null
       onlineAgentsCount?: number | null
+      withLeader?: boolean | null
     }>
   >
   officeSteer: (agentId: string, text: string) => Promise<{ ok?: boolean; error?: string }>
@@ -157,6 +158,8 @@ interface OfficeMetaEntry {
   createdAt?: string | null
   agentsCount?: number | null
   onlineAgentsCount?: number | null
+  /** Saved "include a team leader" preference (null = never chosen). */
+  withLeader?: boolean | null
 }
 
 interface OfficeState extends OfficeConnection {
@@ -246,6 +249,7 @@ function computeOffices(agents: OfficeAgent[], meta: OfficeMetaEntry[]): OfficeG
       if (o) {
         g.lastActivityAt = o.lastActivityAt ?? null
         g.createdAt = o.createdAt ?? null
+        g.withLeader = typeof o.withLeader === 'boolean' ? o.withLeader : null
       }
     }
   }
@@ -261,7 +265,8 @@ function officeMetaEqual(a: OfficeMetaEntry[], b: OfficeMetaEntry[]): boolean {
       a[i].name !== b[i].name ||
       a[i].id !== b[i].id ||
       // Recency drives the rail sort — a changed lastActivityAt must re-fold/re-sort.
-      (a[i].lastActivityAt ?? null) !== (b[i].lastActivityAt ?? null)
+      (a[i].lastActivityAt ?? null) !== (b[i].lastActivityAt ?? null) ||
+      (a[i].withLeader ?? null) !== (b[i].withLeader ?? null)
     )
       return false
   }

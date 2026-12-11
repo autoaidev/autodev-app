@@ -951,6 +951,8 @@ export class PixelOfficeClient {
       createdAt?: string | null
       agentsCount?: number | null
       onlineAgentsCount?: number | null
+      /** Saved "include a team leader" preference (null = never chosen). */
+      withLeader?: boolean | null
     }>
   > {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
@@ -962,7 +964,8 @@ export class PixelOfficeClient {
       lastActivityAt: o.lastActivityAt ?? null,
       createdAt: o.createdAt ?? null,
       agentsCount: typeof o.agentsCount === 'number' ? o.agentsCount : null,
-      onlineAgentsCount: typeof o.onlineAgentsCount === 'number' ? o.onlineAgentsCount : null
+      onlineAgentsCount: typeof o.onlineAgentsCount === 'number' ? o.onlineAgentsCount : null,
+      withLeader: typeof o.withLeader === 'boolean' ? o.withLeader : null
     }))
   }
 

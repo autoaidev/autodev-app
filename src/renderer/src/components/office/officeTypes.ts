@@ -59,6 +59,9 @@ export interface OfficeGroup {
   lastActivityAt?: string | null
   /** Office creation time (ISO) — the recency tiebreak when there's no activity yet. */
   createdAt?: string | null
+  /** The office's saved "include a team leader" preference (null = never chosen);
+   *  the ⚡ Spawn switch default after an explicit choice, before team size. */
+  withLeader?: boolean | null
 }
 
 /** How the office rail is ordered. `recent` (default) = most-recently-active first. */

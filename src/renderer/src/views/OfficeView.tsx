@@ -153,7 +153,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [removingOffice, setRemovingOffice] = useState('')
   const [spawnedOffices, setSpawnedOffices] = useState<Set<string>>(new Set())
   // "Include a team leader" for ⚡ Spawn office, per office. Absent = untouched →
-  // default by roster size (ON for 2+). Notes = what happened on the last spawn.
+  // the office's saved preference (office.withLeader), else roster size (ON for 2+). Notes = what happened on the last spawn.
   const [leaderChoices, setLeaderChoices] = useState<Record<string, boolean>>({})
   const [leaderNotes, setLeaderNotes] = useState<Record<string, { text: string; tone: 'ok' | 'warn'; outcome?: string }>>({})
   // The connected office server has no leader endpoint (older server) → stop asking
@@ -762,7 +762,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       // network) is a short note — the team still starts.
       const selection = pending.map((a) => ({ agentId: a.id, provider: a.provider || '' }))
       const hasLeader = g.agents.some((a) => a.isLeader)
-      if (!hasLeader && !leaderUnsupported && defaultWithLeader({ explicit: leaderChoices[g.slug], teamSize: g.agents.length })) {
+      if (!hasLeader && !leaderUnsupported && defaultWithLeader({ explicit: leaderChoices[g.slug], officePref: g.withLeader, teamSize: g.agents.length })) {
         const lr = await window.api.officeEnsureLeader(g.slug)
         if ('error' in lr && lr.unsupported) setLeaderUnsupported(true)
         const note = 'error' in lr
@@ -1456,7 +1456,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 <div style={{ padding: '8px 18px 0' }}>
                   <LeaderToggle
                     compact
-                    checked={defaultWithLeader({ explicit: leaderChoices[selectedGroup.slug], teamSize: total })}
+                    checked={defaultWithLeader({ explicit: leaderChoices[selectedGroup.slug], officePref: selectedGroup.withLeader, teamSize: total })}
                     onChange={(v) => setLeaderChoices((prev) => ({ ...prev, [selectedGroup.slug]: v }))}
                     disabled={spawningOffice === selectedGroup.slug}
                     keptName={lead?.name}
