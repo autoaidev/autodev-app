@@ -232,6 +232,15 @@ export function agentStatus(a: AgentState): { variant: StatusVariant; label: str
  * to a customer and often contradict the status word (130 is an interrupt, not a
  * timeout), so we never surface the number as the primary explanation.
  */
+/** CLI ≥1.6.0 `autodev start` exit when another loop / harness owns the workspace
+ *  root lock (EX_TEMPFAIL) — mirrors main/loopExit.ts. Shown as a stop, not a crash. */
+export const EXIT_ROOT_BUSY = 75
+
+/** Stopped because another autodev loop / harness already owns this workspace. */
+export function isRootBusyStop(a: AgentState): boolean {
+  return a.activity === 'stopped' && !a.running && a.exitCode === EXIT_ROOT_BUSY
+}
+
 export function describeExit(code?: number | null): string {
   if (code == null) return ''
   switch (code) {
@@ -245,6 +254,8 @@ export function describeExit(code?: number | null): string {
       return 'killed'
     case 143:
       return 'stopped'
+    case EXIT_ROOT_BUSY:
+      return 'already running elsewhere'
     default:
       return `stopped (code ${code})`
   }
@@ -297,6 +308,7 @@ export function rowMeta(a: AgentState, modelLabel?: string, advanced = true): { 
     const reason = describeExit(a.exitCode) || a.error || 'timed out'
     return { text: reason + retry, tone: 'red', mono: false }
   }
+  if (isRootBusyStop(a)) return { text: 'already running elsewhere', tone: 'amber', mono: false }
   if (a.activity === 'idle' && a.tasks.remaining === 0)
     return { text: 'idle · all done', tone: 'idle', mono: false }
   if (a.activity === 'working' && a.currentTask)
@@ -384,7 +396,9 @@ export function attentionTitle(a: AgentState): string | null {
 /**
  * A full-sentence attention summary for the main pane / inspector — WHAT went wrong
  * (and, implicitly, that it needs the operator). null when not in an attention
- * state, so callers can fall back to "All tasks complete." only when it's true.
+ * state (one exception: a stop because another loop/harness owns the workspace
+ * root lock, CLI exit 75), so callers can fall back to "All tasks complete." only
+ * when it's true.
  */
 export function attentionSummary(a: AgentState): string | null {
   // The human headline (same as the rail/Fleet row), not the raw folder id.
@@ -402,6 +416,10 @@ export function attentionSummary(a: AgentState): string | null {
       const retry = a.tasks.total > 0 ? ' — retries exhausted (2/2)' : ''
       return base + retry + '.'
     }
+    case 'stopped':
+      return isRootBusyStop(a)
+        ? `${who} didn't start: another autodev loop or harness already owns this workspace (.autodev/harness.lock). Stop that one first, then Start.`
+        : null
     default:
       return null
   }

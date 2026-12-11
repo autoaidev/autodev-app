@@ -14,7 +14,8 @@ import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, 
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
 import { latestOutputSnapshot } from './tailRead'
 import { readdir as readdirAsync } from 'fs/promises'
-import { ProcScanner, sameCandidates, matchCandidates, type ProcCandidate, type ExtCandidate } from './procScan'
+import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
+import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
 import { buildPresenceIndex, lookupPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 
 /** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
@@ -848,7 +849,7 @@ export class AgentManager extends EventEmitter {
     // (realpath'd) cwd matches this workspace. `fresh` forces a rescan for the
     // stop / restart-takeover / wait-for-exit paths that must see /proc live.
     for (const c of this._scanProc(fresh).extCandidates) {
-      if (c.cwd === path || c.cwdReal === target) pids.push(c.pid)
+      if (candidateMatches(c, path, target)) pids.push(c.pid)
     }
     return pids
   }
@@ -926,20 +927,29 @@ export class AgentManager extends EventEmitter {
     const selfUid = typeof process.getuid === 'function' ? process.getuid() : undefined
     for (const c of cands) {
       const ent = String(c.pid)
-      // Loose (external-pid) membership: an autodev+start process with a readable
-      // cwd. The office-presence / readState path matches these by workspace cwd.
+      // Strict shape: `…/autodev(.js) start [dir]` or (CLI ≥1.6.0) `…/autodev(.js)
+      // harness serve|stdio [dir]` — both run the task loop and hold the workspace
+      // root lock. The named dir is the workspace (relative → against the cwd).
+      const parsed = parseLoopCmdline(c.cmdline)
+      const argDir = parsed?.dir ? (c.cwd ? resolve(c.cwd, parsed.dir) : parsed.dir) : undefined
+      // Loose (external-pid) membership: an autodev loop process (start / harness
+      // serve|stdio) with a readable cwd. readState / stop / restart match these by
+      // workspace cwd OR the workspace named on the command line (a harness host
+      // started from elsewhere: `autodev harness serve <dir>`).
       if (c.cwd) {
         let cwdReal = c.cwd
         try { cwdReal = realpathSync(c.cwd) } catch { /* use raw */ }
-        extCandidates.push({ pid: c.pid, cwd: c.cwd, cwdReal })
+        const cand: ExtCandidate = { pid: c.pid, cwd: c.cwd, cwdReal }
+        if (argDir && argDir.startsWith('/')) {
+          cand.dir = argDir
+          try { cand.dirReal = realpathSync(argDir) } catch { cand.dirReal = argDir }
+        }
+        extCandidates.push(cand)
       }
-      // Strict (discovery) membership: `…/autodev(.js)` IMMEDIATELY followed by
-      // `start`, then the first non-flag arg is the workspace dir.
-      const args = c.cmdline.split('\0').filter(Boolean)
-      const si = args.findIndex((a, i) => a === 'start' && i > 0 && /(?:^|[\\/])autodev(?:\.js)?$/.test(args[i - 1]))
-      if (si < 0) continue
-      let dir: string | undefined
-      for (let i = si + 1; i < args.length; i++) { if (!args[i].startsWith('-')) { dir = args[i]; break } }
+      // Strict (discovery) membership: the parsed shape above; no dir argument =
+      // the loop's own cwd (what the CLI uses), when readable.
+      if (!parsed) continue
+      const dir = argDir ?? c.cwd
       if (!dir) continue
       let abs = dir
       try { abs = realpathSync(dir) } catch { /* cross-user / gone — use raw */ }
@@ -1221,7 +1231,13 @@ export class AgentManager extends EventEmitter {
       else activity = this._officeActivity(presence?.status)
     } else {
       exitCode = this._lastExit.get(path)
-      if (typeof exitCode === 'number' && exitCode !== 0) {
+      if (exitCode === EXIT_ROOT_BUSY) {
+        // The loop refused to start: another autodev loop / harness holds this
+        // workspace's root lock (one we can't see as a local pid — e.g. it just
+        // exited, or runs under another user). Not a crash: a plain stop + why.
+        activity = 'stopped'
+        error = ROOT_BUSY_MESSAGE
+      } else if (typeof exitCode === 'number' && exitCode !== 0) {
         activity = 'crashed'
         error = `Loop exited with code ${exitCode}.`
       } else {
@@ -1487,6 +1503,18 @@ export class AgentManager extends EventEmitter {
     // (that would fight the operate session for the same office slug). It is always
     // "running" while tracked, so report alreadyRunning.
     if (this._operating.has(path)) return { ok: true, alreadyRunning: true }
+    // RESTART overlap with our OWN child: restart is stop() → short gap → start(),
+    // and the old loop can still be shutting down (SIGINT/SIGTERM, SIGKILL fallback
+    // at 4s) while it holds the CLI's workspace root lock. Wait for it to actually
+    // exit before spawning, while _intentionalStop still marks it as a user stop
+    // (so its exit reads clean, not a crash). Without this the start no-op'd as
+    // 'alreadyRunning' and the restart only happened via the crash auto-retry; with
+    // CLI ≥1.6.0 an overlapping spawn would also sit out the ~4.5s lock wait.
+    const stopping = this._procs.get(path)
+    if (stopping && this._intentionalStop.has(path) && !isRetry) {
+      await this._waitChildExit(stopping, RESTART_EXIT_WAIT_MS)
+      if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
+    }
     // A fresh (manual / spawn-office) start clears the crash-retry budget and any
     // pending "user stopped this" marker; an auto-retry preserves the budget.
     this._intentionalStop.delete(path)
@@ -1592,7 +1620,8 @@ export class AgentManager extends EventEmitter {
       const userStopped = this._intentionalStop.has(path) || this._disposing
       this._lastExit.set(path, userStopped ? 0 : code)
       if (userStopped) this._crashRetries.delete(path)
-      this.emit('log', { path, line: `\n[loop exited code=${code ?? '?'}${selfStopped ? ' (stopped by the office)' : userStopped ? ' (user stop)' : ''}]\n` })
+      const busy = !userStopped && code === EXIT_ROOT_BUSY
+      this.emit('log', { path, line: `\n[loop exited code=${code ?? '?'}${selfStopped ? ' (stopped by the office)' : userStopped ? ' (user stop)' : busy ? ' (already running in this workspace — another autodev loop or harness owns it)' : ''}]\n` })
       this.emit('changed')
       this._maybeAutoRestart(path, provider, code)
     })
@@ -1612,6 +1641,16 @@ export class AgentManager extends EventEmitter {
     return { ok: true }
   }
 
+  /** Resolve once `child` has exited (or after `ms`, whichever comes first). */
+  private _waitChildExit(child: ChildProcess, ms: number): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+    return new Promise((settle) => {
+      const done = (): void => { clearTimeout(t); child.off('exit', done); settle() }
+      const t = setTimeout(done, ms)
+      child.once('exit', done)
+    })
+  }
+
   /**
    * Auto-restart a loop that CRASHED — not one the user stopped and not on app
    * quit. Budget of MAX_CRASH_RETRIES, replenished once a loop stays healthy past
@@ -1620,7 +1659,16 @@ export class AgentManager extends EventEmitter {
    */
   private _maybeAutoRestart(path: string, provider: string | undefined, code: number | null): void {
     if (this._disposing || this._intentionalStop.has(path)) { this._intentionalStop.delete(path); return }
-    if (code === 0) { this._crashRetries.delete(path); return }   // clean end — not a crash
+    const kind = classifyLoopExit(code)
+    if (kind === 'clean') { this._crashRetries.delete(path); return }   // clean end — not a crash
+    if (kind === 'root-busy') {
+      // CLI ≥1.6.0 exit 75: another live loop / harness owns this workspace's root
+      // lock and didn't let go within the CLI's wait. Retrying would only spawn a
+      // duplicate that waits and exits 75 again — leave it to the current owner.
+      this._crashRetries.delete(path)
+      this.emit('log', { path, line: `\n[not restarting: ${ROOT_BUSY_MESSAGE}]\n` })
+      return
+    }
 
     const ranMs = Date.now() - (this._spawnedAt.get(path) ?? Date.now())
     if (ranMs > AgentManager.RETRY_RESET_MS) this._crashRetries.delete(path)

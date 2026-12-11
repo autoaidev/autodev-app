@@ -1,5 +1,5 @@
 /**
- * Incremental /proc scanner for local `autodev … start` loop detection.
+ * Incremental /proc scanner for local `autodev … start` (and `autodev harness serve|stdio`) loop detection.
  *
  * The app derives an agent's running status from a local loop process OR office
  * presence, so it walks /proc on a short cadence. A full walk reads
@@ -55,9 +55,55 @@ interface NegEntry { checkedAt: number; checks: number }
 
 export const DEFAULT_NEGATIVE_TTL_MS = 60_000
 
+/**
+ * The loose loop predicate (one pid's cmdline, NUL-separated): it mentions
+ * `autodev` and either `start` or `harness serve` / `harness stdio`. CLI ≥1.6.0
+ * harness hosts run the same task loop and hold the same workspace root lock
+ * (.autodev/harness.lock) as `autodev start`, so the app must see them as the
+ * workspace's live loop too. A harness CLIENT call (`autodev harness status`,
+ * `… harness steer "start …"`) is short-lived and never owns the workspace —
+ * excluded even when an argument happens to contain "start".
+ */
 export function isAutodevStartCmdline(raw: string): boolean {
   const joined = raw.replace(/\0/g, ' ')
-  return /autodev/.test(joined) && /\bstart\b/.test(joined)
+  if (!/autodev/.test(joined)) return false
+  if (/\bharness\s+(?:serve|stdio)\b/.test(joined)) return true
+  if (/(?:^|[\\/\s])autodev(?:\.js)?\s+harness\s+/.test(joined)) return false
+  return /\bstart\b/.test(joined)
+}
+
+/** Options that take a separate value argument (`start` + `harness serve|stdio`),
+ *  so the workspace arg isn't mistaken for e.g. the `-p grok` value. */
+const VALUE_FLAGS = new Set(['-p', '--provider', '-m', '--model', '--todo', '--session-name', '--port', '--token-file', '--allow-origin'])
+
+export type LoopVerb = 'start' | 'harness serve' | 'harness stdio'
+
+/**
+ * The strict loop shape: `…/autodev(.js)` IMMEDIATELY followed by `start`, or by
+ * `harness serve` / `harness stdio`. `dir` = the workspace argument (the first
+ * positional after the verb, skipping option values), undefined when omitted —
+ * the CLI then uses its cwd. null for anything else.
+ */
+export function parseLoopCmdline(raw: string): { verb: LoopVerb; dir?: string } | null {
+  const args = raw.split('\0').filter(Boolean)
+  for (let i = 1; i < args.length; i++) {
+    if (!/(?:^|[\\/])autodev(?:\.js)?$/.test(args[i - 1])) continue
+    let verb: LoopVerb | null = null
+    let at = i + 1
+    if (args[i] === 'start') verb = 'start'
+    else if (args[i] === 'harness' && (args[i + 1] === 'serve' || args[i + 1] === 'stdio')) { verb = `harness ${args[i + 1]}` as LoopVerb; at = i + 2 }
+    if (!verb) continue
+    let dir: string | undefined
+    for (let j = at; j < args.length; j++) {
+      const a = args[j]
+      if (VALUE_FLAGS.has(a)) { j++; continue }
+      if (a.startsWith('-')) continue
+      dir = a
+      break
+    }
+    return { verb, dir }
+  }
+  return null
 }
 
 export class ProcScanner {
@@ -140,13 +186,20 @@ export class ProcScanner {
   }
 }
 
-/** A loop candidate with a readable cwd, plus its realpath (symlinked homes). */
-export interface ExtCandidate { pid: number; cwd: string; cwdReal: string }
+/** A loop candidate with a readable cwd, plus its realpath (symlinked homes).
+ *  `dir`/`dirReal` = the workspace named on its command line (absolute), when
+ *  given — a `harness serve <dir>` host need not run with cwd = workspace. */
+export interface ExtCandidate { pid: number; cwd: string; cwdReal: string; dir?: string; dirReal?: string }
+
+/** Does this candidate own the workspace `path` (realpath `target`)? */
+export function candidateMatches(c: ExtCandidate, path: string, target: string): boolean {
+  return c.cwd === path || c.cwdReal === target || (c.dir !== undefined && (c.dir === path || c.dirReal === target))
+}
 
 /** True when two candidate lists name the same pids with the same cwds. */
 export function sameCandidates(a: readonly ExtCandidate[], b: readonly ExtCandidate[]): boolean {
   if (a.length !== b.length) return false
-  const key = (c: ExtCandidate): string => `${c.pid}\0${c.cwd}\0${c.cwdReal}`
+  const key = (c: ExtCandidate): string => `${c.pid}\0${c.cwd}\0${c.cwdReal}\0${c.dir ?? ''}\0${c.dirReal ?? ''}`
   const set = new Set(a.map(key))
   for (const c of b) if (!set.has(key(c))) return false
   return true
@@ -156,6 +209,6 @@ export function sameCandidates(a: readonly ExtCandidate[], b: readonly ExtCandid
  *  callers can compare two scans for one workspace. '' = no loop. */
 export function matchCandidates(cands: readonly ExtCandidate[], path: string, target: string): string {
   const pids: number[] = []
-  for (const c of cands) if (c.cwd === path || c.cwdReal === target) pids.push(c.pid)
+  for (const c of cands) if (candidateMatches(c, path, target)) pids.push(c.pid)
   return pids.sort((x, y) => x - y).join(',')
 }

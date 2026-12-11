@@ -6,7 +6,6 @@ import {
   agentIdHash,
   agentStatus,
   stateLabelForAgent,
-  isAttention,
   attentionTitle,
   attentionSummary,
   agentHeadline
@@ -208,7 +207,7 @@ function AgentDetailView({
   const [officeNoticeDismissed, setOfficeNoticeDismissed] = React.useState<string | null>(null)
 
   const count = taskCount ?? { done: agent.tasks.done, total: agent.tasks.total }
-  const attnSummary = isAttention(agent) ? attentionSummary(agent) : null
+  const attnSummary = attentionSummary(agent) // null unless attention (or a root-lock-busy stop)
 
   // Reconcile the office indicator with the ONE live session truth (R4 + R6): the
   // header, Chat, composer and Setup row all derive from deriveOfficeLinkStatus, so

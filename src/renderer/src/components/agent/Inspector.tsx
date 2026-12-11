@@ -3,7 +3,7 @@ import { memoRow } from '@renderer/lib/stableMemo'
 import { Button, StatusDot, StatusPill, Chip, Pill, Icon } from '@renderer/ui'
 import type { StatusVariant } from '@renderer/ui'
 import { AgentState, providerShort } from './AgentRow'
-import { isAttention, attentionSummary } from '@renderer/services/model'
+import { attentionSummary } from '@renderer/services/model'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { useSessionActions } from '@renderer/services/sessionsService'
@@ -173,7 +173,7 @@ function TodoSection({ agent, todo }: { agent: AgentState; todo: AgentTasks }): 
   const list = items ?? []
   // An interrupted / retry-exhausted / needs-you run must never read as calmly
   // "All tasks complete" — surface the attention reason instead (R4).
-  const attention = isAttention(agent) ? attentionSummary(agent) : null
+  const attention = attentionSummary(agent) // null unless attention (or a root-lock-busy stop)
 
   return (
     <div style={{ padding: '18px 20px 14px', borderBottom: '1px solid var(--bd-card)' }}>
