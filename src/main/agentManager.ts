@@ -797,7 +797,7 @@ export class AgentManager extends EventEmitter {
   private _extTail = new Map<string, { file: string; offset: number }>()
   // _latestOutput memo: path → the snapshot computed for (file, size, mtime).
   private _outSnap = new Map<string, { file: string; size: number; mtimeMs: number; text: string }>()
-  /** TODO.md counts memoised on (size, mtime, ino) — see todoCounts.ts. */
+  /** TODO.md counts memoised on (size, mtime, ctime, ino) + the racy-git rule — see todoCounts.ts. */
   private _todo = new TodoCountsCache()
   /**
    * Workspaces whose `lastOutput` the renderer is showing (the Activity pane via

@@ -201,11 +201,8 @@ function createWindow(): void {
   // Visibility can change without a focus change (restore/show on a VNC desktop
   // that keeps another window focused): keep the scan background + the
   // agent:updated hidden-coalescing flag in step, so showing always flushes.
-  mainWindow.on('show', () => updateScanBackground())
-  mainWindow.on('hide', () => updateScanBackground())
-  mainWindow.on('minimize', () => updateScanBackground())
-  mainWindow.on('restore', () => updateScanBackground())
-  for (const ev of ['show', 'hide', 'minimize', 'restore'] as const) mainWindow.on(ev as any, updateScanBackground)
+  // (One listener per event — updateScanBackground also syncs agentUpdates.setHidden.)
+  for (const ev of ['show', 'hide', 'minimize', 'restore'] as const) mainWindow.on(ev as any, () => updateScanBackground())
   // Closing the window must NOT SIGKILL every running agent. If loops are active,
   // hide to the tray and keep them running; the user quits explicitly from the
   // tray (or the in-app Quit) which sets isQuitting.

@@ -5,10 +5,10 @@
  */
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync, utimesSync, statSync, renameSync, unlinkSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, utimesSync, statSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { todoCountsFromText, TodoCountsCache } from '../src/main/todoCounts.ts'
+import { todoCountsFromText, TodoCountsCache, RACY_MS } from '../src/main/todoCounts.ts'
 import { AgentUpdateForwarder, isWatchNoise } from '../src/main/agentUpdateForwarder.ts'
 import { OutputWatch } from '../src/renderer/src/services/outputWatch.ts'
 
@@ -42,7 +42,8 @@ test('todoCountsFromText is identical to the old parser', () => {
 test('TodoCountsCache: unchanged file is not re-read; size / mtime / replace invalidate', () => {
   const f = join(dir, 'TODO.md')
   writeFileSync(f, '- [ ] one\n- [x] two\n')
-  const c = new TodoCountsCache()
+  // Reads happen well past the files' stamps (the racy window is tested below).
+  const c = new TodoCountsCache(() => Date.now() + 10_000)
   assert.deepEqual(c.get(f), oldCounts('- [ ] one\n- [x] two\n'))
   assert.equal(c.reads, 1)
   c.get(f); c.get(f)
@@ -77,6 +78,46 @@ test('TodoCountsCache: unchanged file is not re-read; size / mtime / replace inv
   unlinkSync(f)
   assert.deepEqual(c.get(f), { total: 0, remaining: 0, done: 0 })
   assert.equal(c.size, 0)
+})
+
+test('TodoCountsCache: racy-git rule — a snapshot taken within RACY_MS of the mtime is re-read until it ages', () => {
+  const f = join(dir, 'TODO-racy.md')
+  writeFileSync(f, '- [ ] one\n- [ ] two\n')
+  const st = statSync(f)
+  const stamp = Math.max(st.mtimeMs, st.ctimeMs)
+  let now = stamp + 300
+  const c = new TodoCountsCache(() => now)
+  assert.equal(c.get(f).done, 0)
+  assert.equal(c.reads, 1)
+  // The stat is unchanged — exactly what a same-size edit inside one timestamp tick
+  // looks like — but the snapshot was racily clean, so it must not be trusted.
+  now = stamp + 900
+  assert.equal(c.get(f).done, 0)
+  assert.equal(c.reads, 2, 'racily-clean snapshot is not trusted: re-read')
+  now = stamp + RACY_MS + 50
+  c.get(f)
+  assert.equal(c.reads, 3, 'first read past the racy window re-snapshots as trusted')
+  c.get(f); c.get(f)
+  assert.equal(c.reads, 3, 'trusted snapshot: memo hits')
+})
+
+test('TodoCountsCache: same size + restored mtime (- [ ] → - [x]) still misses via ctime', () => {
+  const f = join(dir, 'TODO-ctime.md')
+  writeFileSync(f, '- [ ] one\n')
+  const sec = Math.floor(Date.now() / 1000) - 60 // a whole second: restorable exactly
+  utimesSync(f, sec, sec)
+  const t0 = statSync(f)
+  const c = new TodoCountsCache(() => Date.now() + 10_000)
+  assert.equal(c.get(f).done, 0)
+  // ctime is stamped from a coarse kernel tick: two writes inside one tick share it
+  // (that case is the racy rule's — see above). Step past the tick so ctime moves.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30)
+  writeFileSync(f, '- [x] one\n')
+  utimesSync(f, sec, sec) // mtime restored; ctime moves
+  const t1 = statSync(f)
+  assert.equal(t1.size, t0.size); assert.equal(t1.mtimeMs, t0.mtimeMs)
+  assert.notEqual(t1.ctimeMs, t0.ctimeMs)
+  assert.equal(c.get(f).done, 1, 'ctime change invalidates')
 })
 
 test('isWatchNoise: lock heartbeats + their atomic tmp files only', () => {
@@ -259,4 +300,12 @@ test('outputWatch: a path released before the reply lands is not seeded', async 
   await tick()
   assert.deepEqual(snaps[0], { '/b': 'out:/b' })
   for (const s of snaps) assert.equal('/a' in s, false)
+})
+
+test('main window: each visibility event registers updateScanBackground exactly once (no duplicate listeners)', () => {
+  const src = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+  const direct = src.match(/mainWindow\.on\((['"])(show|hide|minimize|restore)\1/g) ?? []
+  assert.deepEqual(direct, [], 'no per-event listener next to the loop')
+  const loops = src.match(/for \(const ev of \['show', 'hide', 'minimize', 'restore'\] as const\) mainWindow\.on\(ev as any, \(\) => updateScanBackground\(\)\)/g) ?? []
+  assert.equal(loops.length, 1)
 })

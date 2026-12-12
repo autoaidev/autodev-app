@@ -1,6 +1,6 @@
 /**
  * TODO.md task counts for an agent's state row (tasks total/remaining/done + the
- * "what is it on" line), memoised per file on (size, mtimeMs, ino).
+ * "what is it on" line), memoised per file on (size, mtimeMs, ctimeMs, ino).
  *
  * readState() runs for EVERY agent on every `agents:list` poll and every watch /
  * scan tick. TODO.md files grow for the life of an autonomous run (seen at ~2 MB),
@@ -9,6 +9,12 @@
  * file now costs one stat. The cache key mirrors agentManager `_outSnap`; `ino` is
  * added so an atomic tmp+rename replacement with an identical size/mtime still
  * misses. A file that vanishes is forgotten (and reads as zero counts, as before).
+ *
+ * RACY-GIT RULE: `- [ ]` → `- [x]` is a same-size in-place edit, and two writes in
+ * one mtime tick (coarse FS timestamps, or a read racing the writer) leave size AND
+ * mtime unchanged. So a snapshot taken less than RACY_MS after the file's mtime is
+ * never trusted — the next call re-reads (and re-snapshots) until a read lands
+ * RACY_MS past the mtime; only then can a later edit no longer share its stamp.
  */
 import { statSync, readFileSync } from 'fs'
 
@@ -28,19 +34,27 @@ export function todoCountsFromText(t: string): TodoCounts {
   return { total: pending + inProgress + done, remaining: pending + inProgress, done, currentTask }
 }
 
-type Snap = { size: number; mtimeMs: number; ino: number; counts: TodoCounts }
+/** A snapshot taken within this long of the file's mtime is "racily clean". */
+export const RACY_MS = 2000
+
+type Stat = { size: number; mtimeMs: number; ctimeMs: number; ino: number }
+type Snap = Stat & { counts: TodoCounts; trusted: boolean }
 
 export class TodoCountsCache {
   private _snap = new Map<string, Snap>()
+  private readonly _now: () => number
   /** Full reads performed (tests / diagnostics). */
   reads = 0
 
+  constructor(now: () => number = Date.now) { this._now = now }
+
   /** Counts for `file`; a fresh copy each call so callers can't mutate the cache. */
   get(file: string): TodoCounts {
-    let st: { size: number; mtimeMs: number; ino: number }
+    let st: Stat
     try { st = statSync(file) } catch { this._snap.delete(file); return { ...EMPTY } }
+    const now = this._now()
     const hit = this._snap.get(file)
-    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.ino === st.ino) return { ...hit.counts }
+    if (hit && hit.trusted && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.ctimeMs === st.ctimeMs && hit.ino === st.ino) return { ...hit.counts }
     let counts: TodoCounts
     try {
       this.reads++
@@ -48,7 +62,9 @@ export class TodoCountsCache {
     } catch { this._snap.delete(file); return { ...EMPTY } }
     // Keyed on the PRE-read stat: if the file changed between stat and read, the
     // next call sees a newer stat and re-reads — never a stale pin.
-    this._snap.set(file, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, counts })
+    // Trusted only when this read happened RACY_MS past BOTH stamps (racy-git rule).
+    const trusted = now - Math.max(st.mtimeMs, st.ctimeMs) >= RACY_MS
+    this._snap.set(file, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, counts, trusted })
     return { ...counts }
   }
 
