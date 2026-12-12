@@ -19,7 +19,7 @@ import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, type EnsureLeaderResult, type EnsureLeaderOutcome } from './officeLeader'
-import { LookupCache, EventsDelta, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, backOffCursor, newestCursor } from './officeEventsCache'
+import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
 /** Concise main-process tracing for the pixel-office flow. Always on (low
@@ -496,6 +496,8 @@ const HOOK_SHARE_MS = 1_500
 const ROOM_HOOK_DEPTH = 300
 /** Seconds the Room's message cursor is backed off each poll (see roomFeed). */
 const ROOM_CURSOR_OVERLAP_S = 10
+/** Hook-event heads kept (office-wide + per-character feeds the live views poll). */
+const HOOK_HEAD_CACHE = 16
 
 /** One cached newest-first `/api/hooks/events` head (raw server rows). */
 interface HookHead {
@@ -504,6 +506,8 @@ interface HookHead {
   depth: number
   hasMore: boolean
   total: number
+  /** `total` came from the server (an exact count), not a fallback. */
+  totalExact: boolean
   fullAt: number
   at: number
   /** Newest-window size the next refresh asks for (nextWindowSize). */
@@ -608,7 +612,7 @@ export class PixelOfficeClient {
    * agentId, '' = whole office), refreshed by a SMALL newest window that must
    * overlap what we hold (else a full page). Round-3 item 2; see _hookPage.
    */
-  private _hookHeads = new Map<string, HookHead>()
+  private _hookHeads = new HeadLru<HookHead>(HOOK_HEAD_CACHE)
   private _hookInflight = new Map<string, Promise<HookHead>>()
   /** Room feed: per-feed "narration rows already sent" (same token contract as eventsFeed). */
   private _roomDelta = new EventsDelta<OfficeMessage & { agentId: string }>((r) => `${r.at}|${r.kind ?? ''}|${r.role}|${r.text}`)
@@ -1507,7 +1511,7 @@ export class PixelOfficeClient {
    * (Events rail, card latest-line, chat, Room) share one request. A failed fetch
    * serves the last head (or nothing), like the old `.catch(() => ({ data: [] }))`.
    */
-  private async _hookPage(officeId: number | string, agentId: string, limit: number): Promise<{ rows: any[]; hasMore: boolean; total: number; nextBefore: number | null }> {
+  private async _hookPage(officeId: number | string, agentId: string, limit: number, insert = true): Promise<{ rows: any[]; hasMore: boolean; total: number; nextBefore: number | null }> {
     const depth = Math.max(1, Math.min(500, Math.trunc(Number(limit)) || 200))
     const key = this._lk(`hooks:${officeId}|${agentId}`)
     const slice = (h: HookHead | undefined): { rows: any[]; hasMore: boolean; total: number; nextBefore: number | null } => {
@@ -1525,13 +1529,14 @@ export class PixelOfficeClient {
       const h = await again.catch(() => undefined)
       if (h && h.depth >= depth) return slice(h)
     }
-    const p = this._refreshHookHead(key, officeId, agentId, Math.max(depth, cur?.depth ?? 0), cur)
+    const p = this._refreshHookHead(key, officeId, agentId, Math.max(depth, cur?.depth ?? 0), cur, insert)
       .finally(() => { if (this._hookInflight.get(key) === p) this._hookInflight.delete(key) })
     this._hookInflight.set(key, p)
     try { return slice(await p) } catch { return slice(this._hookHeads.get(key)) }
   }
 
-  private async _refreshHookHead(key: string, officeId: number | string, agentId: string, depth: number, cur: HookHead | undefined): Promise<HookHead> {
+  /** `insert: false` — a one-off read: refresh a held head, never add one (HeadLru). */
+  private async _refreshHookHead(key: string, officeId: number | string, agentId: string, depth: number, cur: HookHead | undefined, insert = true): Promise<HookHead> {
     const ep = this._epoch
     const base = `/api/hooks/events?office_id=${encodeURIComponent(String(officeId))}${agentId ? `&agent_id=${encodeURIComponent(agentId)}` : ''}&order=desc`
     const totalOf = (raw: any, fallback: number): number => (typeof raw?.total === 'number' ? raw.total : fallback)
@@ -1539,7 +1544,7 @@ export class PixelOfficeClient {
       const raw = await this.getJson(`${base}&limit=${depth}`)
       const rows: any[] = Array.isArray(raw?.data) ? raw.data : []
       const now = Date.now()
-      return { rows, depth, hasMore: !!raw?.hasMore, total: totalOf(raw, rows.length), fullAt: now, at: now, window: nextWindowSize(0) }
+      return { rows, depth, hasMore: !!raw?.hasMore, total: totalOf(raw, rows.length), totalExact: typeof raw?.total === 'number', fullAt: now, at: now, window: nextWindowSize(0) }
     }
     // After a full page, size the next window by how many rows were NEW since the
     // head we had — a busy feed (> the window per poll) must not loop window→full.
@@ -1558,20 +1563,17 @@ export class PixelOfficeClient {
       const w = cur.window
       const raw = await this.getJson(`${base}&limit=${w}`)
       const win: any[] = Array.isArray(raw?.data) ? raw.data : []
-      const m = mergeNewestWindow(cur.rows, win, w, cur.depth)
+      // Exact totals (same filter, before/after) also catch rows below the window.
+      const m = mergeNewestWindow(cur.rows, win, w, cur.depth, cur.totalExact && typeof raw?.total === 'number' ? { prev: cur.total, now: raw.total } : undefined)
       if (m.gap) h = await fullAfter()
       else {
         h = {
-          rows: m.rows, depth: cur.depth, hasMore: cur.hasMore || m.trimmed, total: totalOf(raw, cur.total),
+          rows: m.rows, depth: cur.depth, hasMore: cur.hasMore || m.trimmed, total: totalOf(raw, cur.total), totalExact: typeof raw?.total === 'number',
           fullAt: cur.fullAt, at: Date.now(), window: nextWindowSize(m.added)
         }
       }
     }
-    if (ep === this._epoch) {
-      this._hookHeads.delete(key)
-      this._hookHeads.set(key, h)
-      while (this._hookHeads.size > 16) this._hookHeads.delete(this._hookHeads.keys().next().value as string)
-    }
+    if (ep === this._epoch) this._hookHeads.set(key, h, insert)
     return h
   }
 
@@ -1672,11 +1674,13 @@ export class PixelOfficeClient {
   /**
    * The office ROOM feed (round-3 item 5) — ONE office-wide poll instead of a
    * messages + 120-row hook-events poll per character every 4 s.
-   *   • messages: the office-scoped ascending feed `/api/offices/{id}/replay/messages`
-   *     with its keyset cursor — the caller passes the `after` it got last time and
-   *     receives only newer rows (null → the whole office, ≤500 rows server-side).
-   *     A server without that route falls back to per-character `/api/messages`
-   *     (full rows, cursor stays null) for 5 min before retrying.
+   *   • messages: the caller passes the `after` it got last time. null (first load,
+   *     reload, evicted room) SEEDS from each character's newest rows and returns the
+   *     newest seeded row's cursor; a cursor reads the office-scoped ascending feed
+   *     `/api/offices/{id}/replay/messages` forward from it (never from null — that
+   *     route starts at the OLDEST row). A server without that route falls back to
+   *     per-character `/api/messages` (cursor stays null) for 5 min before retrying.
+   *     See fetchRoomMessages.
    *   • narration: the office-wide hook head (_hookPage, shared with the Events rail /
    *     card latest-line) mapped to chat rows; `token` works like eventsFeed — the
    *     current token gets only new/changed rows, any other token the full set.
@@ -1704,35 +1708,26 @@ export class PixelOfficeClient {
           if (r) rows.push(r)
         }
         const legacyKey = String(officeId)
-        if (Date.now() >= (this._roomLegacyUntil.get(legacyKey) ?? 0)) {
-          try {
-            // The cursor is (created_at in whole SECONDS, random id): a row created in
-            // the same second with a smaller id, or one committed late, sorts BEHIND
-            // the last row we saw and would never be returned. Re-read a short
-            // overlap instead (`<secs-10>:0`); the renderer merge de-duplicates by key.
-            let cursor = after ? backOffCursor(String(after), ROOM_CURSOR_OVERLAP_S) : null
-            const kept = after ? String(after) : null
-            for (let page = 0; page < 4; page++) {
-              const raw = await this.getJson(`/api/offices/${encodeURIComponent(String(officeId))}/replay/messages?limit=500${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`)
-              for (const m of (Array.isArray(raw?.data) ? raw.data : [])) push(m)
-              if (typeof raw?.nextAfter === 'string' && raw.nextAfter) cursor = raw.nextAfter
-              if (!raw?.hasMore) break
-            }
-            // Hand back the newest row's cursor (never the backed-off one).
-            return { rows, after: newestCursor(cursor, kept) }
-          } catch (e) {
-            if ((e as Error)?.message?.includes('expired')) throw e
-            // Only a missing route (older server) switches to per-character polling;
-            // a transient 5xx / timeout just fails this poll.
-            if (!/ → 404$/.test(String((e as Error)?.message ?? ''))) throw e
-            this._roomLegacyUntil.set(legacyKey, Date.now() + 5 * 60_000)
-            rows.length = 0
-          }
-        }
-        const ids = [...names.keys()]
-        const res = await mapPool(ids, ROSTER_POOL, (id) => this.getJson(`/api/messages?agentId=${encodeURIComponent(id)}`))
-        res.forEach((r) => { if (r.ok) for (const m of (Array.isArray(r.value?.data) ? r.value.data : [])) push(m) })
-        return { rows, after: null }
+        const isFatal = (e: unknown): boolean => !!(e as Error)?.message?.includes('expired')
+        const r = await fetchRoomMessages({
+          after: after ? String(after) : null,
+          agentIds: [...names.keys()],
+          pool: ROSTER_POOL,
+          overlapS: ROOM_CURSOR_OVERLAP_S,
+          maxPages: 4,
+          getNewest: (id) => this.getJson(`/api/messages?agentId=${encodeURIComponent(id)}`),
+          getReplayPage: (cursor) => this.getJson(`/api/offices/${encodeURIComponent(String(officeId))}/replay/messages?limit=500${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`),
+          legacy: {
+            blocked: () => Date.now() < (this._roomLegacyUntil.get(legacyKey) ?? 0),
+            block: () => { this._roomLegacyUntil.set(legacyKey, Date.now() + 5 * 60_000) }
+          },
+          isFatal,
+          // Only a missing route (older server) switches to per-character polling;
+          // a transient 5xx / timeout just fails this poll.
+          isMissingRoute: (e) => / → 404$/.test(String((e as Error)?.message ?? ''))
+        })
+        for (const m of r.raw) push(m)
+        return { rows, after: r.after }
       })()
 
       // A FULL load (no valid token: Room just opened / reload / after an error) also
@@ -1741,7 +1736,8 @@ export class PixelOfficeClient {
       // office-wide head by busy ones. Live polls then use the office head only.
       const full = !token || !this._roomDelta.has(`room|${this._lk('')}${String(officeSlug).toLowerCase()}`, token)
       const perAgent = full
-        ? mapPool([...names.keys()], ROSTER_POOL, (id) => this._hookPage(officeId, id, 120))
+        // insert=false: one head per character must not evict the live heads (HeadLru).
+        ? mapPool([...names.keys()], ROSTER_POOL, (id) => this._hookPage(officeId, id, 120, false))
         : Promise.resolve([])
       const [msgs, hooks, agentHeads] = await Promise.all([msgsP, this._hookPage(officeId, '', ROOM_HOOK_DEPTH), perAgent])
       const narration: Array<OfficeMessage & { agentId: string }> = []

@@ -151,16 +151,25 @@ export async function mapPool<T, R>(
 export interface IdRow { id: number | string }
 const rowId = (r: IdRow): number => Number(r.id)
 
+/** Held rows (newest first) a FULL window must contain to count as overlapping. */
+export const WINDOW_OVERLAP_ROWS = 3
+
 /**
  * mergeNewestWindow — fold a SMALL newest-first window (`/api/hooks/events?order=desc
  * &limit=W`) into the newest-first head we already hold, refusing whenever a gap
  * would be possible.
  *
- *   • the window OVERLAPS the head when it reaches down to (or past) the newest id
- *     we hold, or when it came back SHORT (fewer than W rows = the server has nothing
- *     older to give, so nothing can be missing);
- *   • otherwise EVERY row in it is new and rows between it and our head may exist
- *     that we never saw → `gap: true`, the caller re-fetches a full page.
+ *   • a SHORT window (fewer than W rows) is complete: the server has nothing older
+ *     to give, so nothing can be missing;
+ *   • a FULL window overlaps only when it contains the head's newest
+ *     WINDOW_OVERLAP_ROWS held ids — so it reaches a few rows BELOW the newest id we
+ *     hold, and a row committed late with an id just under it (inserted before a
+ *     higher id became visible) is inside the window, not skipped forever. Merely
+ *     touching the newest held id is not enough;
+ *   • when the response carries an exact `total` (count of the same filter) and we
+ *     know the previous one, the total may not grow by more than the rows this
+ *     window added — more means rows exist we never saw (below the window) → gap;
+ *   • otherwise `gap: true`, the caller re-fetches a full page.
  *
  * Hook events are append-only on the server (never updated after insert), so a row
  * id we already hold never needs re-reading; rows in the window still replace ours.
@@ -170,13 +179,16 @@ export function mergeNewestWindow<R extends IdRow>(
   head: readonly R[],
   window: readonly R[],
   windowLimit: number,
-  depth: number
+  depth: number,
+  totals?: { prev?: number; now?: number }
 ): { gap: true } | { gap: false; rows: R[]; added: number; trimmed: boolean } {
   if (!head.length) return { gap: true }
-  const knownMax = head.reduce((m, r) => Math.max(m, rowId(r)), -Infinity)
   const short = window.length < windowLimit
-  const overlaps = short || window.some((r) => rowId(r) <= knownMax)
-  if (!overlaps) return { gap: true }
+  if (!short) {
+    const inWindow = new Set(window.map(rowId))
+    const top = head.map(rowId).sort((a, b) => b - a).slice(0, WINDOW_OVERLAP_ROWS)
+    if (!top.every((id) => inWindow.has(id))) return { gap: true }
+  }
   const byId = new Map<number, R>()
   for (const r of head) byId.set(rowId(r), r)
   let added = 0
@@ -184,6 +196,8 @@ export function mergeNewestWindow<R extends IdRow>(
     if (!byId.has(rowId(r))) added++
     byId.set(rowId(r), r)
   }
+  const tp = totals?.prev, tn = totals?.now
+  if (typeof tp === 'number' && typeof tn === 'number' && Number.isFinite(tp) && Number.isFinite(tn) && tn - tp > added) return { gap: true }
   const all = [...byId.values()].sort((a, b) => rowId(b) - rowId(a))
   const trimmed = all.length > depth
   return { gap: false, rows: trimmed ? all.slice(0, depth) : all, added, trimmed }
@@ -262,4 +276,106 @@ export function newestCursor(a: string | null, b: string | null): string | null 
   const [sa, ia] = [Number(a.split(':')[0]), a.slice(a.indexOf(':') + 1)]
   const [sb, ib] = [Number(b.split(':')[0]), b.slice(b.indexOf(':') + 1)]
   return sa > sb || (sa === sb && ia >= ib) ? a : b
+}
+
+/** A message row's replay cursor `<createdAt unix secs>:<id>` — the server's own
+ *  encoding (MessageRangeQuery::encodeCursor; createdAt is second-precision ISO). */
+export function messageCursor(m: { id?: unknown; createdAt?: unknown } | null | undefined): string | null {
+  const id = m?.id == null ? '' : String(m.id)
+  const ms = typeof m?.createdAt === 'string' ? Date.parse(m.createdAt) : NaN
+  if (!id || !Number.isFinite(ms)) return null
+  return `${Math.floor(ms / 1000)}:${id}`
+}
+
+/**
+ * fetchRoomMessages — the Room's message rows for one poll (the pure half of
+ * PixelOfficeClient.roomFeed). The office replay route pages ASCENDING from its
+ * cursor, and with NO cursor from the START of the office's history
+ * (MessageRangeQuery::ascendingPage, no lower bound) — so a first load must never
+ * page from null: on a busy office that is the oldest ≤2000 rows, then a crawl.
+ *   • after = null (Room opened, renderer reload, evicted room, legacy retry): SEED
+ *     from each character's NEWEST rows (`/api/messages?agentId=…`, newest 50,
+ *     works on every server) and return the newest seeded row's cursor; the next
+ *     poll continues forward from it (backed off `overlapS`, which also covers rows
+ *     committed while the seed was in flight). A seed with a failed character keeps
+ *     the cursor null so the next poll seeds again. Only when the seed found
+ *     nothing (empty office) is the replay route read from the start.
+ *   • after = cursor: up to `maxPages` ascending pages after `backOffCursor(after)`.
+ *   • the replay route missing (older server, `isMissingRoute`): `legacy.block()`,
+ *     and while blocked every poll is a seed with cursor null (the old behaviour).
+ * Rows come back raw (server shape); errors `isFatal` says are a dead session throw.
+ */
+export async function fetchRoomMessages(o: {
+  after: string | null
+  agentIds: readonly string[]
+  pool: number
+  overlapS: number
+  maxPages: number
+  getNewest: (agentId: string) => Promise<any>
+  getReplayPage: (cursor: string | null) => Promise<any>
+  legacy: { blocked: () => boolean; block: () => void }
+  isFatal: (e: unknown) => boolean
+  isMissingRoute: (e: unknown) => boolean
+}): Promise<{ raw: any[]; after: string | null }> {
+  const seed = async (): Promise<{ raw: any[]; after: string | null; failed: boolean }> => {
+    const res = await mapPool(o.agentIds, o.pool, (id) => o.getNewest(id))
+    const raw: any[] = []
+    let after: string | null = null
+    let failed = false
+    for (const r of res) {
+      if (!r.ok) { if (o.isFatal(r.error)) throw r.error; failed = true; continue }
+      for (const m of (Array.isArray(r.value?.data) ? r.value.data : [])) { raw.push(m); after = newestCursor(after, messageCursor(m)) }
+    }
+    return { raw, after, failed }
+  }
+  if (o.legacy.blocked()) return { raw: (await seed()).raw, after: null }
+  let seeded: any[] = []
+  if (!o.after) {
+    const s = await seed()
+    if (s.failed) return { raw: s.raw, after: null }
+    if (s.after) return { raw: s.raw, after: s.after }
+    seeded = s.raw
+  }
+  const kept = o.after || null
+  let cursor = kept ? backOffCursor(kept, o.overlapS) : null
+  const raw: any[] = [...seeded]
+  try {
+    for (let page = 0; page < o.maxPages; page++) {
+      const p = await o.getReplayPage(cursor)
+      for (const m of (Array.isArray(p?.data) ? p.data : [])) raw.push(m)
+      if (typeof p?.nextAfter === 'string' && p.nextAfter) cursor = p.nextAfter
+      if (!p?.hasMore) break
+    }
+  } catch (e) {
+    if (o.isFatal(e) || !o.isMissingRoute(e)) throw e
+    o.legacy.block()
+    return { raw: (await seed()).raw, after: null }
+  }
+  // Hand back the newest row's cursor (never the backed-off one).
+  return { raw, after: newestCursor(cursor, kept) }
+}
+
+/**
+ * HeadLru — the bounded cache of hook-event heads (oldest-refreshed evicted first).
+ * `set(k, v, false)` only REFRESHES an entry already held and never inserts: a
+ * one-off read (the Room's per-character 120-row heads on a full load — one per
+ * character, so an office with more characters than `cap` would otherwise evict
+ * every office-wide / Events-rail head) can reuse and update the cache without
+ * displacing what the live polls depend on.
+ */
+export class HeadLru<V> {
+  private readonly _m = new Map<string, V>()
+  private readonly _cap: number
+  constructor(cap: number) { this._cap = Math.max(1, Math.trunc(cap)) }
+  get(k: string): V | undefined { return this._m.get(k) }
+  has(k: string): boolean { return this._m.has(k) }
+  set(k: string, v: V, insert = true): void {
+    if (!insert && !this._m.has(k)) return
+    this._m.delete(k)
+    this._m.set(k, v)
+    while (this._m.size > this._cap) this._m.delete(this._m.keys().next().value as string)
+  }
+  clear(): void { this._m.clear() }
+  get size(): number { return this._m.size }
+  keys(): string[] { return [...this._m.keys()] }
 }

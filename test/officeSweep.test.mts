@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  LookupCache, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, WINDOW_MIN, WINDOW_MAX
+  LookupCache, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, WINDOW_MIN, WINDOW_MAX, WINDOW_OVERLAP_ROWS
 } from '../src/main/officeEventsCache.ts'
 
 const tick = (ms = 0): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -122,13 +122,13 @@ const rows = (...ids: number[]): Array<{ id: number; v?: string }> => ids.map((i
 
 test('mergeNewestWindow: an overlapping window adds only the new rows, newest-first, trimmed to depth', () => {
   const head = rows(10, 9, 8, 7, 6)
-  const m = mergeNewestWindow(head, rows(13, 12, 11, 10), 4, 6)
+  const m = mergeNewestWindow(head, rows(13, 12, 11, 10, 9, 8), 6, 6)
   assert.equal(m.gap, false)
   if (m.gap) return
   assert.deepEqual(m.rows.map((r) => r.id), [13, 12, 11, 10, 9, 8])
   assert.equal(m.added, 3)
   assert.equal(m.trimmed, true)
-  assert.equal(m.rows[4], head[1], 'held rows keep their objects')
+  assert.equal(m.rows[4].id, 9)
 })
 
 test('mergeNewestWindow: a FULL window with every row new is a possible gap → full page', () => {
@@ -144,20 +144,47 @@ test('mergeNewestWindow: a SHORT window is complete even if all-new (nothing old
 
 test('mergeNewestWindow: an empty head always asks for a full page; a quiet poll adds nothing', () => {
   assert.equal(mergeNewestWindow([], rows(3, 2, 1), 3, 200).gap, true)
-  const m = mergeNewestWindow(rows(3, 2, 1), rows(3, 2, 1), 3, 200)
+  const m = mergeNewestWindow(rows(3, 2, 1), rows(3, 2, 1), 3, 200, { prev: 3, now: 3 })
   assert.equal(m.gap, false)
   if (!m.gap) { assert.equal(m.added, 0); assert.equal(m.trimmed, false) }
 })
 
 test('mergeNewestWindow: a late-committed lower id inside the window is picked up (union by id)', () => {
   // We saw 12 and 10; 11 committed after 12 was read.
-  const m = mergeNewestWindow(rows(12, 10, 9), rows(13, 12, 11, 10), 4, 200)
+  const m = mergeNewestWindow(rows(12, 10, 9), rows(13, 12, 11, 10, 9), 5, 200)
   assert.equal(m.gap, false)
   if (!m.gap) { assert.deepEqual(m.rows.map((r) => r.id), [13, 12, 11, 10, 9]); assert.equal(m.added, 2) }
 })
 
+test('mergeNewestWindow: a FULL window that only TOUCHES the newest held id is a gap (a late row just below it could be skipped)', () => {
+  // Held 12 (and 10, 9); 11 committed late. A window [14, 13, 12] reaches 12 only —
+  // the old "any id <= knownMax" rule accepted it and 11 was never read again.
+  assert.equal(mergeNewestWindow(rows(12, 10, 9), rows(14, 13, 12), 3, 200).gap, true)
+  // Reaching the head's newest WINDOW_OVERLAP_ROWS held ids is enough — 11 is inside.
+  const m = mergeNewestWindow(rows(12, 10, 9), rows(14, 13, 12, 11, 10, 9), 6, 200)
+  assert.equal(m.gap, false)
+  if (!m.gap) assert.deepEqual(m.rows.map((r) => r.id), [14, 13, 12, 11, 10, 9])
+  // A held id missing INSIDE the window's range is also a gap (inconsistent page).
+  assert.equal(mergeNewestWindow(rows(12, 10, 9), rows(13, 12, 11, 9, 8), 5, 200).gap, true)
+  // A tiny head: all of it must be in the window.
+  assert.equal(mergeNewestWindow(rows(5), rows(7, 6, 5), 3, 200).gap, false)
+})
+
+test('mergeNewestWindow: the exact total may not grow by more than the rows the window added', () => {
+  const head = rows(12, 11, 10, 9)
+  // 2 new rows in the window, total +2 → consistent.
+  assert.equal(mergeNewestWindow(head, rows(14, 13, 12, 11, 10), 5, 200, { prev: 50, now: 52 }).gap, false)
+  // total +3 but only 2 new ids seen → a row exists below the window → full page.
+  assert.equal(mergeNewestWindow(head, rows(14, 13, 12, 11, 10), 5, 200, { prev: 50, now: 53 }).gap, true)
+  // A short window is complete by itself, but a total jump still means a miss.
+  assert.equal(mergeNewestWindow(head, rows(13, 12, 11), 5, 200, { prev: 50, now: 52 }).gap, true)
+  // Prune shrinking the total, or no totals at all, never forces a full page.
+  assert.equal(mergeNewestWindow(head, rows(13, 12, 11, 10), 5, 200, { prev: 50, now: 40 }).gap, false)
+  assert.equal(mergeNewestWindow(head, rows(13, 12, 11, 10), 5, 200).gap, false)
+})
+
 test('mergeNewestWindow: string ids from the API compare numerically', () => {
-  const m = mergeNewestWindow([{ id: '100' }, { id: '99' }], [{ id: '101' }, { id: '100' }], 2, 200)
+  const m = mergeNewestWindow([{ id: '100' }, { id: '99' }], [{ id: '101' }, { id: '100' }, { id: '99' }], 3, 200)
   assert.equal(m.gap, false)
   if (!m.gap) assert.deepEqual(m.rows.map((r) => r.id), ['101', '100', '99'])
 })
@@ -166,8 +193,9 @@ test('nextWindowSize: small when quiet, grows with a burst, bounded', () => {
   assert.equal(nextWindowSize(0), WINDOW_MIN)
   assert.equal(nextWindowSize(10), 28)
   assert.equal(nextWindowSize(1000), WINDOW_MAX)
-  // A burst of k new rows is always covered by the next window with slack.
-  for (let k = 0; k < 20; k++) assert.ok(nextWindowSize(k) > k)
+  // A burst of k new rows is always covered by the next window, with room left for
+  // the WINDOW_OVERLAP_ROWS held rows a full window must also contain.
+  for (let k = 0; k < 20; k++) assert.ok(nextWindowSize(k) >= k + WINDOW_OVERLAP_ROWS)
 })
 
 test('LookupCache: an invalidation during a load is neither joined nor cached (it may predate a write)', async () => {
@@ -193,4 +221,23 @@ test('Room message cursor: backed off so same-second / late-committed rows are r
   assert.equal(newestCursor('1765400003:a', '1765400000:qZx'), '1765400003:a')
   assert.equal(newestCursor(null, '5:a'), '5:a')
   assert.equal(newestCursor('5:a', null), '5:a')
+})
+
+test('HeadLru: a Room full load over 40 characters (insert=false) never evicts the live office-wide heads', () => {
+  const c = new HeadLru<string>(16)
+  c.set('hooks:1|', 'office-wide')       // Room / Events rail office head
+  c.set('hooks:1|a7', 'events-rail-a7')  // a character the Events rail is polling
+  for (let i = 0; i < 40; i++) c.set(`hooks:1|a${i}`, `room-${i}`, false)
+  assert.equal(c.get('hooks:1|'), 'office-wide')
+  assert.equal(c.get('hooks:1|a7'), 'room-7', 'a held head is still refreshed by the one-off read')
+  assert.equal(c.size, 2, 'nothing inserted')
+  // Normal inserts stay bounded, oldest-refreshed first out.
+  for (let i = 0; i < 20; i++) c.set(`k${i}`, String(i))
+  assert.equal(c.size, 16)
+  assert.equal(c.has('hooks:1|'), false)
+  assert.equal(c.get('k19'), '19')
+  c.set('k4', 'again') // refresh moves it to the newest end
+  c.set('k-new', 'x')
+  assert.equal(c.has('k4'), true)
+  assert.equal(c.has('k5'), false)
 })
