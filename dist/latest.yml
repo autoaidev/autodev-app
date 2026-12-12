@@ -1,8 +1,8 @@
-version: 0.3.136
+version: 0.3.137
 files:
-  - url: AutoDev-0.3.136-setup.exe
-    sha512: FvwLpsjYJmNGDm1xafFuCaQRZGe1RfsUlAwIvZOvxoQ5LRY5sf/o7XJPaNGWo2v8afcVS7nyBM1CJu1UghtlMg==
-    size: 96570661
-path: AutoDev-0.3.136-setup.exe
-sha512: FvwLpsjYJmNGDm1xafFuCaQRZGe1RfsUlAwIvZOvxoQ5LRY5sf/o7XJPaNGWo2v8afcVS7nyBM1CJu1UghtlMg==
-releaseDate: '2026-12-11T23:39:49.926Z'
+  - url: AutoDev-0.3.137-setup.exe
+    sha512: 5pJIV9ePkgOHfDx6mccCGDGLAMfDH355/AsW4uHWUUQx03iBgt7SxfZHmWW2VEgTt8WWrZuqyeFhobcgLQNgIw==
+    size: 98472566
+path: AutoDev-0.3.137-setup.exe
+sha512: 5pJIV9ePkgOHfDx6mccCGDGLAMfDH355/AsW4uHWUUQx03iBgt7SxfZHmWW2VEgTt8WWrZuqyeFhobcgLQNgIw==
+releaseDate: '2026-12-12T18:26:54.149Z'
