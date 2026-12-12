@@ -22,6 +22,8 @@ import { TerminalTab } from './TerminalTab'
 import { AttachButton, AttachChips } from './AttachControl'
 import { useAttachments, withAttachmentRefs } from './useAttachments'
 import { DiskUsageInline } from '@renderer/components/DiskUsageButton'
+import { RemoteRunModal } from '@renderer/modals/RemoteRunModal'
+import { useRemoteRun } from '@renderer/services/remoteRuns'
 
 /**
  * AgentDetail — the center column of the Agent-detail screen (2a). One surface
@@ -193,6 +195,10 @@ function AgentDetailView({
   // Activity / Chat / Follow / Start / Stop / Restart stay in Basic.
   const { advanced } = useAdvancedMode()
   const [follow, setFollow] = React.useState(true)
+  // "Run remotely on a cloud VM" (AUT-54): the run outlives the modal (services/remoteRuns).
+  const [remoteOpen, setRemoteOpen] = React.useState(false)
+  const remoteRun = useRemoteRun(agent.path)
+  React.useEffect(() => { setRemoteOpen(false) }, [agent.path])
   const [raw, setRaw] = React.useState(false)
   // In Basic there is no Terminal tab; fall back to Activity so a parent-owned
   // `tab==='terminal'` (e.g. set while Advanced) can never strand the body with no
@@ -365,6 +371,20 @@ function AgentDetailView({
             />
             <Button size="sm" variant="ghost" onClick={onOpenFolder}>
               <Icon name="folder" size={12} /> Open folder
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setRemoteOpen(true)}
+              title="Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login"
+            >
+              {remoteRun?.phase === 'running' ? (
+                <><StatusDot status="running" live size={7} /> Remote run…</>
+              ) : remoteRun?.phase === 'succeeded' ? (
+                <><Icon name="check" size={12} color="var(--st-done)" /> PR ready</>
+              ) : (
+                <><Icon name="office" size={12} /> Run remotely</>
+              )}
             </Button>
             {officeWebUrl && (
               <Button
@@ -610,6 +630,12 @@ function AgentDetailView({
           ))}
         </div>
       </div>
+      <RemoteRunModal
+        key={agent.path}
+        open={remoteOpen}
+        onClose={() => setRemoteOpen(false)}
+        agent={{ path: agent.path, name: agent.name, provider: agent.provider, officeSlug: agent.officeSlug }}
+      />
     </div>
   )
 }

@@ -12,6 +12,7 @@ import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
 import { killTree } from './killTree'
+import { registerRemoteRunIpc, disposeRemoteRuns } from './remoteRun'
 import type { McpCatalogServer, McpJsonEntry } from './agentManager'
 import * as appSettings from './appSettings'
 import { initAutoUpdate, checkForUpdatesManually } from './autoUpdate'
@@ -699,6 +700,8 @@ ipcMain.handle('dialog:confirm', async (_e, message: string, detail?: string) =>
   })
   return r.response === 1
 })
+// "Run remotely on a cloud VM" (AUT-54): remote:* IPC over `autodev login` / `autodev remote run`.
+registerRemoteRunIpc()
 ipcMain.handle('agent:message', (_e, path: string, text: string) => manager.sendMessage(path, text))
 // Save a task attachment (picked file / captured photo) INTO the agent workspace,
 // so the agent can read it when acting on the task. Returns the workspace-relative
@@ -1520,4 +1523,4 @@ app.whenReady().then(() => {
 // Only truly quit when no agents are running (else the window-close guard has
 // hidden us to the tray and the loops keep going).
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' && manager.runningCount() === 0) app.quit() })
-app.on('before-quit', () => { quitting = true; manager.disposeAll(); sessions.closeAll(); ptys.killAll() })
+app.on('before-quit', () => { quitting = true; manager.disposeAll(); sessions.closeAll(); ptys.killAll(); disposeRemoteRuns() })

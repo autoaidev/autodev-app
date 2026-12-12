@@ -1,5 +1,41 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+/** "Run remotely" (AUT-54) — mirrors main/remoteRunArgs.ts (CLI `autodev remote run` contract). */
+export interface RemoteRunRequest {
+  path: string
+  task?: string
+  title?: string
+  office?: string
+  repo?: string
+  base?: string
+  provider?: string
+  model?: string
+  keepVm?: boolean
+  maxMinutes?: number | string
+}
+export interface RemotePlan {
+  office?: string | null
+  repo?: string
+  base?: string
+  provider?: string
+  model?: string | null
+  localState?: { mode?: string; summary?: string } | null
+  forward?: { github?: { login?: string | null } | null; provider?: { label?: string; file?: string } | null; gitAuthor?: unknown; defaults?: unknown } | null
+  notes?: string[]
+  consentNeeded?: string[]
+}
+export interface RemoteRunResult {
+  runId?: number | null
+  office?: string
+  status?: string
+  outcome?: string | null
+  branch?: string | null
+  pullRequest?: { url?: string } | null
+  error?: string | null
+  exitCode?: number
+}
+export type RemoteStatus = { ok: true; loggedIn: boolean; url: string | null; defaultOffice: string | null; consent: string[] } | { error: string; cliMissing?: boolean }
+
 /** Per-account provider key usage row (mirrors main/pixelOffice.ts KeyUsage). */
 export interface KeyUsage {
   provider: string
@@ -267,6 +303,20 @@ const api = {
   }): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> =>
     ipcRenderer.invoke('mcp:apply', opts),
   confirmDialog: (message: string, detail?: string) => ipcRenderer.invoke('dialog:confirm', message, detail),
+  // "Run remotely on a cloud VM" (AUT-54) — drives the bundled CLI's `login` / `remote run`.
+  // Secrets go to the CLI on stdin (never argv); remoteStart shows a NATIVE consent dialog
+  // for what is forwarded, then streams progress via onRemoteProgress until the PR (or error).
+  remoteStatus: (): Promise<RemoteStatus> => ipcRenderer.invoke('remote:status'),
+  remoteLogin: (req: { url: string; email?: string; password?: string; token?: string }): Promise<RemoteStatus> =>
+    ipcRenderer.invoke('remote:login', req),
+  remotePlan: (req: RemoteRunRequest): Promise<{ ok: true; plan: RemotePlan } | { error: string; needsLogin?: boolean }> =>
+    ipcRenderer.invoke('remote:plan', req),
+  remoteStart: (key: string, req: RemoteRunRequest): Promise<
+    { ok: true; result: RemoteRunResult } | { error: string; result?: RemoteRunResult | null; needsLogin?: boolean; declined?: boolean; cancelled?: boolean }
+  > => ipcRenderer.invoke('remote:start', key, req),
+  remoteCancel: (key: string): Promise<boolean> => ipcRenderer.invoke('remote:cancel', key),
+  remoteResetConsent: (): Promise<string[]> => ipcRenderer.invoke('remote:resetConsent'),
+  onRemoteProgress: (cb: (p: { key: string; line: string }) => void) => sub('remote:progress', cb),
   runCli: (args: string[], cwd?: string) => ipcRenderer.invoke('cli:run', args, cwd),
   // The provider model catalog (id/label/contextLimit per family) from the bundled
   // CLI's `autodev models --json`, cached in main. main falls back to the generated

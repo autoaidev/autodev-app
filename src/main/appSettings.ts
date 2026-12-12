@@ -52,7 +52,7 @@ export interface DefaultMcpEntry {
   kind?: 'builtin' | 'common' | 'creative' | 'custom'
 }
 
-interface AppSettings { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; workspaceRoot?: string; workspaceLegacyRoots?: string[]; workspaceRootsEverUsed?: string[] }
+interface AppSettings { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; workspaceRoot?: string; workspaceLegacyRoots?: string[]; workspaceRootsEverUsed?: string[]; remoteConsent?: Record<string, boolean> }
 
 const FILE = join(app.getPath('userData'), 'app-settings.json')
 let cache: AppSettings | null = null
@@ -215,6 +215,33 @@ export function getAlwaysOpenSessions(): boolean {
 export function setAlwaysOpenSessions(on: boolean): boolean {
   persist({ ...load(), alwaysOpenSessions: !!on })
   return getAlwaysOpenSessions()
+}
+
+/**
+ * "Run remotely" (AUT-54) consent — the credential KINDS (`github`, `claude`,
+ * `grok`, `opencode`, `copilot`) the user allowed the app to forward to a cloud VM
+ * via `autodev remote run --yes`. Recorded when the native consent dialog is
+ * accepted with "Don't ask again" ticked; a kind not listed here makes the app ask
+ * again. Kinds only — never a credential value.
+ */
+export function getRemoteConsent(): Record<string, boolean> {
+  const c = load().remoteConsent
+  const out: Record<string, boolean> = {}
+  if (c && typeof c === 'object' && !Array.isArray(c)) {
+    for (const [k, v] of Object.entries(c)) if (v === true) out[k] = true
+  }
+  return out
+}
+
+/** Remember consent for `kinds` (merged). `reset` clears every remembered kind first. */
+export function setRemoteConsent(kinds: string[], opts: { reset?: boolean } = {}): Record<string, boolean> {
+  const next: Record<string, boolean> = opts.reset ? {} : getRemoteConsent()
+  for (const k of kinds ?? []) if (/^[a-z][a-z0-9-]{0,31}$/.test(String(k))) next[k] = true
+  const s = { ...load() }
+  if (Object.keys(next).length) s.remoteConsent = next
+  else delete s.remoteConsent
+  persist(s)
+  return getRemoteConsent()
 }
 
 /**
