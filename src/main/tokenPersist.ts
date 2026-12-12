@@ -157,6 +157,8 @@ export interface TokenFs {
   writeTemp: (tmp: string, data: string, mode: number) => Promise<void>
   commit: (tmp: string, file: string) => void
   discard: (tmp: string) => Promise<void>
+  /** Sign-out: the temp holds the old sign-in — gone before anything else runs. */
+  discardSync: (tmp: string) => void
   writeSync: (file: string, data: string, mode: number) => void
 }
 export const realTokenFs: TokenFs = {
@@ -166,6 +168,7 @@ export const realTokenFs: TokenFs = {
   },
   commit: (tmp, file) => { renameSync(tmp, file) },
   discard: (tmp) => unlink(tmp).then(() => undefined, () => undefined),
+  discardSync: (tmp) => { try { unlinkSync(tmp) } catch { /* already gone */ } },
   writeSync: (file, data, mode) => atomicWriteFileSync(file, data, mode)
 }
 
@@ -268,7 +271,10 @@ export class CookiePersister {
     try {
       await this._fs.writeTemp(tmp, snap.data, this._mode)
       // Check + rename in ONE turn (commit is sync): nothing can sign out between.
-      if (gen !== this._gen || seq < this._committed) { await this._fs.discard(tmp); return }
+      // Signed out meanwhile: unlink NOW (sync) so a quit right after logout can't
+      // leave the old sign-in behind in a temp file.
+      if (gen !== this._gen) { this._fs.discardSync(tmp); return }
+      if (seq < this._committed) { await this._fs.discard(tmp); return }
       this._fs.commit(tmp, this._o.file)
       this._committed = seq
     } catch {

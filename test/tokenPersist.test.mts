@@ -60,6 +60,7 @@ function fakeFs() {
       temps.delete(tmp); disk.data = d; log.push('commit ' + d)
     },
     discard: async (tmp) => { temps.delete(tmp); log.push('discard') },
+    discardSync: (tmp) => { temps.delete(tmp); log.push('discardSync') },
     writeSync: (_file, data) => { disk.data = data; log.push('sync ' + data) }
   }
   const tick = () => new Promise((r) => setImmediate(r))
@@ -179,6 +180,7 @@ test('CookiePersister: sign-out while an async write is IN FLIGHT → it discard
   await f.releaseAll()
   assert.equal(f.disk.data, null, 'file not re-created by the in-flight write')
   assert.equal(f.temps.size, 0, 'its temp is cleaned up')
+  assert.ok(f.log.includes('discardSync'), 'signed-out temp is unlinked synchronously')
   assert.ok(!f.log.some((l) => l.startsWith('commit')))
   // Sign in again: a fresh write commits normally (the generation moved on, not stuck).
   st.authed = true; st.cur = jar('n1', 'R5')
