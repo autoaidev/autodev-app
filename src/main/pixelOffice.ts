@@ -1678,7 +1678,8 @@ export class PixelOfficeClient {
    *     reload, evicted room) SEEDS from each character's newest rows and returns the
    *     newest seeded row's cursor; a cursor reads the office-scoped ascending feed
    *     `/api/offices/{id}/replay/messages` forward from it (never from null — that
-   *     route starts at the OLDEST row). A server without that route falls back to
+   *     route starts at the OLDEST row; an empty seed reads it from now − 1 h via
+   *     `from=`). A server without that route falls back to
    *     per-character `/api/messages` (cursor stays null) for 5 min before retrying.
    *     See fetchRoomMessages.
    *   • narration: the office-wide hook head (_hookPage, shared with the Events rail /
@@ -1716,7 +1717,7 @@ export class PixelOfficeClient {
           overlapS: ROOM_CURSOR_OVERLAP_S,
           maxPages: 4,
           getNewest: (id) => this.getJson(`/api/messages?agentId=${encodeURIComponent(id)}`),
-          getReplayPage: (cursor) => this.getJson(`/api/offices/${encodeURIComponent(String(officeId))}/replay/messages?limit=500${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`),
+          getReplayPage: (cursor, fromIso) => this.getJson(`/api/offices/${encodeURIComponent(String(officeId))}/replay/messages?limit=500${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}${fromIso ? `&from=${encodeURIComponent(fromIso)}` : ''}`),
           legacy: {
             blocked: () => Date.now() < (this._roomLegacyUntil.get(legacyKey) ?? 0),
             block: () => { this._roomLegacyUntil.set(legacyKey, Date.now() + 5 * 60_000) }

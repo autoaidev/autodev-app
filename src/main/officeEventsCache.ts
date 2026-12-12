@@ -295,11 +295,21 @@ export function messageCursor(m: { id?: unknown; createdAt?: unknown } | null | 
  * page from null: on a busy office that is the oldest ≤2000 rows, then a crawl.
  *   • after = null (Room opened, renderer reload, evicted room, legacy retry): SEED
  *     from each character's NEWEST rows (`/api/messages?agentId=…`, newest 50,
- *     works on every server) and return the newest seeded row's cursor; the next
- *     poll continues forward from it (backed off `overlapS`, which also covers rows
- *     committed while the seed was in flight). A seed with a failed character keeps
- *     the cursor null so the next poll seeds again. Only when the seed found
- *     nothing (empty office) is the replay route read from the start.
+ *     works on every server) and return the newest seeded row's cursor, backed off
+ *     by the seed's own duration (whole seconds, rounded up): the characters are
+ *     fetched one batch after another, so a row created for an EARLY-fetched
+ *     character after its fetch can be up to that long older than the newest seeded
+ *     row. Every such row has secs ≥ newest − ceil(duration) (the newest row was
+ *     created before the seed ended), so the next poll — which also backs off
+ *     `overlapS` for late commits — reads it. Durations are client-measured, the
+ *     anchor is the server's own timestamp: clock skew cannot open a gap.
+ *     A seed with a failed character keeps the cursor null so the next poll seeds
+ *     again. When the seed found NOTHING (empty office; a shared-office member —
+ *     `/api/messages` only covers offices the user owns; no character ids because
+ *     the roster lookup failed) the replay route is read from `from` = now −
+ *     `recentWindowS` (client clock; the server takes created_at ≥ from), never
+ *     from null — that is the start of history. A window with no rows keeps the
+ *     cursor null (re-seed next poll).
  *   • after = cursor: up to `maxPages` ascending pages after `backOffCursor(after)`.
  *   • the replay route missing (older server, `isMissingRoute`): `legacy.block()`,
  *     and while blocked every poll is a seed with cursor null (the old behaviour).
@@ -311,8 +321,13 @@ export async function fetchRoomMessages(o: {
   pool: number
   overlapS: number
   maxPages: number
+  /** Seconds before "now" an EMPTY seed reads the replay route from (default 3600). */
+  recentWindowS?: number
+  /** Client clock in ms (tests): seed duration + the empty-seed window. */
+  now?: () => number
   getNewest: (agentId: string) => Promise<any>
-  getReplayPage: (cursor: string | null) => Promise<any>
+  /** One ascending replay page strictly after `cursor`; `fromIso` = created_at lower bound. */
+  getReplayPage: (cursor: string | null, fromIso: string | null) => Promise<any>
   legacy: { blocked: () => boolean; block: () => void }
   isFatal: (e: unknown) => boolean
   isMissingRoute: (e: unknown) => boolean
@@ -328,20 +343,25 @@ export async function fetchRoomMessages(o: {
     }
     return { raw, after, failed }
   }
+  const now = o.now ?? Date.now
   if (o.legacy.blocked()) return { raw: (await seed()).raw, after: null }
   let seeded: any[] = []
+  let fromIso: string | null = null
   if (!o.after) {
+    const t0 = now()
     const s = await seed()
+    const tookS = Math.ceil(Math.max(0, now() - t0) / 1000)
     if (s.failed) return { raw: s.raw, after: null }
-    if (s.after) return { raw: s.raw, after: s.after }
+    if (s.after) return { raw: s.raw, after: tookS > 0 ? backOffCursor(s.after, tookS) : s.after }
     seeded = s.raw
+    fromIso = new Date(now() - Math.max(0, o.recentWindowS ?? 3600) * 1000).toISOString()
   }
   const kept = o.after || null
   let cursor = kept ? backOffCursor(kept, o.overlapS) : null
   const raw: any[] = [...seeded]
   try {
     for (let page = 0; page < o.maxPages; page++) {
-      const p = await o.getReplayPage(cursor)
+      const p = await o.getReplayPage(cursor, fromIso)
       for (const m of (Array.isArray(p?.data) ? p.data : [])) raw.push(m)
       if (typeof p?.nextAfter === 'string' && p.nextAfter) cursor = p.nextAfter
       if (!p?.hasMore) break
