@@ -20,7 +20,7 @@ import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePa
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, type EnsureLeaderResult, type EnsureLeaderOutcome } from './officeLeader'
 import { LookupCache, EventsDelta, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, backOffCursor, newestCursor } from './officeEventsCache'
-import { CookiePersister, atomicWriteFileSync, removeStaleTemps } from './tokenPersist'
+import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
 /** Concise main-process tracing for the pixel-office flow. Always on (low
  *  volume) so the "can't see my agents" path is diagnosable from app logs. */
@@ -586,10 +586,11 @@ export class PixelOfficeClient {
   /**
    * Credential persistence (round-3 item 4). A rotated session/XSRF cookie is
    * written at most once per SESSION_SAVE_DEBOUNCE_MS (trailing); a change to the
-   * durable part (remember_web_*) is written at once. flushToken() on quit,
-   * cancel on sign-out. See tokenPersist.ts.
+   * durable part (remember_web_*) is written at once. Both are async (fs/promises,
+   * off the main thread, no fsync); flushToken() on quit writes synchronously;
+   * clear() on sign-out also voids an async write still in flight. See tokenPersist.ts.
    */
-  private readonly _tokenWriter = new CookiePersister(() => this._writeToken(), SESSION_SAVE_DEBOUNCE_MS)
+  private readonly _tokenWriter = new CookiePersister({ file: this._cfg, snapshot: () => this._tokenSnapshot(), delayMs: SESSION_SAVE_DEBOUNCE_MS, mode: 0o600 })
   /**
    * The shared roster SWEEP (round-3 item 1): one /api/offices + every office's
    * roster, fetched with bounded parallelism and single-flighted, so main's presence
@@ -711,18 +712,18 @@ export class PixelOfficeClient {
     this._tokenWriter.rotated(this.jar.dump())
   }
 
-  /** Write a pending (debounced) sign-in update synchronously — app quit. */
+  /** Write a pending (debounced or still in-flight) sign-in update synchronously — app quit. */
   flushToken(): void {
     this._tokenWriter.flush()
   }
 
-  private _writeToken(): Array<[string, string]> | null {
+  private _tokenSnapshot(): TokenSnapshot | null {
     // The persisted cookie jar contains the durable `remember_web` token
     // (password-equivalent). Seal it with Electron safeStorage (OS keychain) when
     // available so a copied file is useless off-machine; keep an owner-only (0600)
-    // plaintext fallback only when encryption is unavailable. Written atomically
-    // (0600 temp in the same dir → rename) so a crash mid-write can't corrupt it.
-    // A late debounced write after sign-out must never re-create the file.
+    // plaintext fallback only when encryption is unavailable. The persister writes
+    // it atomically (0600 temp in the same dir → rename) so a crash mid-write can't
+    // corrupt it. A late write after sign-out must never re-create the file.
     if (!this._authed || !this.base) return null
     try {
       const cookies = this.jar.dump()
@@ -735,8 +736,7 @@ export class PixelOfficeClient {
           toWrite = payload
         }
       } catch { toWrite = payload }
-      atomicWriteFileSync(this._cfg, toWrite, 0o600)
-      return cookies
+      return { data: toWrite, entries: cookies }
     } catch { return null }
   }
 
@@ -813,8 +813,9 @@ export class PixelOfficeClient {
   logout(opts: { deferDir?: (dir: string) => boolean; purge?: boolean } = {}): void {
     this._epoch++
     this._authed = false
-    // A pending debounced cookie save must never re-create the token file we are
-    // about to delete (and _writeToken also refuses while signed out).
+    // A pending debounced cookie save — or an async write already in flight — must
+    // never re-create the token file we are about to delete (clear() voids both;
+    // _tokenSnapshot also refuses while signed out).
     this._tokenWriter.clear()
     this.jar = new Jar()
     this._lookups.invalidate()

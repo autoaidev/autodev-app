@@ -11,11 +11,19 @@
  *   • a plain session-cookie rotation is written at most once per `delayMs`
  *     (trailing) — losing it on a crash costs nothing: the remember cookie re-auths;
  *   • `flush()` writes a pending change synchronously (before-quit / will-quit);
- *   • `cancel()` drops a pending write (sign-out must CLEAR the file, never be
- *     re-created by a late debounce);
+ *   • `clear()` drops a pending write (sign-out must CLEAR the file, never be
+ *     re-created by a late debounce or by an async write still in flight);
  *   • every write is atomic: a 0600 temp file in the same dir, then rename.
+ *
+ * Normal writes are OFF the main thread: the temp file is opened/written/closed with
+ * fs/promises and NOT fsync'd (the old fsyncSync cost ~90–110 ms/min of main-thread
+ * time under session rotation). Rename atomicity is all this cache needs: a crash
+ * leaves the old file or the new one, and a lost rotation is re-authed by the
+ * remember cookie. Only the synchronous quit flush still fsyncs (the process is
+ * about to exit, often ahead of a shutdown).
  */
 import { closeSync, fsyncSync, openSync, readdirSync, renameSync, unlinkSync, writeSync, chmodSync } from 'node:fs'
+import { open, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
 /** Cookies that rotate on every response and carry no durable credential. */
@@ -39,8 +47,13 @@ export function durableCookieSig(entries: ReadonlyArray<readonly [string, string
  * a torn one. chmod after rename tightens a target that pre-existed world-readable
  * on platforms where rename keeps the temp's mode anyway (best effort).
  */
+/** A fresh temp path beside `file` (matched by removeStaleTemps). */
+export function tempPathFor(file: string): string {
+  return join(dirname(file), `.${basename(file)}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+}
+
 export function atomicWriteFileSync(file: string, data: string, mode = 0o600): void {
-  const tmp = join(dirname(file), `.${basename(file)}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  const tmp = tempPathFor(file)
   let fd: number | null = null
   try {
     fd = openSync(tmp, 'wx', mode)
@@ -129,38 +142,140 @@ export class DebouncedWriter {
 }
 
 /**
- * CookiePersister — WHEN the sign-in reaches disk. `write()` persists the current
- * jar and returns the entries it wrote (or null when it refused, e.g. signed out).
- *   • saveNow()  — login / re-auth: write at once.
+ * The file operations CookiePersister uses (injectable for tests).
+ *   • writeTemp — create `tmp` exclusively (O_EXCL, `mode`) and write `data`; async,
+ *     off the main thread, no fsync.
+ *   • commit — rename `tmp` over `file`. Deliberately SYNC: it is a metadata-only
+ *     syscall (µs), and doing the "is this write still wanted?" check and the rename
+ *     in ONE JS turn is what guarantees a sign-out can never be overtaken by an
+ *     in-flight write (an async rename could land after logout's unlink and
+ *     resurrect the token file).
+ *   • discard — best-effort removal of an abandoned temp.
+ *   • writeSync — the synchronous quit flush (fsync'd atomic write).
+ */
+export interface TokenFs {
+  writeTemp: (tmp: string, data: string, mode: number) => Promise<void>
+  commit: (tmp: string, file: string) => void
+  discard: (tmp: string) => Promise<void>
+  writeSync: (file: string, data: string, mode: number) => void
+}
+export const realTokenFs: TokenFs = {
+  writeTemp: async (tmp, data, mode) => {
+    const fh = await open(tmp, 'wx', mode)
+    try { await fh.writeFile(data, 'utf8') } finally { await fh.close() }
+  },
+  commit: (tmp, file) => { renameSync(tmp, file) },
+  discard: (tmp) => unlink(tmp).then(() => undefined, () => undefined),
+  writeSync: (file, data, mode) => atomicWriteFileSync(file, data, mode)
+}
+
+/** What to persist: the file contents and the jar entries they hold. */
+export interface TokenSnapshot {
+  data: string
+  entries: ReadonlyArray<readonly [string, string]>
+}
+
+export interface CookiePersisterOptions {
+  /** Target file (e.g. userData/pixel-office.json). */
+  file: string
+  /** The current sign-in to write, or null to refuse (signed out). Called when a
+   *  write STARTS, so a debounced write persists the latest jar. */
+  snapshot: () => TokenSnapshot | null
+  delayMs: number
+  mode?: number
+  timers?: TimerApi
+  fs?: Partial<TokenFs>
+}
+
+/**
+ * CookiePersister — WHEN (and how) the sign-in reaches disk.
+ *   • saveNow()  — login / re-auth: write at once (async).
  *   • rotated(entries) — a response changed the jar: at once if its DURABLE part
- *     differs from what is on disk, else trailing-debounced (session rotation).
- *   • flush()    — quit: write a pending debounced change synchronously.
- *   • clear()    — sign-out: drop any pending write and forget what was saved.
+ *     differs from what was last written, else trailing-debounced (session rotation).
+ *   • flush()    — quit: if a debounced write is pending OR an async write has not
+ *     committed yet, write synchronously now (fsync'd).
+ *   • clear()    — sign-out: drop any pending write, and bump the generation so an
+ *     async write already in flight discards its temp instead of committing.
+ * Writes are ordered by a sequence number: an older write that finishes after a
+ * newer one has committed is discarded, never renamed over it.
  */
 export class CookiePersister {
   private _saved = ''
+  private _gen = 0
+  private _seq = 0
+  private _committed = 0
+  private readonly _inflight = new Set<Promise<void>>()
   private readonly _w: DebouncedWriter
-  private readonly _write: () => ReadonlyArray<readonly [string, string]> | null
+  private readonly _o: CookiePersisterOptions
+  private readonly _fs: TokenFs
+  private readonly _mode: number
 
-  constructor(write: () => ReadonlyArray<readonly [string, string]> | null, delayMs: number, timers?: TimerApi) {
-    this._write = write
-    this._w = new DebouncedWriter(() => this._do(), delayMs, timers)
+  constructor(o: CookiePersisterOptions) {
+    this._o = o
+    this._fs = { ...realTokenFs, ...o.fs }
+    this._mode = o.mode ?? 0o600
+    this._w = new DebouncedWriter(() => this._startAsync(), o.delayMs, o.timers)
   }
 
-  private _do(): void {
-    const written = this._write()
-    if (written) this._saved = durableCookieSig(written)
-  }
-
+  /** Is a debounced write waiting? */
   get pending(): boolean { return this._w.pending }
+  /** How many async writes have started but not settled. */
+  get inFlight(): number { return this._inflight.size }
+
   saveNow(): void { this._w.now() }
   rotated(entries: ReadonlyArray<readonly [string, string]>): void {
     if (durableCookieSig(entries) !== this._saved) this._w.now()
     else this._w.later()
   }
-  flush(): void { this._w.flush() }
+
+  flush(): void {
+    if (!this._w.pending && this._inflight.size === 0) return
+    this._w.cancel()
+    const snap = this._o.snapshot()
+    if (!snap) return
+    const seq = ++this._seq
+    try {
+      this._fs.writeSync(this._o.file, snap.data, this._mode)
+      this._committed = seq
+      this._saved = durableCookieSig(snap.entries)
+    } catch { this._saved = '' }
+  }
+
   clear(): void {
     this._w.cancel()
+    this._gen++
     this._saved = ''
+  }
+
+  /** Resolves once every async write started so far has settled (tests). */
+  async idle(): Promise<void> {
+    while (this._inflight.size) await Promise.allSettled([...this._inflight])
+  }
+
+  private _startAsync(): void {
+    const snap = this._o.snapshot()
+    if (!snap) return
+    const p = this._writeAsync(snap, this._gen, ++this._seq)
+    this._inflight.add(p)
+    void p.finally(() => this._inflight.delete(p))
+  }
+
+  private async _writeAsync(snap: TokenSnapshot, gen: number, seq: number): Promise<void> {
+    // Optimistic: what is being written counts as saved, so the rotations that
+    // follow while this is in flight debounce instead of re-writing at once.
+    this._saved = durableCookieSig(snap.entries)
+    const tmp = tempPathFor(this._o.file)
+    try {
+      await this._fs.writeTemp(tmp, snap.data, this._mode)
+      // Check + rename in ONE turn (commit is sync): nothing can sign out between.
+      if (gen !== this._gen || seq < this._committed) { await this._fs.discard(tmp); return }
+      this._fs.commit(tmp, this._o.file)
+      this._committed = seq
+    } catch {
+      await this._fs.discard(tmp)
+      // Not on disk: let the next rotation write at once (unless a newer write
+      // already owns that, or we were signed out meanwhile).
+      if (gen === this._gen && seq === this._seq) this._saved = ''
+    }
   }
 }
