@@ -157,10 +157,14 @@ export function buildPlanArgs(cliJs: string, req: RemoteRunRequest, taskFile: st
   return [...runArgsCore(cliJs, normalizeRequest(req), taskFile), '--dry-run', '--json']
 }
 
-/** `autodev remote run <path> --task-file=… [opts] --yes --json` — the run. `--yes`
- *  only AFTER the app's native consent dialog (or a remembered consent). */
+/** `autodev remote run <path> --task-file=… [opts] --yes --json --cancel-stdin` — the run.
+ *  `--yes` only AFTER the app's native consent dialog (or a remembered consent).
+ *  `--cancel-stdin`: Cancel writes a `cancel` line to the child's stdin, and stdin
+ *  closing (app quit/crash) cancels too. Windows cannot deliver SIGINT/SIGTERM —
+ *  `child.kill()` there is TerminateProcess and the VM would run to its hard limit. */
+export const CANCEL_LINE = 'cancel\n'
 export function buildRunArgs(cliJs: string, req: RemoteRunRequest, taskFile: string): string[] {
-  return [...runArgsCore(cliJs, normalizeRequest(req), taskFile), '--yes', '--json']
+  return [...runArgsCore(cliJs, normalizeRequest(req), taskFile), '--yes', '--json', '--cancel-stdin']
 }
 
 export function buildStatusArgs(cliJs: string): string[] {

@@ -62,13 +62,13 @@ test('plan vs run: task via --task-file, --dry-run vs --yes, values as single --
   const core = [CLI, 'remote', 'run', PROJ, `--task-file=${tf}`, '--title=Fix login', '--office=my-office',
     '--repo=https://github.com/acme/app', '--base=main', '--provider=grok', '--model=grok-4', '--keep-vm', '--max-minutes=45']
   assert.deepEqual(plan, [...core, '--dry-run', '--json'])
-  assert.deepEqual(run, [...core, '--yes', '--json'])
+  assert.deepEqual(run, [...core, '--yes', '--json', '--cancel-stdin'])
   for (const a of [...plan, ...run]) assert.ok(!a.includes('SECRET TASK TEXT'), 'task text never in argv')
   assert.ok(!plan.includes('--yes'), 'the plan never consents')
 })
 
 test('minimal request: only path + task file; defaults left to the CLI', () => {
-  assert.deepEqual(buildRunArgs(CLI, { path: PROJ, task: 't' }, '/t'), [CLI, 'remote', 'run', PROJ, '--task-file=/t', '--yes', '--json'])
+  assert.deepEqual(buildRunArgs(CLI, { path: PROJ, task: 't' }, '/t'), [CLI, 'remote', 'run', PROJ, '--task-file=/t', '--yes', '--json', '--cancel-stdin'])
 })
 
 test('normalizeRequest rejects option-looking / invalid values', () => {

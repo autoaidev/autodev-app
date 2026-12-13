@@ -17,9 +17,12 @@
  *                          appSettings), then runs `… --yes --json`, streaming stderr
  *                          lines as `remote:progress` {key, line}; resolves with the
  *                          CLI's final JSON.
- *   remote:cancel        → SIGINT (the CLI POSTs cancel → VM torn down → exit 130).
+ *   remote:cancel        → a `cancel` line on the run's stdin (`--cancel-stdin`; the CLI
+ *                          POSTs cancel → VM torn down → exit 130). Not a signal: on
+ *                          Windows kill() is TerminateProcess and skips the cancel.
  *   remote:resetConsent  → forget remembered consent.
- * disposeRemoteRuns() (before-quit) SIGTERMs every live run so the CLI cancels it.
+ * disposeRemoteRuns() (before-quit) closes every live run's stdin; the run is spawned
+ * detached, so the CLI outlives the app, cancels the run and exits 143.
  */
 import { spawn, type ChildProcess } from 'child_process'
 import { existsSync } from 'fs'
@@ -31,7 +34,7 @@ import * as appSettings from './appSettings'
 import {
   buildPlanArgs, buildRunArgs, buildStatusArgs, buildLoginArgs, remoteCliEnv, writeTaskFile, removeTaskFile,
   parseFinalJson, cleanLine, isNotLoggedIn, missingConsent, describeForwarding, planBlocker,
-  type RemoteRunRequest, type RemoteLoginRequest, type RemotePlan, type RemoteRunResult
+  CANCEL_LINE, type RemoteRunRequest, type RemoteLoginRequest, type RemotePlan, type RemoteRunResult
 } from './remoteRunArgs'
 
 interface CliOut { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
@@ -57,7 +60,13 @@ function cliRunner(): { cmd: string; cliJs: string; env: NodeJS.ProcessEnv } {
 function runCli(
   cmd: string,
   args: string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv; stdin?: string; timeoutMs?: number; onLine?: (l: string) => void; onSpawn?: (c: ChildProcess) => void }
+  opts: {
+    cwd: string; env: NodeJS.ProcessEnv; stdin?: string; timeoutMs?: number; onLine?: (l: string) => void; onSpawn?: (c: ChildProcess) => void
+    /** Keep stdin open as the `--cancel-stdin` control channel, and detach the child so an
+     *  app quit/crash closes the pipe (→ the CLI cancels the run) instead of killing it first
+     *  (Windows puts non-detached children in a kill-on-close job). */
+    control?: boolean
+  }
 ): Promise<CliOut> {
   return new Promise((resolve) => {
     let stdout = ''
@@ -68,8 +77,13 @@ function runCli(
       cwd: opts.cwd,
       env: opts.env,
       windowsHide: true,
-      stdio: [opts.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe']
+      detached: !!opts.control,
+      stdio: [opts.stdin !== undefined || opts.control ? 'pipe' : 'ignore', 'pipe', 'pipe']
     })
+    if (opts.control) {
+      child.stdin?.on('error', () => { /* child exited — reported via close */ })
+      child.on('exit', () => { try { child.stdin?.destroy() } catch { /* gone */ } })
+    }
     opts.onSpawn?.(child)
     const timer = opts.timeoutMs ? setTimeout(() => { try { child.kill('SIGTERM') } catch { /* gone */ } }, opts.timeoutMs) : null
     const finish = (r: CliOut): void => {
@@ -212,6 +226,7 @@ async function start(sender: WebContents, key: string, req: RemoteRunRequest): P
       cwd: req.path,
       env: r.env,
       onLine: send,
+      control: true,
       onSpawn: (c) => { active.set(key, c) }
     })
     const j = parseFinalJson<RemoteRunResult>(out.stdout)
@@ -228,19 +243,36 @@ async function start(sender: WebContents, key: string, req: RemoteRunRequest): P
   }
 }
 
+/** Ask the CLI to cancel through its stdin control channel (works on every OS). */
+function sendCancel(c: ChildProcess): boolean {
+  const s = c.stdin
+  if (!s || s.destroyed || !s.writable) return false
+  try { s.write(CANCEL_LINE); return true } catch { return false }
+}
+
 function cancel(key: string): boolean {
   const c = active.get(key)
   if (!c || c.exitCode !== null) return false
-  try { c.kill('SIGINT') } catch { return false }
+  // POSIX fallback only: on Windows kill() is TerminateProcess and would skip the cancel.
+  if (!sendCancel(c) && (process.platform === 'win32' || !safeKill(c, 'SIGINT'))) return false
   // The CLI cancels once (≤10s) then exits; a wedged child is force-killed later.
   const t = setTimeout(() => { if (c.exitCode === null && c.signalCode === null) { try { c.kill('SIGKILL') } catch { /* gone */ } } }, 30_000)
   t.unref?.()
   return true
 }
 
-/** App quit: SIGTERM every live run (the CLI cancels the remote run and exits 143). */
+function safeKill(c: ChildProcess, sig: NodeJS.Signals): boolean {
+  try { return c.kill(sig) } catch { return false }
+}
+
+/** App quit: close every live run's stdin — the detached CLI cancels the remote run and
+ *  exits 143 on its own after the app is gone. Never kill() here: on Windows that is
+ *  TerminateProcess and the VM would keep running until its hard limit. */
 export function disposeRemoteRuns(): void {
-  for (const c of active.values()) { try { c.kill('SIGTERM') } catch { /* gone */ } }
+  for (const c of active.values()) {
+    if (c.stdin && !c.stdin.destroyed) { try { c.stdin.end() } catch { /* gone */ } }
+    else if (process.platform !== 'win32') safeKill(c, 'SIGTERM')
+  }
   active.clear()
 }
 
