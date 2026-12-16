@@ -402,7 +402,7 @@ const api = {
     ipcRenderer.invoke('office:ping', baseUrl),
   // Sign out. Token + office keys are always dropped at once; while a workspace move
   // is running the folder clean-up is deferred until it ends (`deferred: true`).
-  officeLogout: (): Promise<true | { ok: true; deferred: true } | { error: string }> => ipcRenderer.invoke('office:logout'),
+  officeLogout: (): Promise<true | { ok: true; deferred: true } | { ok: true; notes: string[] } | { error: string }> => ipcRenderer.invoke('office:logout'),
   /** `fresh` = user-initiated refresh (skip the shared recent sweep). Rows carry
    *  `avatarSprite` (sheet index) instead of the inline sprite — see officeSprites. */
   officeAgents: (fresh?: boolean) => ipcRenderer.invoke('office:agents', fresh === true),

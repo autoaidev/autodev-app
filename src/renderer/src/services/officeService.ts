@@ -679,8 +679,11 @@ export async function disconnect(): Promise<void> {
   // instead of silently showing a clean sign-out.
   let err = ''
   try {
-    const r = (await api().officeLogout()) as { error?: unknown } | boolean | null
+    const r = (await api().officeLogout()) as { error?: unknown; notes?: unknown } | boolean | null
     if (r && typeof r === 'object' && typeof r.error === 'string' && r.error) err = r.error
+    // Signed out, but something must be cleaned up by hand (e.g. an office key in
+    // a tracked .mcp.json AutoDev won't edit) — say so instead of a clean sign-out.
+    else if (r && typeof r === 'object' && Array.isArray(r.notes) && r.notes.length) err = `Signed out — finish by hand: ${r.notes.map(String).join(' ')}`
   } catch (e) {
     err = `Signing out failed — ${String((e as Error)?.message ?? e)}`
   }

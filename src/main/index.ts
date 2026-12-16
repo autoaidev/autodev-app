@@ -752,7 +752,7 @@ ipcMain.handle('mcp:enableApp', (_e, opts: { path: string; app: string; gimpClie
 ipcMain.handle('cli:run', (_e, args: string[], cwd?: string) => manager.runCli(args, cwd))
 // An agent's TODO.md checklist, read in-process (async, memoised on mtime) — replaces
 // the Agents view spawning `autodev status <path> --all` every 4 s per running agent.
-ipcMain.handle('agent:todoItems', (_e, path: string) => readTodoStatus(String(path ?? '')))
+ipcMain.handle('agent:todoItems', (_e, path: string) => readTodoStatus(String(path ?? ''), cf.runsAttached(String(path ?? ''))))
 // The provider model catalog (id/label/contextLimit per family) sourced from the
 // bundled CLI's `autodev models --json`. Served by ModelCatalogService (see
 // modelCatalog.ts): the GENERATED model-catalog.json shipped beside the bundled CLI
@@ -918,6 +918,16 @@ ipcMain.handle('app:consumeOpenFolder', () => {
 // Sign-out ALWAYS drops the token/jar and strips office keys right away. While a
 // workspace move/recovery (or an office op) is running, the keys inside workspace
 // roots and the folder purge are deferred until it ends (runPendingLogoutPurge).
+/** Sign-out leftovers the user must handle (an office key in a TRACKED file AutoDev
+ *  won't edit, an unreadable config): a desktop notification so a deferred purge
+ *  can't drop them silently. Returns them for the sign-out result too. */
+function reportSignOutNotes(): string[] {
+  const notes = office.takeSignOutNotes()
+  if (notes.length) {
+    try { new Notification({ title: 'AutoDev: finish signing out by hand', body: notes.join('\n').slice(0, 900) }).show() } catch { /* no notification support */ }
+  }
+  return notes
+}
 ipcMain.handle('office:logout', () => {
   hostedOffices.clear() // signed out → this app hosts nothing any more
   try {
@@ -930,7 +940,8 @@ ipcMain.handle('office:logout', () => {
     }
     office.logout()
     clearDiskUsageCache()
-    return true
+    const notes = reportSignOutNotes()
+    return notes.length ? { ok: true as const, notes } : true
   } catch (e) { return { error: `Signed out, but cleaning up local office keys failed — ${String((e as Error)?.message ?? e)}` } }
 })
 ipcMain.handle('office:agents', (_e, fresh?: boolean) => office.agentsForRenderer(fresh === true))
@@ -1385,6 +1396,7 @@ function runPendingLogoutPurge(): void {
     office.purgeWorkspaces()
   } catch { /* best effort */ }
   clearDiskUsageCache()
+  reportSignOutNotes() // a deferred sign-out still tells the user what's left
 }
 
 /** Kill a locally-operated character's Operate PTY (+ its whole tree) and drop its row. */

@@ -95,3 +95,17 @@ test('REGRESSION (round 4 item 1): an attached folder\'s queue is .autodev/TODO.
   assert.equal(todoFileFrom(ws, JSON.stringify({ provider: 'x' }), false), '/home/u/code/TODO.md')
   assert.equal(todoFileFrom(ws, JSON.stringify({ todoPath: 'tasks/Q.md' }), false), '/home/u/code/tasks/Q.md')
 })
+
+test('REGRESSION (round 5 item 6): the checklist reads the same queue as the counts (attached → .autodev/TODO.md, even with no settings file)', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'todo-att-'))
+  fs.writeFileSync(path.join(ws, 'TODO.md'), '- [ ] user item\n')
+  fs.mkdirSync(path.join(ws, '.autodev'))
+  fs.writeFileSync(path.join(ws, '.autodev', 'TODO.md'), '- [ ] character task\n')
+  const items = await readTodoStatus(ws, true)
+  assert.deepEqual(items.map((i) => i.text), ['character task'])
+  assert.deepEqual((await readTodoStatus(ws)).map((i) => i.text), ['user item'])
+  fs.rmSync(ws, { recursive: true, force: true })
+})

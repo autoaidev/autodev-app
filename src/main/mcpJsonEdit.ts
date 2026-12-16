@@ -98,14 +98,24 @@ function formattingOf(text: string): FormattingOptions {
 
 function deepEqual(a: unknown, b: unknown): boolean { return JSON.stringify(a) === JSON.stringify(b) }
 
-/** Remove array element `path` (last segment = index) by cutting exactly its text
- *  plus the separating comma — jsonc-parser's raw removal mis-cuts array elements. */
-function removeArrayElement(src: string, path: Array<string | number>): string {
-  const idx = path[path.length - 1] as number
-  const arr = findNodeAtLocation(parseTree(src) as JsonNode, path.slice(0, -1))
-  const kids = arr?.type === 'array' ? arr.children ?? [] : []
+/**
+ * Remove the property / array element at `path` by cutting exactly its text plus
+ * ONE separating comma, so every sibling keeps its bytes: a later child takes the
+ * comma before it; the first child takes everything up to the next sibling's start
+ * (jsonc-parser's raw removal mis-cuts array elements and eats the first sibling's
+ * line break). An only child falls back to jsonc-parser (nothing else to keep).
+ */
+function removeChild(src: string, path: Array<string | number>): string {
+  const last = path[path.length - 1]
+  const parent = findNodeAtLocation(parseTree(src) as JsonNode, path.slice(0, -1))
+  if (!parent) return src
+  const kids = parent.children ?? []
+  const idx = typeof last === 'number'
+    ? (parent.type === 'array' ? last : -1)
+    : (parent.type === 'object' ? kids.findIndex((k) => k.children?.[0]?.value === last) : -1)
   const el = kids[idx]
   if (!el) return src
+  if (kids.length === 1 && parent.type === 'object') return applyEdits(src, modify(src, path, undefined, {}))
   let start: number, end: number
   if (idx > 0) { const prev = kids[idx - 1]; start = prev.offset + prev.length; end = el.offset + el.length }
   else if (kids.length > 1) { start = el.offset; end = kids[1].offset }
@@ -121,8 +131,7 @@ function removeArrayElement(src: string, path: Array<string | number>): string {
  * the parent object is being created (nothing of the user's to disturb).
  */
 export function editJson(src: string, path: Array<string | number>, value: unknown): string {
-  if (value === undefined && typeof path[path.length - 1] === 'number') return removeArrayElement(src, path)
-  if (value === undefined) return applyEdits(src, modify(src, path, undefined, {}))
+  if (value === undefined) return removeChild(src, path)
   const fmt = formattingOf(src)
   const edits = modify(src, path, value, {})
   if (edits.length !== 1) return applyEdits(src, modify(src, path, value, { formattingOptions: fmt }))
@@ -405,7 +414,8 @@ export function releaseOfficeConnection(
   if (conn.mcpServer && conn.mcpAdded === true && Object.prototype.hasOwnProperty.call(servers, conn.mcpServer)) drop.add(conn.mcpServer)
   for (const [n, e] of Object.entries(servers)) {
     if (!e || typeof e !== 'object' || !isAutodevKeyedEntry(e)) continue
-    if (conn.mcpServer === n && conn.mcpAdded === false) continue
+    // A keyed AutoDev bridge entry carrying THIS character's key was written by
+    // AutoDev (whatever the mapping says) — only key-less user entries are exempt.
     if (opts.stripAllKeyed || (conn.keyHash && keyHash(entryKey(e) ?? '') === conn.keyHash)) drop.add(n)
   }
   if (!p.ok && existsSync(mf) && (conn.mcpAdded || opts.stripAllKeyed)) errors.push(`Didn’t change ${mf} — ${p.error}.`)
@@ -449,4 +459,11 @@ export function releaseOfficeConnection(
  *  to recognise this character's keyed entries later — never the key itself). */
 export function keyHash(key: string): string {
   return key ? createHash('sha256').update(key).digest('hex').slice(0, 16) : ''
+}
+
+/** Sign-out's git-status rule: only a file git positively reports as TRACKED is
+ *  left alone; an unknown status (no git binary, "dubious ownership") is editable,
+ *  because leaving a live office key behind is worse than editing that file. */
+export function editableUnlessTracked(probe: (dir: string, rel: string) => boolean | null = isTrackedByGit): (dir: string, rel: string) => boolean {
+  return (dir, rel) => probe(dir, rel) === true
 }

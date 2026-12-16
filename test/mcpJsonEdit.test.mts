@@ -16,7 +16,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
   ensureCharacterConnection, releaseOfficeConnection, upsertMcpServer, removeMcpServer, parseMcpText, upsertServerText,
-  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE, isAutodevHookEntry, keyHash, removeServerText
+  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE, isAutodevHookEntry, keyHash, removeServerText, editableUnlessTracked
 } from '../src/main/mcpJsonEdit.ts'
 import { cliShimText, keylessOfficeEntry } from '../src/main/cliShim.ts'
 
@@ -279,7 +279,7 @@ test('REGRESSION (round 4 t2 / item 3): detach strips only THIS character\'s key
   const servers = { 'pixel-office-alice': bridge(MY_KEY), 'pixel-office-bob': bridge(OTHER_KEY), 'pixel-office-alice-old': bridge(MY_KEY) }
   fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: servers }, null, 2))
   const r = releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
-  assert.deepEqual(Object.keys(read(d).mcpServers), ['pixel-office-alice', 'pixel-office-bob'], 'pre-existing (mcpAdded:false) kept, old keyed copy of ours removed, bob untouched')
+  assert.deepEqual(Object.keys(read(d).mcpServers), ['pixel-office-bob'], 'every keyed AutoDev entry with THIS key goes (even mcpAdded:false); bob untouched')
   assert.deepEqual(r.manual, [])
   releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: untracked })
   assert.deepEqual(Object.keys(read(d).mcpServers), [], 'sign-out removes every AutoDev keyed entry')
@@ -321,4 +321,46 @@ test('nit (round 4): removal / insertion / hook stripping keep sibling entries\'
   fs.writeFileSync(f, '{\n  "hooks": {\n    "Stop": [{ "matcher": "", "hooks": [] }, { "__autodev_hooks__": true }]\n  },\n  "model": "x"\n}\n')
   stripAutodevHooks(f)
   assert.equal(fs.readFileSync(f, 'utf8'), '{\n  "hooks": {\n    "Stop": [{ "matcher": "", "hooks": [] }]\n  },\n  "model": "x"\n}\n')
+})
+
+test('REGRESSION (round 5 item 1): our own KEYED entry is removed on detach even when the mapping says mcpAdded:false; a key-less user entry of that name stays', () => {
+  const d = fresh()
+  const bridge = { command: 'autodev', args: ['mcp-operate', '--key', MY_KEY, '--url', 'https://x'] }
+  fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office-alice': bridge, mine: { command: 'm' } } }, null, 2))
+  releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
+  assert.deepEqual(Object.keys(read(d).mcpServers), ['mine'])
+  const e = fresh()
+  const keyless = { command: SHIM, args: ['mcp-operate', e] }
+  fs.writeFileSync(path.join(e, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office-alice': keyless } }, null, 2))
+  releaseOfficeConnection(e, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
+  assert.deepEqual(read(e).mcpServers, { 'pixel-office-alice': keyless }, 'a pre-existing key-less entry is the user\'s')
+})
+
+test('REGRESSION (round 5 item 2): sign-out treats an UNKNOWN git status as editable (keys removed); a TRACKED file is reported for manual removal', () => {
+  const d = fresh()
+  const bridge = { command: 'autodev', args: ['mcp-operate', '--key', MY_KEY, '--url', 'https://x'] }
+  const body = JSON.stringify({ mcpServers: { 'pixel-office': bridge } }, null, 2)
+  fs.writeFileSync(path.join(d, '.mcp.json'), body)
+  // detach semantics: unknown → not edited, reported
+  const det = releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: () => null })
+  assert.equal(det.removed, false)
+  assert.equal(det.manual.length, 1)
+  // sign-out semantics: unknown → editable
+  const so = releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: editableUnlessTracked(() => null) })
+  assert.equal(so.removed, true)
+  assert.ok(!fs.readFileSync(path.join(d, '.mcp.json'), 'utf8').includes(MY_KEY))
+  fs.writeFileSync(path.join(d, '.mcp.json'), body)
+  const tr = releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: editableUnlessTracked(() => true) })
+  assert.equal(tr.removed, false)
+  assert.match(tr.manual[0], /tracked \.mcp\.json — remove “pixel-office” from it by hand/)
+  assert.ok(noKey(tr.manual.join(' ')), 'the note never carries the key')
+})
+
+test('REGRESSION (round 5 item 8): removing the FIRST sibling keeps the next one\'s bytes', () => {
+  const t = '{\n  "mcpServers": {\n    "pixel-office-alice": { "command": "s" },\n    "a": { "command": "a", "args": ["x"] },\n    "b": { "command": "b" }\n  }\n}\n'
+  assert.equal((removeServerText(t, 'pixel-office-alice') as { text: string }).text, '{\n  "mcpServers": {\n    "a": { "command": "a", "args": ["x"] },\n    "b": { "command": "b" }\n  }\n}\n')
+  // an only child: still valid JSON, the parent kept
+  const p = parseMcpText((removeServerText('{"mcpServers":{"a":{}},"x":1}', 'a') as { text: string }).text)
+  assert.ok(p.ok)
+  assert.deepEqual((p as { root: any }).root, { mcpServers: {}, x: 1 })
 })

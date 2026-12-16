@@ -18,7 +18,7 @@ import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedO
 import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
-import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash } from './mcpJsonEdit'
+import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked } from './mcpJsonEdit'
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -677,15 +677,24 @@ export class PixelOfficeClient {
    * untouched. Removes the still-valid office API key that mergeMcpJson/writeMcpJson
    * left in `dir/.mcp.json`.
    */
+  /** Things a sign-out couldn't clean up itself (e.g. an office key in a TRACKED
+   *  .mcp.json) — shown to the user once (takeSignOutNotes). */
+  private _signOutNotes: string[] = []
+  takeSignOutNotes(): string[] { const n = this._signOutNotes; this._signOutNotes = []; return n }
+
   private deprovisionDir(dir: string): void {
     // A user's own folder a character is (or was) attached to: strip ONLY the
     // office entries AutoDev added there — a pre-existing `pixel-office-*` entry
     // (e.g. another character the user connected by hand) is theirs and stays.
     if (isProtectedFolder(dir)) {
       // …and unbind it (strip the key / binding / autoStartLoop, AutoDev hooks).
+      // Sign-out removes keys: an unknown git status (no git, "dubious ownership")
+      // counts as editable — only a file git says is TRACKED is left alone, and
+      // then the user is told exactly what to remove (takeSignOutNotes).
+      const signOut = { stripAllKeyed: true, isTracked: editableUnlessTracked() }
       const owners = listAttached().filter((a) => folderKey(a.entry.path) === folderKey(dir))
-      if (owners.length) for (const a of owners) releaseOfficeConnection(dir, a.entry, { stripAllKeyed: true })
-      else releaseOfficeConnection(dir, {}, { stripAllKeyed: true })
+      const results = owners.length ? owners.map((a) => releaseOfficeConnection(dir, a.entry, signOut)) : [releaseOfficeConnection(dir, {}, signOut)]
+      for (const r of results) for (const m of [...r.manual, ...r.errors]) if (!this._signOutNotes.includes(`${dir}: ${m}`)) this._signOutNotes.push(`${dir}: ${m}`)
       return
     }
     try {

@@ -17,7 +17,7 @@ import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { todoFileFrom } from './todoStatus'
 import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
-import { deleteBlockedReason, protectedFolders, runsAttached } from './characterFolders'
+import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknown, CORRUPT_MAP_ERROR } from './characterFolders'
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
@@ -1519,6 +1519,11 @@ export class AgentManager extends EventEmitter {
 
   // --- loop control --------------------------------------------------------
   async start(path: string, provider?: string, isRetry = false): Promise<{ ok: true; alreadyRunning?: boolean } | { error: string }> {
+    // A corrupt folder map can't tell us whether this is one of the user's own
+    // (attached) folders — never start it in normal mode on a guess.
+    if (attachedModeUnknown(path, [...knownWorkspaceRoots(), join(homedir(), '.autodev', 'offices')])) {
+      return { error: `${CORRUPT_MAP_ERROR} It can’t tell whether ${path} is one of your folders, so it won’t start a loop there until that file is fixed or removed.` }
+    }
     if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
     // A locally-operated office character (Change 1) is driven by its Operate PTY,
     // not an `autodev start` loop — never spawn a second loop in its scratch dir

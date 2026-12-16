@@ -76,8 +76,9 @@ const memo = new Map<string, { size: number; mtimeMs: number; items: TodoItem[] 
  * The workspace's checklist, async (never blocks main) and memoised on the
  * file's (size, mtime) so a 4 s poll of an unchanged TODO.md costs one stat.
  */
-export async function readTodoStatus(workspace: string): Promise<TodoItem[]> {
-  const file = await resolveTodoFile(workspace)
+export async function readTodoStatus(workspace: string, attached = false): Promise<TodoItem[]> {
+  // Same queue file as the task counts (attached folder → .autodev/TODO.md).
+  const file = await resolveTodoFile(workspace, attached)
   let st: { size: number; mtimeMs: number }
   try { st = await fsp.stat(file) } catch { memo.delete(file); return [] }
   const hit = memo.get(file)

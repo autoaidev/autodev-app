@@ -20,7 +20,7 @@ import {
   readCharacterFolders, characterFolderEntry, characterFolderFor, setCharacterFolder, clearCharacterFolder, clearOfficeFolders,
   attachedForOffice, attachedOwnerOf, deleteBlockedReason, isProtectedFolder, protectedFolders, folderKey,
   gitExcludeFile, ensureGitExclude, isGitRepo, gitIgnoreModeFor, characterFoldersPath, ATTACHED_EXCLUDE_ENTRIES, characterFoldersState,
-  gitRepoOf, gitExcludeConfirmed, ensureAutodevExcluded, isSessionOperated, runsAttached
+  gitRepoOf, gitExcludeConfirmed, ensureAutodevExcluded, isSessionOperated, runsAttached, attachedModeUnknown
 } from '../src/main/characterFolders.ts'
 import { pathKey, attachFolderReason, validateAttachFolder, configureWorkspaceRoots, logoutPlan, ensureAgentDir } from '../src/main/workspaceRoot.ts'
 import { moveOffice } from '../src/main/workspaceMove.ts'
@@ -387,4 +387,21 @@ test('REGRESSION (round 4 t4 / item 4): a corrupt map protects every folder from
   clearCharacterFolder('o', '1', good)
   assert.equal(runsAttached(proj, good), true, 'a released folder still runs attached')
   assert.equal(runsAttached(fresh(), good), false)
+})
+
+test('REGRESSION (round 5 item 7): a corrupt map + a folder that can\'t be classified → the start is refused; AutoDev-root folders and self-declared attached folders still start', () => {
+  const d = fresh()
+  const bad = path.join(d, 'cf.json')
+  fs.writeFileSync(bad, '{broken')
+  const root = path.join(d, 'root')
+  const inRoot = path.join(root, 'office', 'a1')
+  fs.mkdirSync(inRoot, { recursive: true })
+  const userRepo = path.join(d, 'repo')
+  fs.mkdirSync(path.join(userRepo, '.autodev'), { recursive: true })
+  assert.equal(attachedModeUnknown(userRepo, [root], bad), true, 'outside AutoDev roots: unknown → refuse')
+  assert.equal(attachedModeUnknown(inRoot, [root], bad), false, 'inside an AutoDev root: never a user folder')
+  fs.writeFileSync(path.join(userRepo, '.autodev', 'settings.json'), JSON.stringify({ attachedFolder: true }))
+  assert.equal(attachedModeUnknown(userRepo, [root], bad), false, 'its own settings say attached → starts attached')
+  const good = path.join(d, 'good.json')
+  assert.equal(attachedModeUnknown(path.join(d, 'x'), [root], good), false, 'a missing map is fine')
 })

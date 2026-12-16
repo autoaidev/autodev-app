@@ -357,6 +357,18 @@ export function runsAttached(p: string, file: string = characterFoldersPath(), P
   return (protectedFolders(file) ?? []).some((a) => folderKey(a, P) === k)
 }
 
+/**
+ * Can't tell whether a loop in `p` must run attached: the map is corrupt, the
+ * folder's own settings don't say attachedFolder, and it isn't inside one of
+ * AutoDev's own workspace roots (where no user folder can be attached). A start
+ * there is refused rather than risking normal mode in the user's repo.
+ */
+export function attachedModeUnknown(p: string, autodevRoots: string[], file: string = characterFoldersPath(), P: PathMod = HOST_PATH): boolean {
+  if (characterFoldersState(file) !== 'corrupt') return false
+  if (runsAttached(p, file, P)) return false
+  return !autodevRoots.some((r) => r && sameOrInside(p, r, P) && folderKey(p, P) !== folderKey(r, P))
+}
+
 /** `p` is (exactly) a folder that is or was attached — the user's own folder. */
 export function isProtectedFolder(p: string, file: string = characterFoldersPath(), P: PathMod = HOST_PATH): boolean {
   const k = folderKey(p, P)
