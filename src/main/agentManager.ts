@@ -16,6 +16,7 @@ import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
+import { deleteBlockedReason, isProtectedFolder } from './characterFolders'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
 import { buildPresenceIndex, lookupPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
@@ -679,7 +680,7 @@ export class AgentManager extends EventEmitter {
    *     one (contains a `.autodev` dir).
    * Unregisters first (which stops the loop + drops watchers), then rms the tree.
    */
-  removeFolder(path: string): { ok: true } | { error: string } {
+  removeFolder(path: string): { ok: true; kept?: true } | { error: string } {
     const p = String(path ?? '').trim()
     if (!p) return { error: 'No path.' }
     const resolved = resolve(p)
@@ -701,6 +702,15 @@ export class AgentManager extends EventEmitter {
     // office:stopOffice's removeFolder cleanup still works.)
     if (this._operating.has(p)) {
       return { error: 'This is an office character being operated — close its Operate session instead of deleting the folder.' }
+    }
+    // NEVER delete a folder an office character is attached to ("Work in an
+    // existing folder" — the user's own project) or one that contains it. Removing
+    // it from AutoDev only stops + untracks it; the folder stays exactly as it is.
+    const blocked = deleteBlockedReason(resolved)
+    if (blocked !== null) {
+      if (!isProtectedFolder(resolved)) return { error: blocked } // contains one: refuse outright
+      this.remove(p) // stop + untrack; the folder is left exactly as it is
+      return { ok: true, kept: true }
     }
     const registered = this._paths.includes(p)
     const looksLikeWorkspace = existsSync(join(p, '.autodev'))

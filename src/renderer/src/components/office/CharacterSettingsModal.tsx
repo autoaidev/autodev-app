@@ -5,6 +5,9 @@ import { PROVIDER_FAMILIES, providerAccent, providerFamilyOf, type ProviderFamil
 import { ModelSelect } from '@renderer/components/ModelSelect'
 import { McpEditorModal } from '@renderer/modals/McpEditorModal'
 import * as officeService from '@renderer/services/officeService'
+import { CharacterFolderPicker, shortPath, type FolderChoice } from './CharacterFolderPicker'
+
+type FolderInfo = Awaited<ReturnType<typeof window.api.characterFolderGet>>
 
 /**
  * CharacterSettingsModal — the SETTINGS editor for ONE office character (2c).
@@ -57,6 +60,16 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
   const [mcpPath, setMcpPath] = useState<string | null>(null)
   const [mcpBusy, setMcpBusy] = useState(false)
   const [mcpErr, setMcpErr] = useState('')
+  // FOLDER — where the character works. `folderEdit` opens the picker; the change
+  // is saved with Save and applies on the character's next start.
+  const [folderInfo, setFolderInfo] = useState<FolderInfo | null>(null)
+  const [folderEdit, setFolderEdit] = useState(false)
+  const [folderChoice, setFolderChoice] = useState<FolderChoice>({ kind: 'default' })
+  const [gitExclude, setGitExclude] = useState(true)
+  const [folderOk, setFolderOk] = useState(true)
+  const [folderMsg, setFolderMsg] = useState('')
+  // folderMsg is a success note (office connection kept/added) vs an error.
+  const [folderMsgOk, setFolderMsgOk] = useState(false)
 
   // Seed from the live character on open. providerFamilyOf coerces a `-tui/-cli`
   // id OR a bare family down to the family the selector edits.
@@ -73,9 +86,51 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     setName(agent.name ?? '')
   }, [open, agent])
 
+  // The character's folder (attached or default), read on open.
+  const agentKey = agent ? `${agent.officeSlug}\0${agent.id}` : ''
+  useEffect(() => {
+    if (!open || !agent) return
+    let live = true
+    setFolderInfo(null); setFolderEdit(false); setFolderMsg(''); setFolderOk(true)
+    void window.api.characterFolderGet(agent.officeSlug, agent.slug, agent.id).then((f) => {
+      if (!live) return
+      setFolderInfo(f)
+      setGitExclude(f.gitExclude)
+      setFolderChoice(f.attached ? { kind: 'folder', path: f.path } : { kind: 'default' })
+    }, () => { /* the section just shows no path */ })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, agentKey])
+
+  const folderChanged = !!folderInfo && folderEdit && (
+    folderChoice.kind === 'default' ? folderInfo.attached : (!folderInfo.attached || folderChoice.path !== folderInfo.path || gitExclude !== folderInfo.gitExclude)
+  )
+
+  const openFolder = useCallback(async (): Promise<void> => {
+    if (!agent) return
+    setFolderMsg('')
+    const r = await window.api.officeOpenFolder(agent.officeSlug, agent.slug, agent.id)
+    if ('error' in r) { setFolderMsgOk(false); setFolderMsg(r.error) }
+  }, [agent])
+
   const save = useCallback(async (): Promise<void> => {
     if (!agent) return
+    let folderConnErr = false
+    if (folderChanged && folderChoice.kind === 'folder' && !folderOk) return
     setBusy(true); setStatus('')
+    if (folderChanged) {
+      const f = await window.api.characterFolderSet(
+        agent.officeSlug, { id: agent.id, slug: agent.slug, name: agent.name },
+        folderChoice.kind === 'default' ? null : folderChoice.path, { gitExclude }
+      )
+      if ('error' in f) { setBusy(false); setStatus(f.error); return }
+      setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, gitExclude, exists: true })
+      setFolderEdit(false)
+      // Plain words for what happened to its office connection in that folder.
+      setFolderMsg(f.connection ? (f.connection.status === 'error' ? `Its office connection isn’t set up yet — ${f.connection.message}` : f.connection.message) : '')
+      folderConnErr = f.connection?.status === 'error'
+      setFolderMsgOk(!!f.connection && !folderConnErr)
+    }
     // grok family + ACP runner → the concrete `grok-acp` id (routes to the persistent
     // ACP loop); every other case stores the family (variant chosen at operate time).
     const providerId = family === 'grok' && grokAcp ? 'grok-acp' : family
@@ -86,9 +141,9 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     setBusy(false)
     if ('error' in r) { setStatus(r.error); return }
     setStatus(agent.online
-      ? 'Saved — reconnect this character to run on the new engine.'
+      ? (folderChanged ? 'Saved — restart this character to use the new folder and engine.' : 'Saved — reconnect this character to run on the new engine.')
       : 'Saved.')
-  }, [agent, family, grokAcp, model, name])
+  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, gitExclude])
 
   const openMcp = useCallback(async (): Promise<void> => {
     if (!agent) return
@@ -120,7 +175,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
           {status && <span style={{ fontSize: 'var(--fs-meta)', color: status.startsWith('Saved') ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
           <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button variant="primary" onClick={() => void save()} disabled={busy || !agent}>{busy ? 'Saving…' : 'Save'}</Button>
+          <Button variant="primary" onClick={() => void save()} disabled={busy || !agent || (folderChanged && folderChoice.kind === 'folder' && !folderOk)}>{busy ? 'Saving…' : 'Save'}</Button>
         </div>
       }
     >
@@ -220,6 +275,61 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
       </div>
       <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginBottom: 18 }}>
         Leave empty for the provider's default model.
+      </div>
+
+      {/* FOLDER — where this character works: its own folder, or an existing one
+          (e.g. where a Claude Code in VS Code is already working). */}
+      <div style={{ borderTop: '1px solid var(--bd-2)', paddingTop: 14, marginBottom: 18 }}>
+        {!folderEdit ? (<>
+          <span style={label}>Folder</span>
+          <div
+            title={folderInfo?.path}
+            style={{
+              fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-meta)', color: folderInfo?.exists === false && folderInfo.attached ? 'var(--st-error)' : 'var(--tx-2)',
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginBottom: 8
+            }}
+          >
+            {folderInfo ? (folderInfo.path ? shortPath(folderInfo.path, 60) : '—') : 'Loading…'}
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <Button variant="secondary" size="sm" onClick={() => void openFolder()} disabled={!agent || !folderInfo || (folderInfo.attached && !folderInfo.exists)}>
+              <Icon name="folder" size={12} /> Open folder
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => setFolderEdit(true)} disabled={!agent || !folderInfo || busy}>Change folder…</Button>
+            {folderInfo?.attached && (
+              <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setFolderChoice({ kind: 'default' }); setFolderEdit(true) }}>
+                Reset to default folder
+              </Button>
+            )}
+          </div>
+          <div style={{ fontSize: 'var(--fs-meta)', color: (folderMsg && !folderMsgOk) || (folderInfo?.attached && !folderInfo.exists) ? 'var(--st-error)' : folderMsg ? 'var(--st-running)' : 'var(--tx-5)', marginTop: 6 }}>
+            {folderMsg || (folderInfo?.attached
+              ? (folderInfo.exists ? 'Your own folder — removing this character never deletes it.' : 'This folder doesn’t exist any more — choose another one or reset to the default.')
+              : 'Its own folder, made by AutoDev.')}
+          </div>
+        </>) : (<>
+          <CharacterFolderPicker
+            open={open && folderEdit}
+            value={folderChoice}
+            onChange={setFolderChoice}
+            gitExclude={gitExclude}
+            onGitExclude={setGitExclude}
+            officeSlug={agent?.officeSlug ?? ''}
+            agentId={agent?.id}
+            defaultDetail={folderInfo?.defaultPath}
+            onValidity={setFolderOk}
+            disabled={busy}
+          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8 }}>
+            <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', flex: 1 }}>
+              {folderChanged ? 'Save to use this folder from the character’s next start.' : 'No change yet.'}
+            </span>
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
+              setFolderEdit(false)
+              if (folderInfo) { setGitExclude(folderInfo.gitExclude); setFolderChoice(folderInfo.attached ? { kind: 'folder', path: folderInfo.path } : { kind: 'default' }) }
+            }}>Keep current folder</Button>
+          </div>
+        </>)}
       </div>
 
       {/* MCP SERVERS (item 4) — view + add/remove/enable-disable the MCP servers for

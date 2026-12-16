@@ -5,6 +5,7 @@ import { PROVIDER_FAMILIES, providerAccent, type ProviderFamily } from '@rendere
 import { useDefaultModels, defaultModelFor, vendorOf } from '@renderer/lib/providers'
 import * as officeService from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
+import { CharacterFolderPicker, type FolderChoice } from './CharacterFolderPicker'
 
 /**
  * AddCharacterModal — create ONE office character from the office manage window.
@@ -92,6 +93,11 @@ export function AddCharacterModal({
   // Track whether the user hand-edited the model, so a family switch can re-seed the
   // default without clobbering a deliberate choice.
   const [modelTouched, setModelTouched] = useState(false)
+  // Where the character works: its own new folder (default), or an existing one —
+  // e.g. the folder a Claude Code already running in VS Code is working in.
+  const [folder, setFolder] = useState<FolderChoice>({ kind: 'default' })
+  const [gitExclude, setGitExclude] = useState(true)
+  const [folderOk, setFolderOk] = useState(true)
 
   // Seed a fresh, distinct-looking character ONCE per open (rotate face/hue by count)
   // and seed the model from the house default for the initial family. Guarded by a
@@ -137,6 +143,9 @@ export function AddCharacterModal({
     setModelTouched(false)
     setTeamPrompt('')
     setTeamCount(3)
+    setFolder({ kind: 'default' })
+    setGitExclude(true)
+    setFolderOk(true)
     setBusy(false)
     setStatus('')
   }, [open, existingCount, defaults])
@@ -153,7 +162,7 @@ export function AddCharacterModal({
 
   const create = async (): Promise<void> => {
     const nm = name.trim()
-    if (!nm || busy) return
+    if (!nm || busy || (folder.kind === 'folder' && !folderOk)) return
     setBusy(true)
     setStatus('')
     try {
@@ -187,6 +196,13 @@ export function AddCharacterModal({
         // The character exists — only the engine write failed; surface it but still
         // hand the row back so the roster shows it.
         setStatus(r.error)
+      }
+      // Its folder: an existing one the user picked (applies from its first start).
+      if (folder.kind === 'folder') {
+        const f = await window.api.characterFolderSet(officeSlug, { id: created.id, slug: String(created.slug ?? ''), name: nm }, folder.path, { gitExclude })
+        if ('error' in f) actions.toast(`${nm} was added, but couldn’t use that folder — ${f.error} Change it in the character’s settings.`, true)
+        else if (f.connection?.status === 'error') actions.toast(`${nm} works in ${f.path}, but its office connection isn’t set up yet — ${f.connection.message}`, true)
+        else if (f.connection) actions.toast(`${nm} works in ${f.path}. ${f.connection.message}`)
       }
       // Optimistically insert the new character's card NOW so it appears immediately
       // (in its offline/pending state) instead of ~5s later on the next WS round-trip
@@ -272,7 +288,7 @@ export function AddCharacterModal({
           {status && <span style={{ fontSize: 'var(--fs-meta)', color: status.startsWith('Saved') ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
           <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
           {mode === 'one' ? (
-            <Button variant="primary" onClick={() => void create()} disabled={busy || !name.trim()}>
+            <Button variant="primary" onClick={() => void create()} disabled={busy || !name.trim() || (folder.kind === 'folder' && !folderOk)}>
               {busy ? 'Adding…' : 'Add character'}
             </Button>
           ) : (
@@ -376,6 +392,21 @@ export function AddCharacterModal({
         <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 6 }}>
           Leave as Provider default to use the engine&rsquo;s own model.
         </div>
+      </div>
+
+      {/* FOLDER — its own new folder, or work where an agent already runs here. */}
+      <div style={{ marginBottom: 16 }}>
+        <CharacterFolderPicker
+          open={open && mode === 'one'}
+          value={folder}
+          onChange={setFolder}
+          gitExclude={gitExclude}
+          onGitExclude={setGitExclude}
+          officeSlug={officeSlug}
+          onAgentPicked={(fam) => { if (fam && fam !== family) onFamily(fam) }}
+          onValidity={setFolderOk}
+          disabled={busy}
+        />
       </div>
 
       {/* APPEARANCE — optional; sensible distinct defaults are pre-filled. */}

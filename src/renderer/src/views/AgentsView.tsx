@@ -225,7 +225,13 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
             appActions.toast('That character is being operated — close its Operate session instead of removing it.', false)
             break
           }
-          const ok = await window.api.confirmDialog(`Remove ${agent.name}?`, `Deletes the workspace folder:\n${p}`)
+          // A folder a character is (or was) attached to is the user's own: Remove
+          // only takes it out of AutoDev — main refuses to delete it regardless.
+          const own = await window.api.isProtectedFolder(p).catch(() => false)
+          const ok = await window.api.confirmDialog(
+            `Remove ${agent.name}?`,
+            own ? `Removes it from AutoDev. Your folder stays exactly as it is:\n${p}` : `Deletes the workspace folder:\n${p}`
+          )
           if (ok) {
             // actions.remove does removeAgentFolder + ptyKill(agent-term:<path>) +
             // reload; we own the confirm + drop this agent's log buffer + selection.

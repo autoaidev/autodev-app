@@ -30,7 +30,7 @@ import { homedir } from 'os'
 import { execFile } from 'child_process'
 import {
   existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, lstatSync,
-  unlinkSync, writeFileSync, chmodSync, promises as fsp
+  unlinkSync, writeFileSync, chmodSync, realpathSync, accessSync, constants as fsConstants, promises as fsp
 } from 'fs'
 
 /** The `path` flavour helpers operate on (`path.win32` / `path.posix`). Injectable
@@ -381,6 +381,69 @@ export function checkRootRules(
     if (isSameOrInside(norm, w, P) || isInside(w, norm, P)) {
       return { ok: false, error: `That folder overlaps an agent workspace (${w}).`, hint: `Pick an empty folder of its own, e.g. ${exampleRootHint(P)}.` }
     }
+  }
+  return { ok: true, path: norm }
+}
+
+/**
+ * Why `p` can't be a folder an office character works in (null = fine) — the PURE
+ * rules for "Work in an existing folder": absolute; not a drive root, the home
+ * folder or one containing it, or an app settings folder (`unsafeRootReason`); and
+ * not inside / containing an AutoDev workspace folder (those hold AutoDev's own
+ * character folders, which it may move or delete).
+ */
+export function attachFolderReason(
+  p: string,
+  ctx: { home: string; sensitive: string[]; knownRoots: string[] },
+  P: PathMod = HOST_PATH
+): { error: string; hint?: string } | null {
+  const raw = stripLongPrefix(String(p ?? '').trim())
+  if (!raw) return { error: 'Pick a folder.' }
+  if (!P.isAbsolute(raw)) return { error: 'Pick a full folder path.', hint: isWin(P) ? 'For example D:\\code\\my-app' : 'For example ~/code/my-app' }
+  const norm = P.resolve(raw)
+  if (ctx.home && samePath(norm, ctx.home, P)) {
+    return { error: 'That’s your whole home folder.', hint: 'Pick a project folder inside it.' }
+  }
+  const unsafe = unsafeRootReason(norm, { home: ctx.home, sensitive: ctx.sensitive }, P)
+  if (unsafe) return { error: unsafe.error, hint: 'Pick a project folder instead.' }
+  for (const r of ctx.knownRoots) {
+    if (!r) continue
+    if (isSameOrInside(norm, r, P)) {
+      return { error: `That’s inside AutoDev’s own workspace folder (${r}).`, hint: 'Pick your project folder — or keep “New folder”.' }
+    }
+    if (isInside(r, norm, P)) {
+      return { error: `That folder contains AutoDev’s workspace folder (${r}).`, hint: 'Pick a project folder inside it instead.' }
+    }
+  }
+  return null
+}
+
+/**
+ * Full check of a folder to attach a character to: the pure rules (on the path AND
+ * its real path, so a symlink can't smuggle in `/` or the home folder), it must
+ * exist, be a directory and be writable. Read-only — nothing is created or written.
+ */
+export function validateAttachFolder(
+  p: string,
+  ctx: { home?: string; sensitive?: string[]; knownRoots?: string[] } = {}
+): { ok: true; path: string } | { ok: false; error: string; hint?: string } {
+  const c = { home: ctx.home ?? homedir(), sensitive: ctx.sensitive ?? sensitiveDirs(), knownRoots: ctx.knownRoots ?? allConfiguredRoots() }
+  const why = attachFolderReason(p, c)
+  if (why) return { ok: false, ...why }
+  const norm = nodePath.resolve(stripLongPrefix(String(p).trim()))
+  let real = norm
+  try {
+    if (!statSync(norm).isDirectory()) return { ok: false, error: 'That’s a file, not a folder.' }
+    real = realpathSync(norm)
+  } catch {
+    return { ok: false, error: 'That folder doesn’t exist.', hint: 'Pick a folder that exists.' }
+  }
+  if (!samePath(real, norm)) {
+    const whyReal = attachFolderReason(real, c)
+    if (whyReal) return { ok: false, ...whyReal }
+  }
+  try { accessSync(norm, fsConstants.W_OK) } catch {
+    return { ok: false, error: 'You can’t write to that folder.', hint: 'Pick a folder you own.' }
   }
   return { ok: true, path: norm }
 }

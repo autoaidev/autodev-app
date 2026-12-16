@@ -17,6 +17,8 @@ import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider } from './operateCommand'
 import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
+import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, type CharacterFolderEntry } from './characterFolders'
+import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection } from './mcpJsonEdit'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, type EnsureLeaderResult, type EnsureLeaderOutcome } from './officeLeader'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
@@ -348,14 +350,12 @@ function writeMcpJson(dir: string, key: string, url: string): void {
  * blind overwrite there would clobber the user's own MCP config. Kept 0600 since
  * the merged file still carries the live office API key.
  */
-function mergeMcpJson(dir: string, key: string, url: string, server = 'pixel-office', fileBrowser = false): void {
-  const file = join(dir, '.mcp.json')
-  let root: Record<string, any> = {}
-  try { const p = JSON.parse(readFileSync(file, 'utf8')); if (p && typeof p === 'object') root = p } catch { /* none/invalid → start fresh */ }
-  if (!root.mcpServers || typeof root.mcpServers !== 'object') root.mcpServers = {}
-  root.mcpServers[server] = officeMcpServer(key, url, fileBrowser)
-  writeFileSync(file, JSON.stringify(root, null, 2), { mode: 0o600 })
-  try { chmodSync(file, 0o600) } catch { /* best effort */ }
+function mergeMcpJson(dir: string, key: string, url: string, server = 'pixel-office', fileBrowser = false): { ok: true } | { error: string } {
+  // mcpJsonEdit.upsertMcpServer: merge (other servers, order, JSONC comments kept),
+  // atomic + owner-only, and an unparseable file is left untouched (error returned).
+  const r = upsertMcpServer(join(dir, '.mcp.json'), server, officeMcpServer(key, url, fileBrowser))
+  if ('error' in r) dbg('mergeMcpJson:', r.error)
+  return r
 }
 
 /**
@@ -461,19 +461,25 @@ function markFolderTrusted(cwd: string): void {
 // and make grok's whole trust store unparseable — and repairs a store already
 // corrupted by the old raw-path write.
 
-function writeScopedMcpTrust(dir: string, server = 'pixel-office'): void {
+/** Returns true when `server` was newly added to the allow-list. An existing but
+ *  unparseable settings file is never overwritten (false). */
+function writeScopedMcpTrust(dir: string, server = 'pixel-office'): boolean {
   try {
     const cdir = join(dir, '.claude')
     mkdirSync(cdir, { recursive: true, mode: 0o700 })
     const file = join(cdir, 'settings.local.json')
     let s: Record<string, any> = {}
-    try { const p = JSON.parse(readFileSync(file, 'utf8')); if (p && typeof p === 'object') s = p } catch { /* none/invalid */ }
+    if (existsSync(file)) {
+      try { const p = JSON.parse(readFileSync(file, 'utf8')); if (p && typeof p === 'object' && !Array.isArray(p)) s = p; else return false } catch { return false }
+    }
     const cur: string[] = Array.isArray(s.enabledMcpjsonServers) ? s.enabledMcpjsonServers : []
-    if (!cur.includes(server)) cur.push(server)
+    if (cur.includes(server)) return false
+    cur.push(server)
     s.enabledMcpjsonServers = cur
     writeFileSync(file, JSON.stringify(s, null, 2), { mode: 0o600 })
     try { chmodSync(file, 0o600) } catch { /* best effort */ }
-  } catch { /* best effort — falls back to the manual trust prompt */ }
+    return true
+  } catch { return false /* best effort — falls back to the manual trust prompt */ }
 }
 
 /** Result of one roster sweep (see PixelOfficeClient.listAgentsDetailed). */
@@ -646,6 +652,15 @@ export class PixelOfficeClient {
    * left in `dir/.mcp.json`.
    */
   private deprovisionDir(dir: string): void {
+    // A user's own folder a character is (or was) attached to: strip ONLY the
+    // office entries AutoDev added there — a pre-existing `pixel-office-*` entry
+    // (e.g. another character the user connected by hand) is theirs and stays.
+    if (isProtectedFolder(dir)) {
+      for (const a of listAttached()) {
+        if (folderKey(a.entry.path) === folderKey(dir)) releaseOfficeConnection(dir, a.entry)
+      }
+      return
+    }
     try {
       const mcp = join(dir, '.mcp.json')
       if (existsSync(mcp)) {
@@ -1885,9 +1900,10 @@ export class PixelOfficeClient {
       // workspace root so a hostile slug (e.g. "../../.config/autostart") can't
       // escape it. Sticky: an existing office keeps its folder; a new one goes
       // under the configured workspace root.
-      // ensureAgentDir: the ONE office-creation path — stamps the office marker and
-      // refuses an unavailable custom root (never silently falls back to C:).
-      const made = ensureAgentDir(officeSlug, agentSlug || agentId)
+      // ensureCharacterDir: the character's own folder when the user attached one
+      // (never created), else ensureAgentDir — the ONE office-creation path (stamps
+      // the office marker, refuses an unavailable custom root — never falls back to C:).
+      const made = this.ensureCharacterDir(officeSlug, agentSlug, agentId)
       if (!('ok' in made)) return { error: made.error }
       const dir = made.dir
       // Strip any stale cozempic-installed SessionStart hook from the GLOBAL
@@ -1897,8 +1913,16 @@ export class PixelOfficeClient {
       // failing on Windows (`session_start hook (global/settings) failed … exit
       // code 1`). Best-effort — a clean failure must never block the launch.
       try { removeCozempicHooks(dir) } catch { /* never block operate on hook cleanup */ }
-      writeMcpJson(dir, key, url)
-      writeMcpTrust(dir) // auto-approve the office-MCP server so it actually starts
+      if (made.attached) {
+        // The USER's folder: reuse this character's office connection if the folder
+        // already has one, else add one (merge — never overwrite their files or
+        // blanket-enable their project servers).
+        await this.ensureAttachedOfficeConnection(officeSlug, agentId, agentSlug, dir, { key, url })
+        this.applyAttachedGitPolicy(dir, made.attached)
+      } else {
+        writeMcpJson(dir, key, url)
+        writeMcpTrust(dir) // auto-approve the office-MCP server so it actually starts
+      }
       markFolderTrusted(dir) // pre-accept the folder-trust dialog for this app-owned dir (claude)
       markGrokFolderTrusted(dir) // …and for grok — always launch in trust/auto mode
       this.recordProvisioned(dir) // track for key-purge on logout
@@ -1973,7 +1997,112 @@ export class PixelOfficeClient {
    * Returns null when the sanitized dir would escape the offices sandbox root.
    */
   resolveOperateCwd(officeSlug: string, agentSlug: string, agentId: string): string | null {
+    return this.characterDir(officeSlug, agentSlug, agentId)
+  }
+
+  /**
+   * THE resolver for a character's folder: the folder the user attached it to
+   * ("Work in an existing folder" — characterFolders.ts, shared with the CLI's
+   * `autodev office`), else `<workspace root>/<office>/<agentSlug|agentId>`.
+   * Pure lookup — never creates anything. Null on an invalid identifier.
+   */
+  characterDir(officeSlug: string, agentSlug: string, agentId: string): string | null {
+    const attached = characterFolderFor(officeSlug, agentId, agentSlug)
+    if (attached) return attached.path
     return resolveAgentDir(officeSlug, agentSlug || agentId)
+  }
+
+  /**
+   * Materialize a character's folder for a launch. An attached folder is the
+   * user's: it must already exist (never created, never recreated). Otherwise the
+   * default folder is created through ensureAgentDir (office marker, root checks).
+   */
+  private ensureCharacterDir(officeSlug: string, agentSlug: string, agentId: string): { ok: true; dir: string; attached?: CharacterFolderEntry } | { error: string } {
+    const attached = characterFolderFor(officeSlug, agentId, agentSlug)
+    if (attached) {
+      let isDir = false
+      try { isDir = statSync(attached.path).isDirectory() } catch { /* missing */ }
+      if (!isDir) return { error: `This character works in ${attached.path}, which doesn’t exist any more — choose another folder (or reset to the default) in its settings.` }
+      return { ok: true, dir: attached.path, attached }
+    }
+    const made = ensureAgentDir(officeSlug, agentSlug || agentId)
+    return 'ok' in made ? { ok: true, dir: made.dir } : { error: made.error }
+  }
+
+  /**
+   * The office connection of a character attached to the user's folder `dir`:
+   * REUSE an entry in `<dir>/.mcp.json` that already connects this character (its
+   * agent key, or `pixel-office-<slug>` on this office) — nothing written, the key
+   * isn't re-issued — else ADD one under `pixel-office-<slug>` through the same
+   * writer + bridge entry the single-shared-folder flow uses (mergeMcpJson's
+   * officeMcpServer), trusting only that server. The result is recorded in the
+   * character's folder mapping so a later detach removes only what we added.
+   * `known` = credentials the caller already fetched (no second request).
+   */
+  async ensureAttachedOfficeConnection(
+    officeSlug: string, agentId: string, agentSlug: string, dir: string,
+    known?: { key?: string; url?: string; fileBrowser?: boolean }
+  ): Promise<{ ok: true; status: 'existing' | 'added'; server: string; file: string } | { error: string }> {
+    let url = known?.url ?? `${this.base}/api/office-mcp`
+    const getKey = async (): Promise<string | null> => {
+      if (known?.key) return known.key
+      if (!this._authed) throw new Error('not connected')
+      // GET credentials returns the character's CURRENT key (never rotates it).
+      const creds = (await this.getJson(`/api/offices/${encodeURIComponent(officeSlug)}/agents/${encodeURIComponent(agentId)}/credentials`))?.data ?? {}
+      url = safeMcpUrl(creds.mcpUrl, this.base, `${this.base}/api/office-mcp`)
+      return typeof creds.apiKey === 'string' && creds.apiKey ? creds.apiKey : null
+    }
+    try {
+      const r = await ensureCharacterConnection(dir, {
+        slug: safeSeg(agentSlug || agentId),
+        officeUrl: url,
+        getKey,
+        buildEntry: (key) => officeMcpServer(key, url, known?.fileBrowser ?? true)
+      })
+      if (!r.ok) { dbg('ensureAttachedOfficeConnection:', r.error); return { error: r.error } }
+      const trustAdded = r.status === 'added' ? writeScopedMcpTrust(dir, r.server) : false
+      if (r.status === 'added') this.recordProvisioned(dir) // strip its key on sign-out
+      try { recordCharacterConnection(officeSlug, agentId, { mcpServer: r.server, mcpAdded: r.status === 'added', mcpTrustAdded: trustAdded }) } catch { /* best effort */ }
+      return { ok: true, status: r.status, server: r.server, file: join(dir, '.mcp.json') }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e)
+      return { error: !this._authed ? 'Not connected to a pixel-office.' : `Couldn’t set up the office connection — ${msg}` }
+    }
+  }
+
+  /**
+   * An attached folder's git choice: keep AutoDev's files out via the repo's
+   * `.git/info/exclude` (default) or not at all — never by editing their
+   * .gitignore — and record it as `gitIgnoreMode` in `.autodev/settings.json` so
+   * the CLI's per-turn ignore write follows the same choice. Merge-write.
+   */
+  private applyAttachedGitPolicy(dir: string, entry: Pick<CharacterFolderEntry, 'gitExclude'>): void {
+    const mode = gitIgnoreModeFor(entry)
+    this.mergeSettings(dir, { gitIgnoreMode: mode })
+    if (mode === 'exclude') ensureGitExclude(dir)
+  }
+
+  /** Merge keys into `<dir>/.autodev/settings.json` (owner-only). Best-effort. */
+  private mergeSettings(dir: string, patch: Record<string, unknown>): void {
+    try {
+      const adir = join(dir, '.autodev')
+      mkdirSync(adir, { recursive: true })
+      const sfile = join(adir, 'settings.json')
+      let s: Record<string, any> = {}
+      try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object') s = j } catch { /* none/invalid → fresh */ }
+      if (Object.entries(patch).every(([k, v]) => s[k] === v)) return
+      Object.assign(s, patch)
+      writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
+      try { chmodSync(sfile, 0o600) } catch { /* best effort */ }
+    } catch { /* best effort */ }
+  }
+
+  /** Keep app-written secret/config files out of git: an attached folder follows
+   *  its own choice (.git/info/exclude or nothing); any other dir gets .gitignore. */
+  private keepOutOfGit(dir: string, entries: string[]): void {
+    const owner = attachedOwnerOf(dir)
+    if (owner) this.applyAttachedGitPolicy(dir, owner.entry)
+    else ensureGitignored(dir, entries)
   }
 
   /**
@@ -1988,7 +2117,7 @@ export class PixelOfficeClient {
    */
   async ensureWorkspace(officeSlug: string, agentId: string, agentSlug: string, provider = ''): Promise<{ ok: true; cwd: string } | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
-    const made = ensureAgentDir(officeSlug, agentSlug || agentId)
+    const made = this.ensureCharacterDir(officeSlug, agentSlug, agentId)
     if (!('ok' in made)) return { error: made.error }
     const dir = made.dir
     try {
@@ -1999,7 +2128,8 @@ export class PixelOfficeClient {
         const creds = (await this.getJson(`/api/offices/${officeSlug}/agents/${agentId}/credentials`))?.data ?? {}
         const key = creds.apiKey as string | undefined
         const url = safeMcpUrl(creds.mcpUrl, this.base, `${this.base}/api/office-mcp`)
-        if (key) { writeMcpJson(dir, key, url); writeMcpTrust(dir); this.recordProvisioned(dir) }
+        if (key && made.attached) { await this.ensureAttachedOfficeConnection(officeSlug, agentId, agentSlug, dir, { key, url }); this.applyAttachedGitPolicy(dir, made.attached) }
+        else if (key) { writeMcpJson(dir, key, url); writeMcpTrust(dir); this.recordProvisioned(dir) }
       } catch (e) { dbg('ensureWorkspace: office key write skipped', e) }
       markFolderTrusted(dir)
       markGrokFolderTrusted(dir)
@@ -2246,8 +2376,9 @@ export class PixelOfficeClient {
         // confirms the scratch dir stays inside its workspace root before any write.
         // OFFICE GENERATION: a brand-new office is created under the configured
         // workspace root; an office that already has a folder keeps it (sticky).
-        const made = ensureAgentDir(officeSlug, agentSlug)
-        if (!('ok' in made)) return { error: made.error.startsWith('Invalid') ? `Invalid office/agent identifier for "${name}".` : made.error }
+        // An attached character runs in the user's folder (never created here).
+        const made = this.ensureCharacterDir(officeSlug, agentSlug, agentId)
+        if (!('ok' in made)) return { error: made.error.startsWith('Invalid') ? `Invalid office/agent identifier for "${name}".` : `${name}: ${made.error}` }
         const dir = made.dir
         // BIND: writes the `.autodev/settings.json` presence binding + merges the
         // pixel-office mcp-operate server (with file-browser) + scoped trust +
@@ -2590,10 +2721,17 @@ export class PixelOfficeClient {
       writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
       try { chmodSync(sfile, 0o600) } catch { /* best effort */ }
       // Wire the office-MCP server + scoped trust (mirrors connectSession's real-repo path).
-      ensureGitignored(dir, ['.mcp.json', '.claude/settings.local.json'])
-      mergeMcpJson(dir, key, url, undefined, fileBrowser)
-      writeScopedMcpTrust(dir)
-      this.recordProvisioned(dir)
+      this.keepOutOfGit(dir, ['.mcp.json', '.claude/settings.local.json'])
+      const own = attachedOwnerOf(dir)
+      if (own) {
+        // A character's own folder (the user's): reuse its existing office
+        // connection or add one — never a second, generic entry for it.
+        await this.ensureAttachedOfficeConnection(own.officeSlug, own.agentId, own.entry.slug ?? chSlug, dir, { key, url, fileBrowser })
+      } else {
+        mergeMcpJson(dir, key, url, undefined, fileBrowser)
+        writeScopedMcpTrust(dir)
+        this.recordProvisioned(dir)
+      }
       dbg('bindWorkspaceToOffice: bound', chSlug, '→', dir)
       return { ok: true, slug: chSlug, name: String(ch.name ?? chSlug) }
     } catch (e) { dbg('bindWorkspaceToOffice error', e); return { error: String((e as Error)?.message ?? e) } }

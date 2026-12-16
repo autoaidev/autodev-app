@@ -226,6 +226,35 @@ export interface OfficeTarget {
   space: DiskSpace | null
 }
 
+/** An AI agent already running (or recently active) on this machine — see
+ *  src/main/runningAgents.ts. `blocked` = why its folder can't be used; `usedBy` =
+ *  the AutoDev character already working there. */
+export interface DetectedAgent {
+  provider: 'claude' | 'grok' | 'opencode' | 'codex' | 'copilot' | 'gemini'
+  cwd: string
+  label: string
+  host: string
+  source: 'process' | 'session'
+  pid?: number
+  pids?: number[]
+  startedAt?: number
+  lastActiveAt?: number
+  blocked: string | null
+  usedBy: string | null
+}
+export type CharacterFolderCheck =
+  | { ok: true; path: string; isGitRepo: boolean; hasTodo: boolean; hasAutodev: boolean }
+  | { ok: false; error: string; hint?: string }
+export interface CharacterFolderInfo {
+  /** The folder the character runs in (attached or default). */
+  path: string
+  attached: boolean
+  defaultPath: string
+  exists: boolean
+  gitExclude: boolean
+  isGitRepo: boolean
+}
+
 const api = {
   // The installed app version string, e.g. '0.3.1'.
   appVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
@@ -483,6 +512,23 @@ const api = {
   // with that office's agent workspace folders, old → new — retarget anything keyed
   // by path (log tabs, selection) without waiting for office presence.
   onWorkspacePathsRemapped: (cb: (remaps: Array<{ from: string; to: string }>) => void) => sub('workspace:pathsRemapped', cb),
+  // ── A character's folder ("Work in an existing folder") ──
+  // Agents already running on this machine (on demand — never polled).
+  detectRunningAgents: (): Promise<{ ok: true; agents: DetectedAgent[] } | { error: string }> => ipcRenderer.invoke('agents:detectRunning'),
+  // Native folder picker for a character's folder (opens at `start` or home).
+  characterFolderPick: (start?: string): Promise<string | null> => ipcRenderer.invoke('characterFolder:pick', start),
+  // Read-only check of a folder before attaching (exists, not home/root/settings/AutoDev's own, not used by another character).
+  characterFolderCheck: (path: string, officeSlug?: string, agentId?: string): Promise<CharacterFolderCheck> =>
+    ipcRenderer.invoke('characterFolder:check', path, officeSlug, agentId),
+  // Where a character works now (attached folder or its default one).
+  characterFolderGet: (officeSlug: string, agentSlug: string, agentId: string): Promise<CharacterFolderInfo> =>
+    ipcRenderer.invoke('characterFolder:get', officeSlug, agentSlug, agentId),
+  // Attach to `path`, or back to the default folder with null. Applies on the next start.
+  characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean }):
+    Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'error'; server?: string; message: string } } | { error: string; hint?: string }> =>
+    ipcRenderer.invoke('characterFolder:set', officeSlug, agent, path, opts),
+  // Is this a folder a character is/was attached to (the user's own — never deleted)?
+  isProtectedFolder: (path: string): Promise<boolean> => ipcRenderer.invoke('characterFolder:isProtected', path),
   // A character's workspace folder path (same resolver as Open folder; never creates it).
   // Null for an invalid identifier. Lets the renderer cancel that path's disk-usage walk.
   characterWorkspaceDir: (officeSlug: string, agentSlug: string, agentId: string): Promise<string | null> =>
