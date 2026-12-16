@@ -24,8 +24,9 @@
  */
 import * as nodePath from 'path'
 import { execFileSync } from 'child_process'
+import { createHash } from 'crypto'
 import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync, unlinkSync, statSync, realpathSync, mkdirSync, rmSync } from 'fs'
-import { parse as parseJsonc, modify, applyEdits, type ParseError, type FormattingOptions } from 'jsonc-parser'
+import { parse as parseJsonc, modify, applyEdits, parseTree, findNodeAtLocation, type ParseError, type FormattingOptions, type Node as JsonNode } from 'jsonc-parser'
 
 export type McpServers = Record<string, Record<string, unknown>>
 
@@ -97,6 +98,59 @@ function formattingOf(text: string): FormattingOptions {
 
 function deepEqual(a: unknown, b: unknown): boolean { return JSON.stringify(a) === JSON.stringify(b) }
 
+/** Remove array element `path` (last segment = index) by cutting exactly its text
+ *  plus the separating comma — jsonc-parser's raw removal mis-cuts array elements. */
+function removeArrayElement(src: string, path: Array<string | number>): string {
+  const idx = path[path.length - 1] as number
+  const arr = findNodeAtLocation(parseTree(src) as JsonNode, path.slice(0, -1))
+  const kids = arr?.type === 'array' ? arr.children ?? [] : []
+  const el = kids[idx]
+  if (!el) return src
+  let start: number, end: number
+  if (idx > 0) { const prev = kids[idx - 1]; start = prev.offset + prev.length; end = el.offset + el.length }
+  else if (kids.length > 1) { start = el.offset; end = kids[1].offset }
+  else { start = el.offset; end = el.offset + el.length }
+  return src.slice(0, start) + src.slice(end)
+}
+
+/**
+ * Set or remove one value at `path` touching ONLY that value's text — jsonc-parser's
+ * own formatting pass would also reflow neighbouring entries. Removals are applied
+ * raw (exact); a set is applied raw and its new text pretty-printed at its own
+ * depth in the file's indent style. Only falls back to jsonc-parser formatting when
+ * the parent object is being created (nothing of the user's to disturb).
+ */
+export function editJson(src: string, path: Array<string | number>, value: unknown): string {
+  if (value === undefined && typeof path[path.length - 1] === 'number') return removeArrayElement(src, path)
+  if (value === undefined) return applyEdits(src, modify(src, path, undefined, {}))
+  const fmt = formattingOf(src)
+  const edits = modify(src, path, value, {})
+  if (edits.length !== 1) return applyEdits(src, modify(src, path, value, { formattingOptions: fmt }))
+  const e = edits[0]
+  const unit = fmt.insertSpaces ? ' '.repeat(fmt.tabSize ?? 2) : '\t'
+  const eol = fmt.eol ?? '\n'
+  const pretty = (v: unknown, depth: number): string => JSON.stringify(v, null, unit).split('\n').map((l, i) => (i === 0 ? l : unit.repeat(depth) + l)).join(eol)
+  const depth = path.length
+  let content: string
+  const ins = e.length === 0 ? /^,\s*("(?:[^"\\]|\\.)*")\s*:\s*([\s\S]*)$/.exec(e.content) : null
+  if (ins) {
+    // insertion after a sibling: `,"k": value` → `,<eol><indent>"k": <pretty value>`, where
+    // "k" may be a missing PARENT on the path (e.g. "mcpServers" itself) — indent it at its own depth.
+    const k = JSON.parse(ins[1]) as string
+    const at = path.findIndex((x) => x === k)
+    const d = at >= 0 ? at + 1 : depth
+    let v: unknown
+    try { v = JSON.parse(ins[2]) } catch { return applyEdits(src, modify(src, path, value, { formattingOptions: fmt })) }
+    content = `,${eol}${unit.repeat(d)}${JSON.stringify(k)}: ${pretty(v, d)}`
+  } else if (e.length > 0 && !/^\s*,/.test(e.content)) {
+    // replacing an existing value in place
+    content = pretty(value, depth)
+  } else {
+    return applyEdits(src, modify(src, path, value, { formattingOptions: fmt }))
+  }
+  return src.slice(0, e.offset) + content + src.slice(e.offset + e.length)
+}
+
 /** New body with `name` set to `entry` under top-level `mcpServers` (verified). */
 export function upsertServerText(text: string | null, name: string, entry: Record<string, unknown>): { ok: true; text: string } | { ok: false; error: string } {
   const p = parseMcpText(text)
@@ -104,7 +158,7 @@ export function upsertServerText(text: string | null, name: string, entry: Recor
   if (p.kind === 'empty') return { ok: true, text: JSON.stringify({ mcpServers: { [name]: entry } }, null, 2) + '\n' }
   const src = text as string
   let out: string
-  try { out = applyEdits(src, modify(src, ['mcpServers', name], entry, { formattingOptions: formattingOf(src) })) } catch (e) {
+  try { out = editJson(src, ['mcpServers', name], entry) } catch (e) {
     return { ok: false, error: `it couldn’t be edited safely (${String((e as Error)?.message ?? e)})` }
   }
   const check = parseMcpText(out)
@@ -119,7 +173,7 @@ export function removeServerText(text: string | null, name: string): { ok: true;
   if (!Object.prototype.hasOwnProperty.call(serversOf(p.root), name)) return { ok: true, text, removed: false }
   const src = text as string
   let out: string
-  try { out = applyEdits(src, modify(src, ['mcpServers', name], undefined, { formattingOptions: formattingOf(src) })) } catch (e) {
+  try { out = editJson(src, ['mcpServers', name], undefined) } catch (e) {
     return { ok: false, error: `it couldn’t be edited safely (${String((e as Error)?.message ?? e)})` }
   }
   const check = parseMcpText(out)
@@ -198,7 +252,7 @@ function hasDotGitAbove(dir: string): boolean {
 export const OFFICE_MCP_FILE = nodePath.join('.autodev', 'office-mcp.json')
 
 export type ConnectionResult =
-  | { ok: true; status: 'existing' | 'added' | 'updated' | 'local-only'; server: string; reason?: string }
+  | { ok: true; status: 'existing' | 'added' | 'updated' | 'local-only'; server: string; reason?: string; removedOurs?: boolean }
   | { ok: false; error: string }
 
 /**
@@ -240,7 +294,12 @@ export function ensureCharacterConnection(dir: string, want: {
   if (!p.ok) return { ok: true, status: 'local-only', server: base, reason: `Your .mcp.json wasn’t changed — ${p.error}.` }
   const servers = serversOf(p.root)
   if (want.writeMcpJson === false) {
-    if (want.ours && Object.prototype.hasOwnProperty.call(servers, want.ours) && tracked === false) removeMcpServer(file, want.ours)
+    if (want.ours && Object.prototype.hasOwnProperty.call(servers, want.ours)) {
+      if (tracked !== false) return { ok: true, status: 'local-only', server: base, reason: `Still connected via your tracked .mcp.json — remove “${want.ours}” from it by hand.` }
+      const r = removeMcpServer(file, want.ours)
+      if ('error' in r) return { ok: true, status: 'local-only', server: base, reason: r.error }
+      return { ok: true, status: 'local-only', server: base, removedOurs: true, reason: 'Claude sessions in this folder aren’t connected to the office any more (you turned that off).' }
+    }
     return { ok: true, status: 'local-only', server: base, reason: 'Claude sessions in this folder aren’t connected to the office (you turned that off).' }
   }
   const byKey = findServerByKey(servers, want.key)
@@ -286,16 +345,17 @@ export function stripAutodevHooks(file: string): { removed: number } | { error: 
   let removed = 0
   for (const [ev, list] of Object.entries(hooks as Record<string, unknown>)) {
     if (!Array.isArray(list)) continue
-    const kept = list.filter((x) => !isAutodevHookEntry(x))
-    if (kept.length === list.length) continue
-    removed += list.length - kept.length
-    out = applyEdits(out, modify(out, ['hooks', ev], kept.length ? kept : undefined, { formattingOptions: formattingOf(out) }))
+    const ours = list.map((x, i) => (isAutodevHookEntry(x) ? i : -1)).filter((i) => i >= 0)
+    if (!ours.length) continue
+    removed += ours.length
+    if (ours.length === list.length) out = editJson(out, ['hooks', ev], undefined)
+    else for (const i of ours.reverse()) out = editJson(out, ['hooks', ev, i], undefined)
   }
   if (!removed) return { removed: 0 }
   const after = parseMcpText(out)
   if (after.ok) {
     const h = after.root.hooks
-    if (h && typeof h === 'object' && !Array.isArray(h) && Object.keys(h).length === 0) out = applyEdits(out, modify(out, ['hooks'], undefined, { formattingOptions: formattingOf(out) }))
+    if (h && typeof h === 'object' && !Array.isArray(h) && Object.keys(h).length === 0) out = editJson(out, ['hooks'], undefined)
   }
   if (!parseMcpText(out).ok) return { error: `Didn’t change ${file} — the edit couldn’t be verified.` }
   try { writeFileAtomic(file, out); return { removed } } catch (e) { return { error: String((e as Error)?.message ?? e) } }
@@ -325,39 +385,53 @@ const BINDING_KEYS = ['wsUrl', 'serverBaseUrl', 'serverApiKey', 'webhookSlug', '
  * entries in the folder's Claude/Copilot settings. The rest of `.autodev/` (the
  * character's notes/history) is kept, git-excluded; the folder is never deleted.
  */
-export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean }, opts: { unbind?: boolean; stripKeyed?: boolean } = {}): { removed: boolean; errors: string[] } {
+export function releaseOfficeConnection(
+  dir: string,
+  conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean; keyHash?: string },
+  opts: { unbind?: boolean; stripAllKeyed?: boolean; isTracked?: (dir: string, rel: string) => boolean | null } = {}
+): { removed: boolean; errors: string[]; manual: string[] } {
   const errors: string[] = []
+  const manual: string[] = []
   let removed = false
-  if (opts.stripKeyed ?? opts.unbind !== false) {
-    // Detach / sign-out: no AutoDev bridge entry carrying a key may survive here, whoever
-    // wrote it (older versions, connectSession, a map we can't read).
-    const mf = nodePath.join(dir, '.mcp.json')
-    const p = parseMcpText(readOrNull(mf))
-    if (p.ok) for (const [n, e] of Object.entries(serversOf(p.root))) {
-      if (e && typeof e === 'object' && isAutodevKeyedEntry(e)) { const r = removeMcpServer(mf, n); if ('error' in r) errors.push(r.error); else removed = removed || r.removed }
-    } else if (existsSync(mf)) errors.push(`Didn’t change ${mf} — ${p.error}.`)
+  const mf = nodePath.join(dir, '.mcp.json')
+  const tracked = existsSync(mf) ? (opts.isTracked ?? isTrackedByGit)(dir, '.mcp.json') : false
+  const p = parseMcpText(readOrNull(mf))
+  const servers = p.ok ? serversOf(p.root) : {}
+  // What to take out of .mcp.json: the entry WE added for this character, plus any
+  // AutoDev KEYED bridge entry carrying THIS character's key (older versions) —
+  // never a pre-existing entry (mcpAdded:false), never another character's. Only a
+  // sign-out (stripAllKeyed) removes every AutoDev keyed bridge entry.
+  const drop = new Set<string>()
+  if (conn.mcpServer && conn.mcpAdded === true && Object.prototype.hasOwnProperty.call(servers, conn.mcpServer)) drop.add(conn.mcpServer)
+  for (const [n, e] of Object.entries(servers)) {
+    if (!e || typeof e !== 'object' || !isAutodevKeyedEntry(e)) continue
+    if (conn.mcpServer === n && conn.mcpAdded === false) continue
+    if (opts.stripAllKeyed || (conn.keyHash && keyHash(entryKey(e) ?? '') === conn.keyHash)) drop.add(n)
+  }
+  if (!p.ok && existsSync(mf) && (conn.mcpAdded || opts.stripAllKeyed)) errors.push(`Didn’t change ${mf} — ${p.error}.`)
+  if (drop.size && tracked !== false) {
+    // Never edit a tracked .mcp.json — say exactly what to remove by hand.
+    for (const n of drop) manual.push(`Still connected via your tracked .mcp.json — remove “${n}” from it by hand.`)
+  } else {
+    for (const n of drop) { const r = removeMcpServer(mf, n); if ('error' in r) errors.push(r.error); else removed = removed || r.removed }
   }
   const name = conn.mcpServer
-  if (name && conn.mcpAdded === true) {
-    const r = removeMcpServer(nodePath.join(dir, '.mcp.json'), name)
-    if ('error' in r) errors.push(r.error); else removed = r.removed
-    if (conn.mcpTrustAdded) {
-      const sf = nodePath.join(dir, '.claude', 'settings.local.json')
-      const text = readOrNull(sf)
-      const p = parseMcpText(text)
-      if (text !== null && p.ok && Array.isArray(p.root.enabledMcpjsonServers) && p.root.enabledMcpjsonServers.includes(name)) {
-        const list = (p.root.enabledMcpjsonServers as unknown[]).filter((x) => x !== name)
-        try { writeFileAtomic(sf, applyEdits(text, modify(text, ['enabledMcpjsonServers'], list, { formattingOptions: formattingOf(text) }))) } catch (e) { errors.push(String((e as Error)?.message ?? e)) }
-      }
+  if (name && conn.mcpAdded === true && conn.mcpTrustAdded) {
+    const sf = nodePath.join(dir, '.claude', 'settings.local.json')
+    const text = readOrNull(sf)
+    const sp = parseMcpText(text)
+    if (text !== null && sp.ok && Array.isArray(sp.root.enabledMcpjsonServers)) {
+      const idx = (sp.root.enabledMcpjsonServers as unknown[]).indexOf(name)
+      if (idx >= 0) { try { writeFileAtomic(sf, editJson(text, ['enabledMcpjsonServers', idx], undefined)) } catch (e) { errors.push(String((e as Error)?.message ?? e)) } }
     }
   }
   if (opts.unbind !== false) {
     const sfile = nodePath.join(dir, '.autodev', 'settings.json')
     const text = readOrNull(sfile)
-    const p = parseMcpText(text)
-    if (text !== null && p.ok) {
+    const sp = parseMcpText(text)
+    if (text !== null && sp.ok) {
       let out = text
-      for (const k of BINDING_KEYS) if (Object.prototype.hasOwnProperty.call(p.root, k)) out = applyEdits(out, modify(out, [k], undefined, { formattingOptions: formattingOf(out) }))
+      for (const k of BINDING_KEYS) if (Object.prototype.hasOwnProperty.call(sp.root, k)) out = editJson(out, [k], undefined)
       if (out !== text) { try { writeFileAtomic(sfile, out, 0o600) } catch (e) { errors.push(String((e as Error)?.message ?? e)) } }
     } else if (text !== null) errors.push(`Didn’t change ${sfile} — it isn’t valid JSON.`)
     for (const f of ATTACHED_GENERATED) {
@@ -368,5 +442,11 @@ export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string;
       if ('error' in r) errors.push(r.error)
     }
   }
-  return { removed, errors }
+  return { removed, errors, manual }
+}
+
+/** A short, non-reversible fingerprint of an agent key (stored in the folder map
+ *  to recognise this character's keyed entries later — never the key itself). */
+export function keyHash(key: string): string {
+  return key ? createHash('sha256').update(key).digest('hex').slice(0, 16) : ''
 }

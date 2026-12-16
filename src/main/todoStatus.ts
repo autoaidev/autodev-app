@@ -45,15 +45,29 @@ export function todoStatusItems(content: string): TodoItem[] {
   return [...active, ...todo.slice(0, 10), ...done].filter((t) => t.text.trim() !== '')
 }
 
-/** Workspace → its TODO file (honours `.autodev/settings.json` `todoPath`). */
-export async function resolveTodoFile(workspace: string): Promise<string> {
+/**
+ * Workspace → its TODO (task queue) file, like the CLI resolves it: the
+ * `.autodev/settings.json` `todoPath` (relative to the workspace), else
+ * `.autodev/TODO.md` for an ATTACHED folder (the user's own repo — their TODO.md
+ * is never the queue), else `TODO.md`. `settingsText` = that file's contents
+ * (null when missing/unreadable). Pure.
+ */
+export function todoFileFrom(workspace: string, settingsText: string | null, attached: boolean): string {
   try {
-    const s = JSON.parse(await fsp.readFile(join(workspace, '.autodev', 'settings.json'), 'utf8')) as { todoPath?: unknown }
+    const s = JSON.parse(settingsText ?? '') as { todoPath?: unknown; attachedFolder?: unknown }
     if (typeof s?.todoPath === 'string' && s.todoPath.trim()) {
       return isAbsolute(s.todoPath) ? s.todoPath : resolve(workspace, s.todoPath)
     }
+    if (s?.attachedFolder === true) attached = true
   } catch { /* no / unreadable settings → default */ }
-  return join(workspace, 'TODO.md')
+  return attached ? join(workspace, '.autodev', 'TODO.md') : join(workspace, 'TODO.md')
+}
+
+/** Workspace → its TODO file (see todoFileFrom). */
+export async function resolveTodoFile(workspace: string, attached = false): Promise<string> {
+  let text: string | null = null
+  try { text = await fsp.readFile(join(workspace, '.autodev', 'settings.json'), 'utf8') } catch { /* none */ }
+  return todoFileFrom(workspace, text, attached)
 }
 
 const memo = new Map<string, { size: number; mtimeMs: number; items: TodoItem[] }>()

@@ -20,7 +20,7 @@ import {
   readCharacterFolders, characterFolderEntry, characterFolderFor, setCharacterFolder, clearCharacterFolder, clearOfficeFolders,
   attachedForOffice, attachedOwnerOf, deleteBlockedReason, isProtectedFolder, protectedFolders, folderKey,
   gitExcludeFile, ensureGitExclude, isGitRepo, gitIgnoreModeFor, characterFoldersPath, ATTACHED_EXCLUDE_ENTRIES, characterFoldersState,
-  gitRepoOf, gitExcludeConfirmed, ensureAutodevExcluded, isSessionOperated
+  gitRepoOf, gitExcludeConfirmed, ensureAutodevExcluded, isSessionOperated, runsAttached
 } from '../src/main/characterFolders.ts'
 import { pathKey, attachFolderReason, validateAttachFolder, configureWorkspaceRoots, logoutPlan, ensureAgentDir } from '../src/main/workspaceRoot.ts'
 import { moveOffice } from '../src/main/workspaceMove.ts'
@@ -354,4 +354,37 @@ test('malformed / missing map file → no attachments, never throws', () => {
   assert.ok(fs.readdirSync(d).some((f) => f.startsWith('bad.json.corrupt-')), 'backed up')
   assert.equal(characterFoldersState(path.join(d, 'none.json')), 'missing')
   assert.equal(deleteBlockedReason('/anything', null, path.join(d, 'none.json')), null)
+})
+
+test('REGRESSION (round 4 t1 / item 2): a TRACKED .autodev/ fails the ignored check (check-ignore --no-index alone said yes)', () => {
+  const d = fresh()
+  const repo = repoWith(path.join(d, 'r'))
+  fs.mkdirSync(path.join(repo, '.autodev'))
+  fs.writeFileSync(path.join(repo, '.autodev', 'settings.json'), '{}')
+  git(repo, 'add', '.autodev')
+  git(repo, '-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'i')
+  const r = ensureAutodevExcluded(repo)
+  assert.ok('error' in r && /tracked by git/.test(r.error), JSON.stringify(r))
+  assert.equal(gitExcludeConfirmed(repo), false)
+})
+
+test('REGRESSION (round 4 t4 / item 4): a corrupt map protects every folder from DELETION but never makes a normal workspace run ATTACHED', () => {
+  const d = fresh()
+  const bad = path.join(d, 'cf.json')
+  fs.writeFileSync(bad, '{broken')
+  const normal = path.join(d, 'some', 'normal', 'ws')
+  fs.mkdirSync(path.join(normal, '.autodev'), { recursive: true })
+  fs.writeFileSync(path.join(normal, '.autodev', 'settings.json'), JSON.stringify({ provider: 'claude-cli' }))
+  assert.equal(isProtectedFolder(normal, bad), true, 'deletion fails closed')
+  assert.equal(runsAttached(normal, bad), false, 'mode is never guessed')
+  // …but the folder's own settings still decide, and a readable map positively matches.
+  fs.writeFileSync(path.join(normal, '.autodev', 'settings.json'), JSON.stringify({ attachedFolder: true }))
+  assert.equal(runsAttached(normal, bad), true)
+  const good = path.join(d, 'good.json')
+  const proj = fresh()
+  setCharacterFolder('o', { id: '1' }, proj, {}, good)
+  assert.equal(runsAttached(proj, good), true)
+  clearCharacterFolder('o', '1', good)
+  assert.equal(runsAttached(proj, good), true, 'a released folder still runs attached')
+  assert.equal(runsAttached(fresh(), good), false)
 })

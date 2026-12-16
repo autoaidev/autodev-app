@@ -144,9 +144,11 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     const r = await officeService.updateCharacter(agent.id, patch)
     setBusy(false)
     if ('error' in r) { setStatus(r.error); return }
-    setStatus(agent.online
-      ? (folderChanged ? 'Saved — restart this character to use the new folder and engine.' : 'Saved — reconnect this character to run on the new engine.')
-      : 'Saved.')
+    setStatus(folderChanged && !runLoop
+      ? 'Saved — no AutoDev loop runs this character now; your own session in that folder does.'
+      : agent.online
+        ? (folderChanged ? 'Saved — the change applies the next time this character’s loop starts.' : 'Saved — reconnect this character to run on the new engine.')
+        : 'Saved.')
   }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, connectSessions, runLoop])
 
   const openMcp = useCallback(async (): Promise<void> => {

@@ -18,7 +18,7 @@ import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedO
 import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
-import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection } from './mcpJsonEdit'
+import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash } from './mcpJsonEdit'
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -383,6 +383,9 @@ function attachedSettingsPatch(cur: Record<string, unknown>, entry: Pick<Charact
   return {
     attachedFolder: true,
     gitIgnoreMode: gitIgnoreModeFor(entry),
+    // The loop's queue lives under .autodev/ (same as the CLI's attached default) —
+    // the user's own TODO.md is never the work queue; the app's task box follows it.
+    todoPath: '.autodev/TODO.md',
     autoStartLoop: false,
     hooksEnabled: true,
     ...(Object.prototype.hasOwnProperty.call(cur, 'enableFileBrowser') ? {} : { enableFileBrowser: false })
@@ -681,8 +684,8 @@ export class PixelOfficeClient {
     if (isProtectedFolder(dir)) {
       // …and unbind it (strip the key / binding / autoStartLoop, AutoDev hooks).
       const owners = listAttached().filter((a) => folderKey(a.entry.path) === folderKey(dir))
-      if (owners.length) for (const a of owners) releaseOfficeConnection(dir, a.entry, { stripKeyed: true })
-      else releaseOfficeConnection(dir, {}, { stripKeyed: true })
+      if (owners.length) for (const a of owners) releaseOfficeConnection(dir, a.entry, { stripAllKeyed: true })
+      else releaseOfficeConnection(dir, {}, { stripAllKeyed: true })
       return
     }
     try {
@@ -2117,7 +2120,8 @@ export class PixelOfficeClient {
       if (!r.ok) { dbg('ensureAttachedOfficeConnection:', r.error); return { error: r.error } }
       const added = r.status === 'added' || r.status === 'updated'
       try {
-        if (r.status !== 'local-only') recordCharacterConnection(officeSlug, agentId, { mcpServer: r.server, mcpAdded: added, mcpTrustAdded: false })
+        if (r.status !== 'local-only') recordCharacterConnection(officeSlug, agentId, { mcpServer: r.server, mcpAdded: added, mcpTrustAdded: false, keyHash: keyHash(key) })
+        else recordCharacterConnection(officeSlug, agentId, { mcpServer: r.removedOurs ? null : (ours?.mcpServer ?? null), mcpAdded: !!ours?.mcpAdded && !r.removedOurs, keyHash: keyHash(key) })
       } catch { /* best effort */ }
       this.recordProvisioned(dir) // sign-out unbinds the folder (strips the key)
       return r

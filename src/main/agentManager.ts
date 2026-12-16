@@ -14,9 +14,10 @@ import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, 
 import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
 import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
+import { todoFileFrom } from './todoStatus'
 import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
-import { deleteBlockedReason, protectedFolders, isProtectedFolder } from './characterFolders'
+import { deleteBlockedReason, protectedFolders, runsAttached } from './characterFolders'
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
@@ -1128,7 +1129,7 @@ export class AgentManager extends EventEmitter {
   private _readOperateState(path: string, op: OperateMeta): AgentState {
     const presence = lookupPresence(this._officeOnline, { agentId: op.officeAgentId, slug: op.officeAgentSlug, officeSlug: op.officeSlug })
     const officeOnline = !!presence?.online
-    const todo = this._readTodoCounts(join(path, 'TODO.md'))
+    const todo = this._readTodoCounts(this.todoFile(path))
     return {
       path,
       name: op.name || basename(path),
@@ -1163,7 +1164,7 @@ export class AgentManager extends EventEmitter {
     const op = this._operating.get(path)
     if (op) return this._readOperateState(path, op)
     const settings = this._readJson(join(path, '.autodev', 'settings.json')) ?? {}
-    const todo = this._readTodoCounts(join(path, 'TODO.md'))
+    const todo = this._readTodoCounts(this.todoFile(path))
     const ownProc = this._procs.has(path)
     // "Running" is true when there's a LOCAL loop (our child or an external
     // `autodev start` matched by cwd) OR the character is live in the office. The
@@ -1606,8 +1607,12 @@ export class AgentManager extends EventEmitter {
     const rootEnv: Record<string, string> = custom ? { AUTODEV_WORKSPACE_ROOT: custom } : {}
     // A character's own (attached) folder: tell the CLI explicitly — attached mode
     // must hold even if .autodev/settings.json is missing or unreadable (fail closed).
-    const attachedEnv = isProtectedFolder(path) ? { AUTODEV_ATTACHED: '1' } : {}
-    const child = spawn(cmd, args, { cwd: path, env: { ...baseEnv, ...leaderEnv, ...rootEnv, ...attachedEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
+    // Only on a POSITIVE match (runsAttached) — a corrupt folder map must never
+    // flip a normal workspace into attached mode — and an inherited value is dropped.
+    const spawnEnv: Record<string, string | undefined> = { ...baseEnv, ...leaderEnv, ...rootEnv }
+    delete spawnEnv.AUTODEV_ATTACHED
+    if (runsAttached(path)) spawnEnv.AUTODEV_ATTACHED = '1'
+    const child = spawn(cmd, args, { cwd: path, env: { ...spawnEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
     this._procs.set(path, child)
     this._spawnedAt.set(path, Date.now())
     const onData = (buf: Buffer) => {
@@ -1979,6 +1984,26 @@ export class AgentManager extends EventEmitter {
 
   isRunning(path: string): boolean { return this._procs.has(path) || this._externalPid(path) !== null }
 
+  /** Cached per workspace on the settings file's mtime (readState runs on every poll). */
+  private _todoFileCache = new Map<string, { mtimeMs: number; file: string }>()
+  /**
+   * The workspace's task queue file, resolved like the CLI: `.autodev/settings.json`
+   * `todoPath` (relative to the workspace), else `.autodev/TODO.md` for an attached
+   * folder (the user's own repo — their TODO.md is never the queue), else `TODO.md`.
+   */
+  todoFile(path: string): string {
+    const sfile = join(path, '.autodev', 'settings.json')
+    let mtimeMs = -1
+    try { mtimeMs = statSync(sfile).mtimeMs } catch { /* none */ }
+    const hit = this._todoFileCache.get(path)
+    if (hit && hit.mtimeMs === mtimeMs) return hit.file
+    let text: string | null = null
+    try { text = readFileSync(sfile, 'utf8') } catch { /* none / unreadable */ }
+    const file = todoFileFrom(path, text, runsAttached(path))
+    this._todoFileCache.set(path, { mtimeMs, file })
+    return file
+  }
+
   /**
    * Send a message/task to the agent by appending it as a pending task to
    * TODO.md. A running loop picks it up on its next poll; a stopped agent acts
@@ -1991,8 +2016,11 @@ export class AgentManager extends EventEmitter {
     if (!existsSync(join(path, '.autodev', 'settings.json')) && !existsSync(join(path, 'TODO.md'))) {
       return { error: 'Not an AutoDev workspace.' }
     }
-    const todoPath = join(path, 'TODO.md')
+    // The loop's real queue: `.autodev/settings.json` todoPath (an attached folder's
+    // is `.autodev/TODO.md` — the user's own TODO.md is never the queue).
+    const todoPath = this.todoFile(path)
     try {
+      mkdirSync(dirname(todoPath), { recursive: true })
       // Atomic O_APPEND write: the running CLI loop concurrently rewrites TODO.md
       // (checking tasks off). A read-modify-write here would interleave with that
       // rewrite and could drop the queued line or resurrect a done task — so we
@@ -2029,7 +2057,9 @@ export class AgentManager extends EventEmitter {
       return { error: 'Not an AutoDev workspace.' }
     }
     try {
-      const dir = join(path, 'attachments')
+      // An attached folder is the user's repo: attachments live under .autodev/.
+      const relDir = runsAttached(path) ? join('.autodev', 'attachments') : 'attachments'
+      const dir = join(path, relDir)
       mkdirSync(dir, { recursive: true })
       // Sanitise: keep only the base name, then only safe chars; strip leading
       // dots so a `..` (or `.hidden`) can never survive as a traversal/hidden file.
@@ -2054,7 +2084,7 @@ export class AgentManager extends EventEmitter {
       if (bytes.length === 0) return { error: 'Attachment is empty.' }
       if (bytes.length > 25 * 1024 * 1024) return { error: 'Attachment too large (max 25 MB).' }
       writeFileSync(dest, bytes)
-      return { ok: true, relPath: `attachments/${name}` }
+      return { ok: true, relPath: `${relDir.replace(/\\/g, '/')}/${name}` }
     } catch (e: any) {
       return { error: e?.message ?? 'Failed to save attachment.' }
     }
@@ -2382,7 +2412,7 @@ export class AgentManager extends EventEmitter {
     const w = this._watchers.get(path)
     if (w) { try { w.close() } catch { /* ignore */ } this._watchers.delete(path) }
     this._extTail.delete(path); this._outSnap.delete(path)
-    this._todo.forget(join(path, 'TODO.md'))
+    this._todo.forget(this.todoFile(path))
     this._extStopping.delete(path)
   }
 

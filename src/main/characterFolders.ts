@@ -60,6 +60,9 @@ export interface CharacterFolderEntry {
    * started for it (app + `autodev office`); 'loop' = an AutoDev loop (default).
    */
   mode?: 'session' | 'loop'
+  /** sha256 prefix of the character's agent key (never the key) — recognises its
+   *  keyed entries at detach without touching other characters'. */
+  keyHash?: string
   /** Put the key-less `pixel-office-<slug>` entry in the folder's (untracked)
    *  `.mcp.json` so Claude sessions there connect as the character (default true). */
   connectSessions?: boolean
@@ -143,6 +146,7 @@ function parseCharacterFolders(file: string): CharacterFoldersFile {
       if (typeof x.mcpTrustAdded === 'boolean') entry.mcpTrustAdded = x.mcpTrustAdded
       if (x.mode === 'session' || x.mode === 'loop') entry.mode = x.mode
       if (typeof x.connectSessions === 'boolean') entry.connectSessions = x.connectSessions
+      if (typeof x.keyHash === 'string' && /^[0-9a-f]{8,64}$/.test(x.keyHash)) entry.keyHash = x.keyHash
       ;(out.offices[key] ??= {})[id] = entry
     }
   }
@@ -233,7 +237,8 @@ export function setCharacterFolder(
     connectSessions: opts.connectSessions ?? (samePlace ? prev.connectSessions : undefined) ?? true,
     // Same folder again (e.g. the git choice changed): keep what we know about its
     // office connection, so a later detach still removes only what we added.
-    ...(samePlace && prev.mcpServer ? { mcpServer: prev.mcpServer, mcpAdded: prev.mcpAdded, mcpTrustAdded: prev.mcpTrustAdded } : {})
+    ...(samePlace && prev.mcpServer ? { mcpServer: prev.mcpServer, mcpAdded: prev.mcpAdded, mcpTrustAdded: prev.mcpTrustAdded } : {}),
+    ...(prev?.keyHash ? { keyHash: prev.keyHash } : {})
   }
   ;(data.offices[office] ??= {})[id] = entry
   writeCharacterFolders(data, file)
@@ -244,11 +249,18 @@ export function setCharacterFolder(
  *  whether AutoDev added it. An entry we ADDED stays marked added even when a
  *  later check finds it again ("existing"). No-op when not attached. */
 export function recordCharacterConnection(
-  officeSlug: string, agentId: string, conn: { mcpServer: string; mcpAdded: boolean; mcpTrustAdded?: boolean }, file: string = characterFoldersPath()
+  officeSlug: string, agentId: string, conn: { mcpServer: string | null; mcpAdded: boolean; mcpTrustAdded?: boolean; keyHash?: string }, file: string = characterFoldersPath()
 ): CharacterFolderEntry | null {
   const data = readCharacterFolders(file)
   const e = data.offices[officeKey(officeSlug)]?.[String(agentId ?? '').trim()]
   if (!e) return null
+  if (conn.keyHash) e.keyHash = conn.keyHash
+  if (conn.mcpServer === null) {
+    // we just removed our entry → nothing of ours is in .mcp.json any more
+    delete e.mcpServer; delete e.mcpAdded; delete e.mcpTrustAdded
+    writeCharacterFolders(data, file)
+    return e
+  }
   const ours = e.mcpServer === conn.mcpServer && e.mcpAdded === true
   e.mcpServer = conn.mcpServer
   e.mcpAdded = ours || conn.mcpAdded
@@ -326,6 +338,23 @@ export function protectedFolders(file: string = characterFoldersPath()): string[
   const out = listAttached(file).map((a) => a.entry.path)
   for (const r of data.released ?? []) if (nodePath.isAbsolute(stripLong(r))) out.push(r)
   return out
+}
+
+/**
+ * Does a loop in `p` run in ATTACHED (low-footprint) mode? A separate question
+ * from "is `p` protected from deletion": deletion fails closed (a corrupt map
+ * protects everything), but a corrupt map must never flip a normal workspace into
+ * attached mode — only a POSITIVE match counts: a current or released entry in a
+ * readable map, or the folder's own `.autodev/settings.json` saying attachedFolder.
+ */
+export function runsAttached(p: string, file: string = characterFoldersPath(), P: PathMod = HOST_PATH): boolean {
+  try {
+    const s = JSON.parse(readFileSync(nodePath.join(p, '.autodev', 'settings.json'), 'utf8')) as { attachedFolder?: unknown }
+    if (s && s.attachedFolder === true) return true
+  } catch { /* none / unreadable */ }
+  if (characterFoldersState(file) !== 'ok') return false
+  const k = folderKey(p, P)
+  return (protectedFolders(file) ?? []).some((a) => folderKey(a, P) === k)
 }
 
 /** `p` is (exactly) a folder that is or was attached — the user's own folder. */
@@ -442,9 +471,17 @@ export function gitExcludeConfirmed(root: string): boolean {
   if (g.kind === 'none') return true
   if (g.kind === 'unknown') return false
   try {
+    // A TRACKED .autodev/ isn't kept out of git by any ignore rule (git keeps
+    // tracking it), so anything already tracked under it fails the check.
+    const tracked = execFileSync('git', ['ls-files', '-z', '--', '.autodev'], { cwd: root, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+    if (tracked.length > 0) return false
     execFileSync('git', ['check-ignore', '-q', '--no-index', '--', nodePath.join('.autodev', 'settings.json')], { cwd: root, stdio: 'ignore', timeout: 5000, windowsHide: true })
     return true
   } catch { return false }
+}
+
+function autodevTracked(root: string): boolean {
+  try { return execFileSync('git', ['ls-files', '-z', '--', '.autodev'], { cwd: root, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).length > 0 } catch { return false }
 }
 
 /** Ensure + confirm (see gitExcludeConfirmed), with a plain-words error. */
@@ -454,6 +491,7 @@ export function ensureAutodevExcluded(root: string): { ok: true } | { error: str
   const g = gitRepoOf(root)
   return { error: g.kind === 'unknown'
     ? `AutoDev can’t check git for this folder (${g.why}), so it can’t keep the character’s office key out of git.`
+    : autodevTracked(root) ? 'This folder’s .autodev is tracked by git, so the character’s office key would end up in your repository. Untrack it (git rm -r --cached .autodev) or pick another folder.'
     : 'AutoDev couldn’t confirm that git ignores its .autodev folder here, so it won’t put the character’s office key in this folder.' }
 }
 

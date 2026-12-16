@@ -16,7 +16,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
   ensureCharacterConnection, releaseOfficeConnection, upsertMcpServer, removeMcpServer, parseMcpText, upsertServerText,
-  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE, isAutodevHookEntry
+  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE, isAutodevHookEntry, keyHash, removeServerText
 } from '../src/main/mcpJsonEdit.ts'
 import { cliShimText, keylessOfficeEntry } from '../src/main/cliShim.ts'
 
@@ -199,11 +199,11 @@ test('REGRESSION (review A): package folder inside a repo whose .mcp.json there 
   assert.equal(fs.readFileSync(path.join(sub, '.mcp.json'), 'utf8'), before)
 })
 
-test('REGRESSION (review B / item 4): detach + sign-out strip AutoDev\'s KEYED bridge entries even with no mapping; the user\'s http entry stays', () => {
+test('REGRESSION (review B / item 4): sign-out strips AutoDev\'s KEYED bridge entries even with no mapping; the user\'s http entry stays', () => {
   const d = fresh()
   const keyed = { command: 'autodev', args: ['mcp-operate', '--key', MY_KEY, '--url', 'https://x'] }
   fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office': keyed, 'pixel-office-ceo': USER_FILE.mcpServers['pixel-office-claude-ceo-f38e3'], 'my-db': { command: 'db' } } }, null, 2))
-  releaseOfficeConnection(d, {}) // exactly the review repro: detach defaults to stripping keyed AutoDev entries
+  releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: untracked }) // the review repro's released/corrupt-map case = sign-out
   const text = fs.readFileSync(path.join(d, '.mcp.json'), 'utf8')
   assert.ok(!text.includes(MY_KEY), 'keyed AutoDev bridge entry gone')
   assert.deepEqual(Object.keys(JSON.parse(text).mcpServers), ['pixel-office-ceo', 'my-db'])
@@ -251,7 +251,7 @@ test('DETACH removes only ours + unbinds: our entry, trust, binding/key/autoStar
   assert.equal(r.ok && r.status, 'added')
 
   const rel = releaseOfficeConnection(dir, { mcpServer: 'pixel-office-dev-1', mcpAdded: true, mcpTrustAdded: true })
-  assert.deepEqual(rel, { removed: true, errors: [] })
+  assert.deepEqual(rel, { removed: true, errors: [], manual: [] })
   assert.deepEqual(read(dir), USER_FILE, 'back to exactly the user\'s servers')
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'settings.local.json'), 'utf8')), { enabledMcpjsonServers: ['my-db'], other: 1 })
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf8')), { hooks: { PreToolUse: [userHook] }, model: 'x' })
@@ -271,4 +271,54 @@ test('stripAutodevHooks / removeMcpServer leave unparseable files alone', () => 
   assert.ok('error' in stripAutodevHooks(f))
   assert.ok('error' in removeMcpServer(f, 'x'))
   assert.equal(fs.readFileSync(f, 'utf8'), '{ nope')
+})
+
+test('REGRESSION (round 4 t2 / item 3): detach strips only THIS character\'s keyed entries (by key hash); other characters\' and pre-existing ones stay; sign-out strips all', () => {
+  const d = fresh()
+  const bridge = (k: string): Record<string, unknown> => ({ command: 'autodev', args: ['mcp-operate', '--key', k, '--url', 'https://x'] })
+  const servers = { 'pixel-office-alice': bridge(MY_KEY), 'pixel-office-bob': bridge(OTHER_KEY), 'pixel-office-alice-old': bridge(MY_KEY) }
+  fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: servers }, null, 2))
+  const r = releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
+  assert.deepEqual(Object.keys(read(d).mcpServers), ['pixel-office-alice', 'pixel-office-bob'], 'pre-existing (mcpAdded:false) kept, old keyed copy of ours removed, bob untouched')
+  assert.deepEqual(r.manual, [])
+  releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: untracked })
+  assert.deepEqual(Object.keys(read(d).mcpServers), [], 'sign-out removes every AutoDev keyed entry')
+  assert.equal(keyHash(MY_KEY).length, 16)
+  assert.ok(!keyHash(MY_KEY).includes(MY_KEY))
+})
+
+test('REGRESSION (round 4 t3 / item 7): .mcp.json tracked AFTER attach → unchecking + detach never edit it and say what to remove by hand', () => {
+  const dir = fresh()
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  const r = ensureCharacterConnection(dir, { slug: 'alice', key: MY_KEY, entry: keylessOfficeEntry(SHIM, dir), ours: null })
+  assert.equal(r.ok && r.status, 'added')
+  execFileSync('git', ['add', '.mcp.json'], { cwd: dir })
+  execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'mcp'], { cwd: dir })
+  const before = fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')
+  const off = ensureCharacterConnection(dir, { slug: 'alice', key: MY_KEY, entry: keylessOfficeEntry(SHIM, dir), ours: 'pixel-office-alice', writeMcpJson: false })
+  assert.match((off as { reason: string }).reason, /tracked \.mcp\.json — remove “pixel-office-alice” from it by hand/)
+  const det = releaseOfficeConnection(dir, { mcpServer: 'pixel-office-alice', mcpAdded: true })
+  assert.equal(det.removed, false)
+  assert.match(det.manual.join(' '), /remove “pixel-office-alice” from it by hand/)
+  assert.equal(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'), before)
+  assert.equal(execFileSync('git', ['status', '--porcelain', '--', '.mcp.json'], { cwd: dir, encoding: 'utf8' }), '')
+  // untracked + turned off: ours is removed and the result says so (the mapping is cleared by the caller)
+  const dir2 = fresh()
+  ensureCharacterConnection(dir2, want(dir2))
+  const off2 = ensureCharacterConnection(dir2, want(dir2, { ours: 'pixel-office-dev-1', writeMcpJson: false }))
+  assert.equal((off2 as { removedOurs?: boolean }).removedOurs, true)
+})
+
+test('nit (round 4): removal / insertion / hook stripping keep sibling entries\' formatting byte-for-byte', () => {
+  const t = '{\n  "mcpServers": {\n    "a": { "command": "a", "args": ["x"] },\n    "pixel-office-alice": { "command": "s", "args": ["mcp-operate", "/d"] },\n    "b": { "command": "b" } // c\n  }\n}\n'
+  const rm = removeServerText(t, 'pixel-office-alice') as { text: string }
+  assert.equal(rm.text, '{\n  "mcpServers": {\n    "a": { "command": "a", "args": ["x"] },\n    "b": { "command": "b" } // c\n  }\n}\n')
+  const add = upsertServerText(t, 'pixel-office-bob', { command: 's' }) as { text: string }
+  assert.ok(add.text.includes('    "a": { "command": "a", "args": ["x"] },\n    "pixel-office-alice": { "command": "s", "args": ["mcp-operate", "/d"] },\n    "b": { "command": "b" }'), add.text)
+  assert.deepEqual((parseMcpText(add.text) as { root: any }).root.mcpServers['pixel-office-bob'], { command: 's' })
+  const dir = fresh()
+  const f = path.join(dir, 'settings.json')
+  fs.writeFileSync(f, '{\n  "hooks": {\n    "Stop": [{ "matcher": "", "hooks": [] }, { "__autodev_hooks__": true }]\n  },\n  "model": "x"\n}\n')
+  stripAutodevHooks(f)
+  assert.equal(fs.readFileSync(f, 'utf8'), '{\n  "hooks": {\n    "Stop": [{ "matcher": "", "hooks": [] }]\n  },\n  "model": "x"\n}\n')
 })

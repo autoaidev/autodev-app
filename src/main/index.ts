@@ -674,10 +674,15 @@ ipcMain.handle('agent:state', (_e, path: string) => {
   agentUpdates.noteDelivered(s)
   return s
 })
-ipcMain.handle('agent:start', (_e, path: string, provider?: string) =>
+ipcMain.handle('agent:start', (_e, path: string, provider?: string) => {
   // While offices are being moved, don't let a Start race the copy/swap of a
   // workspace inside a known root (the move restarts what it stopped itself).
-  moveInFlight && ws.isInsideKnownRoot(path) ? { error: MOVE_BUSY } : manager.start(path, provider))
+  if (moveInFlight && ws.isInsideKnownRoot(path)) return { error: MOVE_BUSY }
+  // A character run by the user's own session gets no AutoDev loop.
+  const own = sessionOperatedAt(path)
+  if (own) return { error: `${own.entry.name || 'This character'} is run by your own session in this folder, so AutoDev doesn’t start a loop here. To run one, turn on “Run an AutoDev loop here” in the character’s settings.` }
+  return manager.start(path, provider)
+})
 ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
   // A locally-operated office character (Change 1) has no loop to stop — map Stop
   // to closing its Operate PTY (owned by the renderer's term registry, keyed by
@@ -712,7 +717,17 @@ ipcMain.handle('dialog:confirm', async (_e, message: string, detail?: string) =>
 })
 // "Run remotely on a cloud VM" (AUT-54): remote:* IPC over `autodev login` / `autodev remote run`.
 registerRemoteRunIpc()
-ipcMain.handle('agent:message', (_e, path: string, text: string) => manager.sendMessage(path, text))
+ipcMain.handle('agent:message', async (_e, path: string, text: string) => {
+  // A character run by the user's own session (no loop here): the task goes to
+  // the office for that character — what their session sees, exactly like an
+  // MCP-only agent (the office queues it when the session is idle/offline).
+  const own = sessionOperatedAt(path)
+  if (own) {
+    const r = await office.steer(own.agentId, text)
+    return 'error' in r ? { error: `${r.error} (this character is run by your own session in ${own.entry.path}, so its tasks go through the office)` } : r
+  }
+  return manager.sendMessage(path, text)
+})
 // Save a task attachment (picked file / captured photo) INTO the agent workspace,
 // so the agent can read it when acting on the task. Returns the workspace-relative
 // path the composer references in the task line. Path safety is enforced in the
@@ -1153,14 +1168,21 @@ function officeTrackedPaths(officeSlug: string, root: string | null): string[] {
     .filter((p) => (root !== null && ws.isSameOrInside(p, root)) || attached.some((a) => ws.samePath(a, p)))
 }
 
+/** The attachment that makes `path` session-operated (no AutoDev loop), if any. */
+function sessionOperatedAt(path: string): cf.AttachedRef | null {
+  if (!path || !isAbsolute(String(path))) return null
+  return cf.listAttached().find((a) => cf.isSessionOperated(a.entry) && ws.samePath(a.entry.path, path)) ?? null
+}
+
 /** Detach a character from its own folder: drop the mapping and remove ONLY the
  *  office connection AutoDev added there (a pre-existing one stays). The folder
  *  itself is never touched. Returns the dropped entry. */
-function detachCharacterFolder(officeSlug: string, agentId: string): cf.CharacterFolderEntry | null {
+function detachCharacterFolder(officeSlug: string, agentId: string): { entry: cf.CharacterFolderEntry; manual: string[] } | null {
   try {
     const gone = cf.clearCharacterFolder(officeSlug, agentId)
-    if (gone) releaseOfficeConnection(gone.path, gone)
-    return gone
+    if (!gone) return null
+    const r = releaseOfficeConnection(gone.path, gone)
+    return { entry: gone, manual: [...r.manual, ...r.errors] }
   } catch { return null }
 }
 
@@ -1293,14 +1315,20 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
   try {
     const prev = cf.characterFolderFor(officeSlug, id, undefined)
     const moving = !!prev && (path === null || path === '' || !ws.samePath(prev.path, String(path)))
-    if (moving && prev) {
-      // Stop the character's loop in its old folder BEFORE detaching from it.
+    // Switching to "run by your own session" ends the AutoDev loop there too.
+    const toSession = !!prev && !moving && opts?.mode === 'session' && prev.mode !== 'session'
+    if ((moving || toSession) && prev) {
+      // Stop + untrack the character's loop BEFORE detaching / handing it to the session.
       if (manager.isOperating(prev.path)) return { error: 'Close this character’s Operate session first, then change its folder.' }
       if (manager.list().some((x) => ws.samePath(x.path, prev.path))) manager.remove(prev.path)
     }
     if (path === null || path === '') {
-      detachCharacterFolder(officeSlug, id)
-      return { ok: true as const, path: ws.resolveAgentDir(officeSlug, agent.slug || id) ?? '', attached: false }
+      const d = detachCharacterFolder(officeSlug, id)
+      const manual = d?.manual ?? []
+      return {
+        ok: true as const, path: ws.resolveAgentDir(officeSlug, agent.slug || id) ?? '', attached: false,
+        ...(manual.length ? { connection: { status: 'local-only' as const, message: manual.join(' ') } } : {})
+      }
     }
     const c = checkCharacterFolder(path, { officeSlug, agentId: id })
     if (!c.ok) return { error: c.error, hint: c.hint }
@@ -1309,7 +1337,8 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
     const ex = cf.ensureAutodevExcluded(c.path)
     if ('error' in ex) return { error: ex.error }
     // Moving to another folder: take back only what we added in the old one.
-    if (moving && prev) releaseOfficeConnection(prev.path, prev)
+    let manual: string[] = []
+    if (moving && prev) { const r = releaseOfficeConnection(prev.path, prev); manual = [...r.manual, ...r.errors] }
     cf.setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, c.path, {
       gitExclude: opts?.gitExclude !== false,
       ...(opts?.mode ? { mode: opts.mode } : {}),
@@ -1320,7 +1349,9 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
     // one already there for this character, else add one where that's safe.
     const bound = await office.bindWorkspaceToOffice(c.path, officeSlug, { id, slug: agent.slug, name: agent.name }, false)
     const conn = 'error' in bound ? { error: bound.error } : bound.connection
-    return { ok: true as const, path: c.path, attached: true, connection: connectionNote(conn) }
+    const note = connectionNote(conn)
+    if (note && manual.length) note.message = `${note.message} ${manual.join(' ')}`
+    return { ok: true as const, path: c.path, attached: true, connection: note }
   } catch (e) { return { error: `Couldn’t save the character’s folder — ${String((e as Error)?.message ?? e)}` } }
 })
 

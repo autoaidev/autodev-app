@@ -150,9 +150,17 @@ export function CharacterFolderPicker({
     return () => { live = false }
   }, [open, path, officeSlug, agentId])
 
+  // A tracked .mcp.json is never edited → sessions can't be connected here: keep
+  // the saved state honest, not just the checkbox.
+  const mcpTracked = check?.ok === true && check.mcpTracked
   useEffect(() => {
-    onValidity?.(value.kind === 'default' || (check?.ok === true))
-  }, [value.kind, check, onValidity])
+    if (mcpTracked && connectSessions) onConnectSessions(false)
+  }, [mcpTracked, connectSessions, onConnectSessions])
+  // Savable only when the folder checked out AND something will run the character.
+  const nothingRuns = value.kind === 'folder' && !runLoop && (!connectSessions || mcpTracked)
+  useEffect(() => {
+    onValidity?.(value.kind === 'default' || (check?.ok === true && !nothingRuns))
+  }, [value.kind, check, nothingRuns, onValidity])
 
   const choose = async (): Promise<void> => {
     if (picking || disabled) return
@@ -295,7 +303,7 @@ export function CharacterFolderPicker({
               </span>
             </label>
             {!runLoop && (!connectSessions || check.mcpTracked) && (
-              <span role="alert" style={{ ...note, color: 'var(--st-warn-ink)' }}>Nothing will run {who} — turn on one of the options above.</span>
+              <span role="alert" style={{ ...note, color: 'var(--st-warn-ink)' }}>Nothing would run {who} — turn on one of the options above to save.</span>
             )}
             <span style={note}>
               AutoDev keeps this character’s task list, notes, settings and office key in a <code>.autodev</code> folder here and hides

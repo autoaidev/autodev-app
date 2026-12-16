@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
-import { todoStatusItems, readTodoStatus, resolveTodoFile } from '../src/main/todoStatus.ts'
+import { todoStatusItems, readTodoStatus, resolveTodoFile, todoFileFrom } from '../src/main/todoStatus.ts'
 
 const SAMPLE = [
   '# TODO',
@@ -84,4 +84,14 @@ test('parity: same items as parsing `autodev status <ws> --all`', { skip: !exist
     const stdout = execFileSync(process.execPath, [CLI, 'status', ws, '--all'], { env, encoding: 'utf8', timeout: 30_000 })
     assert.deepEqual(todoStatusItems(SAMPLE), parseCliOutput(stdout))
   } finally { rmSync(ws, { recursive: true, force: true }) }
+})
+
+test('REGRESSION (round 4 item 1): an attached folder\'s queue is .autodev/TODO.md — the user\'s own TODO.md is never where tasks go', () => {
+  const ws = '/home/u/code'
+  assert.equal(todoFileFrom(ws, JSON.stringify({ attachedFolder: true, todoPath: '.autodev/TODO.md' }), false), '/home/u/code/.autodev/TODO.md')
+  assert.equal(todoFileFrom(ws, JSON.stringify({ attachedFolder: true }), false), '/home/u/code/.autodev/TODO.md')
+  assert.equal(todoFileFrom(ws, null, true), '/home/u/code/.autodev/TODO.md', 'settings missing but known attached')
+  assert.equal(todoFileFrom(ws, '{broken', false), '/home/u/code/TODO.md')
+  assert.equal(todoFileFrom(ws, JSON.stringify({ provider: 'x' }), false), '/home/u/code/TODO.md')
+  assert.equal(todoFileFrom(ws, JSON.stringify({ todoPath: 'tasks/Q.md' }), false), '/home/u/code/tasks/Q.md')
 })
