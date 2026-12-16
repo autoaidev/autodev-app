@@ -66,6 +66,8 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
   const [folderEdit, setFolderEdit] = useState(false)
   const [folderChoice, setFolderChoice] = useState<FolderChoice>({ kind: 'default' })
   const [folderOk, setFolderOk] = useState(true)
+  const [connectSessions, setConnectSessions] = useState(true)
+  const [runLoop, setRunLoop] = useState(true)
   const [folderMsg, setFolderMsg] = useState('')
   // folderMsg is a success note (office connection kept/added) vs an error.
   const [folderMsgOk, setFolderMsgOk] = useState(false)
@@ -94,6 +96,8 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     void window.api.characterFolderGet(agent.officeSlug, agent.slug, agent.id).then((f) => {
       if (!live) return
       setFolderInfo(f)
+      setConnectSessions(f.connectSessions)
+      setRunLoop(f.mode !== 'session')
       setFolderChoice(f.attached ? { kind: 'folder', path: f.path } : { kind: 'default' })
     }, () => { /* the section just shows no path */ })
     return () => { live = false }
@@ -101,7 +105,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
   }, [open, agentKey])
 
   const folderChanged = !!folderInfo && folderEdit && (
-    folderChoice.kind === 'default' ? folderInfo.attached : (!folderInfo.attached || folderChoice.path !== folderInfo.path)
+    folderChoice.kind === 'default' ? folderInfo.attached : (!folderInfo.attached || folderChoice.path !== folderInfo.path || connectSessions !== folderInfo.connectSessions || runLoop !== (folderInfo.mode !== 'session'))
   )
 
   const openFolder = useCallback(async (): Promise<void> => {
@@ -119,10 +123,11 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     if (folderChanged) {
       const f = await window.api.characterFolderSet(
         agent.officeSlug, { id: agent.id, slug: agent.slug, name: agent.name },
-        folderChoice.kind === 'default' ? null : folderChoice.path
+        folderChoice.kind === 'default' ? null : folderChoice.path,
+        { mode: runLoop ? 'loop' : 'session', connectSessions }
       )
       if ('error' in f) { setBusy(false); setStatus(f.error); return }
-      setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, exists: true })
+      setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, exists: true, connectSessions, mode: runLoop ? 'loop' : 'session' })
       setFolderEdit(false)
       // Plain words for what happened to its office connection in that folder.
       setFolderMsg(f.connection ? (f.connection.status === 'error' ? `Its office connection isn’t set up yet — ${f.connection.message}` : f.connection.message) : '')
@@ -141,7 +146,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     setStatus(agent.online
       ? (folderChanged ? 'Saved — restart this character to use the new folder and engine.' : 'Saved — reconnect this character to run on the new engine.')
       : 'Saved.')
-  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk])
+  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, connectSessions, runLoop])
 
   const openMcp = useCallback(async (): Promise<void> => {
     if (!agent) return
@@ -302,9 +307,15 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
           </div>
           <div style={{ fontSize: 'var(--fs-meta)', color: (folderMsg && !folderMsgOk) || (folderInfo?.attached && !folderInfo.exists) ? 'var(--st-error)' : folderMsg ? 'var(--st-running)' : 'var(--tx-5)', marginTop: 6 }}>
             {folderMsg || (folderInfo?.attached
-              ? (folderInfo.exists ? 'Your own folder — removing this character never deletes it.' : 'This folder doesn’t exist any more — choose another one or reset to the default.')
+              ? (folderInfo.exists
+                ? `Your own folder — ${folderInfo.mode === 'session' ? 'run by your own session there (no AutoDev loop)' : 'an AutoDev loop runs here'}. Removing this character never deletes it.`
+                : 'This folder doesn’t exist any more — choose another one or reset to the default.')
               : 'Its own folder, made by AutoDev.')}
           </div>
+          {/* Problems AutoDev recorded for this folder (e.g. a config it wouldn't rewrite). */}
+          {folderInfo?.warnings?.map((w) => (
+            <div key={w} role="alert" style={{ fontSize: 'var(--fs-meta)', color: 'var(--st-warn-ink)', marginTop: 4 }}>{w}</div>
+          ))}
         </>) : (<>
           <CharacterFolderPicker
             open={open && folderEdit}
@@ -315,6 +326,11 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
             defaultDetail={folderInfo?.defaultPath}
             onValidity={setFolderOk}
             disabled={busy}
+            characterName={agent?.name}
+            connectSessions={connectSessions}
+            onConnectSessions={setConnectSessions}
+            runLoop={runLoop}
+            onRunLoop={setRunLoop}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8 }}>
             <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', flex: 1 }}>
@@ -322,7 +338,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
             </span>
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               setFolderEdit(false)
-              if (folderInfo) { setFolderChoice(folderInfo.attached ? { kind: 'folder', path: folderInfo.path } : { kind: 'default' }) }
+              if (folderInfo) { setConnectSessions(folderInfo.connectSessions); setRunLoop(folderInfo.mode !== 'session'); setFolderChoice(folderInfo.attached ? { kind: 'folder', path: folderInfo.path } : { kind: 'default' }) }
             }}>Keep current folder</Button>
           </div>
         </>)}

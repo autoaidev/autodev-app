@@ -15,10 +15,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import {
   readCharacterFolders, characterFolderEntry, characterFolderFor, setCharacterFolder, clearCharacterFolder, clearOfficeFolders,
   attachedForOffice, attachedOwnerOf, deleteBlockedReason, isProtectedFolder, protectedFolders, folderKey,
-  gitExcludeFile, ensureGitExclude, isGitRepo, gitIgnoreModeFor, characterFoldersPath, ATTACHED_EXCLUDE_ENTRIES, characterFoldersState
+  gitExcludeFile, ensureGitExclude, isGitRepo, gitIgnoreModeFor, characterFoldersPath, ATTACHED_EXCLUDE_ENTRIES, characterFoldersState,
+  gitRepoOf, gitExcludeConfirmed, ensureAutodevExcluded, isSessionOperated
 } from '../src/main/characterFolders.ts'
 import { pathKey, attachFolderReason, validateAttachFolder, configureWorkspaceRoots, logoutPlan, ensureAgentDir } from '../src/main/workspaceRoot.ts'
 import { moveOffice } from '../src/main/workspaceMove.ts'
@@ -243,33 +245,97 @@ test('validateAttachFolder: exists, is a dir, symlinks checked on their real pat
   assert.match((validateAttachFolder(path.join(d, 'sneaky'), ctx) as { error: string }).error, /whole home folder/)
 })
 
-test('git exclude: plain repo + worktree, idempotent, never .gitignore; non-repo untouched; CLI mode mapping', () => {
+const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8' })
+function repoWith(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true })
+  git(dir, 'init', '-q')
+  return dir
+}
+
+test('git exclude: real repo + linked worktree, idempotent, never .gitignore; non-repo untouched; CLI mode mapping', () => {
   const d = fresh()
-  const proj = project(path.join(d, 'p'))
+  const proj = repoWith(path.join(d, 'p'))
+  fs.writeFileSync(path.join(proj, '.gitignore'), 'node_modules\n')
+  fs.mkdirSync(path.join(proj, '.git', 'info'), { recursive: true })
   fs.writeFileSync(path.join(proj, '.git', 'info', 'exclude'), '# mine\n*.log')
   assert.ok(isGitRepo(proj))
-  assert.deepEqual(ensureGitExclude(proj), [...ATTACHED_EXCLUDE_ENTRIES])
+  assert.deepEqual(ensureGitExclude(proj), ['.autodev/'])
   assert.deepEqual(ensureGitExclude(proj), [])
   assert.ok(fs.readFileSync(path.join(proj, '.git', 'info', 'exclude'), 'utf8').startsWith('# mine\n*.log\n.autodev/\n'))
   assert.equal(fs.readFileSync(path.join(proj, '.gitignore'), 'utf8'), 'node_modules\n')
+  assert.ok(gitExcludeConfirmed(proj))
 
+  fs.writeFileSync(path.join(proj, 'f.txt'), 'x')
+  git(proj, 'add', '.'); git(proj, '-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'i')
   const wt = path.join(d, 'wt')
-  fs.mkdirSync(wt)
-  const wtGit = path.join(proj, '.git', 'worktrees', 'wt')
-  fs.mkdirSync(wtGit, { recursive: true })
-  fs.writeFileSync(path.join(wtGit, 'commondir'), '../..\n')
-  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${wtGit}\n`)
-  assert.equal(gitExcludeFile(wt), path.join(proj, '.git', 'info', 'exclude'))
+  git(proj, 'worktree', 'add', '-q', wt)
+  assert.equal(gitExcludeFile(wt), fs.realpathSync(path.join(proj, '.git', 'info', 'exclude')))
 
   const plain = path.join(d, 'plain')
   fs.mkdirSync(plain)
   assert.equal(isGitRepo(plain), false)
   assert.deepEqual(ensureGitExclude(plain), [])
   assert.deepEqual(fs.readdirSync(plain), [])
+  assert.ok(gitExcludeConfirmed(plain), 'outside git: nothing to hide')
 
   assert.equal(gitIgnoreModeFor({ gitExclude: true }), 'exclude')
   assert.equal(gitIgnoreModeFor({}), 'exclude')
   assert.equal(gitIgnoreModeFor({ gitExclude: false }), 'off')
+})
+
+test('REGRESSION (review A / blocker 2): a package folder INSIDE a parent repo — anchored exclude in the parent\'s info/exclude, confirmed by git', () => {
+  const d = fresh()
+  const repo = repoWith(path.join(d, 'mono'))
+  const sub = path.join(repo, 'packages', 'app')
+  fs.mkdirSync(sub, { recursive: true })
+  fs.writeFileSync(path.join(sub, 'index.js'), '1')
+  git(repo, 'add', '.'); git(repo, '-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'i')
+  const g = gitRepoOf(sub)
+  assert.equal(g.kind, 'repo')
+  assert.equal((g as { prefix: string }).prefix, 'packages/app/')
+  assert.equal(gitExcludeConfirmed(sub), false, 'not yet ignored')
+  assert.deepEqual(ensureAutodevExcluded(sub), { ok: true })
+  assert.ok(fs.readFileSync(path.join(repo, '.git', 'info', 'exclude'), 'utf8').includes('/packages/app/.autodev/'))
+  fs.mkdirSync(path.join(sub, '.autodev'))
+  fs.writeFileSync(path.join(sub, '.autodev', 'settings.json'), '{"serverApiKey":"k_test_x"}')
+  assert.equal(git(repo, 'status', '--porcelain', '-uall').trim(), '', 'git sees nothing of .autodev/')
+  // A sibling package's own .autodev/ is NOT hidden by our anchored line.
+  fs.mkdirSync(path.join(repo, 'packages', 'other', '.autodev'), { recursive: true })
+  fs.writeFileSync(path.join(repo, 'packages', 'other', '.autodev', 'x'), '1')
+  assert.ok(git(repo, 'status', '--porcelain', '-uall').includes('packages/other/.autodev/x'))
+})
+
+test('fail closed: a .git git can\'t read → unknown → attach refuses', () => {
+  const d = fresh()
+  fs.mkdirSync(path.join(d, 'broken', '.git'), { recursive: true }) // not a real repo
+  const g = gitRepoOf(path.join(d, 'broken'))
+  assert.equal(g.kind, 'unknown')
+  assert.equal(gitExcludeConfirmed(path.join(d, 'broken')), false)
+  assert.ok('error' in ensureAutodevExcluded(path.join(d, 'broken')))
+})
+
+test('mapping keeps who runs the character: mode session|loop + connectSessions (defaults loop / true), kept on same-folder re-save', () => {
+  const d = fresh()
+  const file = path.join(d, 'cf.json')
+  const p = fresh()
+  setCharacterFolder('o', { id: '1' }, p, {}, file)
+  assert.equal(characterFolderFor('o', '1', '', file)?.mode, 'loop')
+  assert.equal(characterFolderFor('o', '1', '', file)?.connectSessions, true)
+  setCharacterFolder('o', { id: '1' }, p, { mode: 'session', connectSessions: false }, file)
+  assert.ok(isSessionOperated(characterFolderFor('o', '1', '', file)))
+  setCharacterFolder('o', { id: '1' }, p, { gitExclude: false }, file)
+  assert.equal(characterFolderFor('o', '1', '', file)?.mode, 'session')
+  assert.equal(characterFolderFor('o', '1', '', file)?.connectSessions, false)
+})
+
+test('validateAttachFolder: a folder inside a SYMLINKED AutoDev root is refused (roots compared by real path)', () => {
+  const d = fresh()
+  const realRoot = path.join(d, 'real-root')
+  fs.mkdirSync(path.join(realRoot, 'office', 'a1'), { recursive: true })
+  const linkRoot = path.join(d, 'link-root')
+  fs.symlinkSync(realRoot, linkRoot)
+  const r = validateAttachFolder(path.join(realRoot, 'office', 'a1'), { home: path.join(d, 'home'), sensitive: [], knownRoots: [linkRoot] })
+  assert.ok(!r.ok && /AutoDev’s own workspace/.test(r.error), JSON.stringify(r))
 })
 
 test('malformed / missing map file → no attachments, never throws', () => {

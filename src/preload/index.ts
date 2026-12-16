@@ -253,6 +253,12 @@ export interface CharacterFolderInfo {
   exists: boolean
   gitExclude: boolean
   isGitRepo: boolean
+  /** 'session' = run by the user's own session in that folder (no AutoDev loop). */
+  mode: 'session' | 'loop'
+  /** Claude sessions in the folder connect to the office as this character. */
+  connectSessions: boolean
+  /** Problems AutoDev recorded for this folder (plain words). */
+  warnings: string[]
 }
 
 const api = {
@@ -524,7 +530,7 @@ const api = {
   characterFolderGet: (officeSlug: string, agentSlug: string, agentId: string): Promise<CharacterFolderInfo> =>
     ipcRenderer.invoke('characterFolder:get', officeSlug, agentSlug, agentId),
   // Attach to `path`, or back to the default folder with null. Applies on the next start.
-  characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean }):
+  characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }):
     Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string }> =>
     ipcRenderer.invoke('characterFolder:set', officeSlug, agent, path, opts),
   // What Agents-tab Remove would do: delete (an AutoDev-made folder) or keep it on disk.

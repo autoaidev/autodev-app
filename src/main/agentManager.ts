@@ -16,7 +16,7 @@ import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
-import { deleteBlockedReason, protectedFolders } from './characterFolders'
+import { deleteBlockedReason, protectedFolders, isProtectedFolder } from './characterFolders'
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
@@ -694,7 +694,8 @@ export class AgentManager extends EventEmitter {
     // inside an AutoDev workspace root and nowhere near a folder a character is
     // (or was) attached to — everything else is stopped + untracked and KEPT.
     return removeWorkspaceFolder(p, {
-      ctx: { roots: knownWorkspaceRoots(), attached: protectedFolders() },
+      // + the CLI's own office root (`autodev office` default), which is AutoDev's too.
+      ctx: { roots: [...knownWorkspaceRoots(), join(homedir(), '.autodev', 'offices')], attached: protectedFolders() },
       untrack: (x) => this.remove(x),
       rm: (real) => rmSync(real, { recursive: true, force: true }),
       // Second layer — the historic denylist.
@@ -1603,7 +1604,10 @@ export class AgentManager extends EventEmitter {
     // Only when a CUSTOM root is set — default users' loop env is unchanged.
     const custom = isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot()
     const rootEnv: Record<string, string> = custom ? { AUTODEV_WORKSPACE_ROOT: custom } : {}
-    const child = spawn(cmd, args, { cwd: path, env: { ...baseEnv, ...leaderEnv, ...rootEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
+    // A character's own (attached) folder: tell the CLI explicitly — attached mode
+    // must hold even if .autodev/settings.json is missing or unreadable (fail closed).
+    const attachedEnv = isProtectedFolder(path) ? { AUTODEV_ATTACHED: '1' } : {}
+    const child = spawn(cmd, args, { cwd: path, env: { ...baseEnv, ...leaderEnv, ...rootEnv, ...attachedEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
     this._procs.set(path, child)
     this._spawnedAt.set(path, Date.now())
     const onData = (buf: Buffer) => {

@@ -97,10 +97,19 @@ export interface CharacterFolderPickerProps {
   /** Reports whether the current choice can be saved (folder checked OK). */
   onValidity?: (ok: boolean) => void
   disabled?: boolean
+  /** The character's name, for the plain-words labels. */
+  characterName?: string
+  /** Claude sessions in the folder connect to the office as the character. */
+  connectSessions: boolean
+  onConnectSessions: (on: boolean) => void
+  /** Run an AutoDev loop in the folder (off = the user's own session runs it). */
+  runLoop: boolean
+  onRunLoop: (on: boolean) => void
 }
 
 export function CharacterFolderPicker({
-  open, value, onChange, officeSlug, agentId, defaultDetail, onAgentPicked, onValidity, disabled
+  open, value, onChange, officeSlug, agentId, defaultDetail, onAgentPicked, onValidity, disabled,
+  characterName, connectSessions, onConnectSessions, runLoop, onRunLoop
 }: CharacterFolderPickerProps): React.JSX.Element {
   const [agents, setAgents] = useState<DetectedAgent[] | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -150,13 +159,16 @@ export function CharacterFolderPicker({
     setPicking(true)
     try {
       const p = await window.api.characterFolderPick(path || undefined)
-      if (p) onChange({ kind: 'folder', path: p })
+      // A folder of your choosing (no agent of yours running there): an AutoDev
+      // loop runs the character, as for a new folder.
+      if (p) { onChange({ kind: 'folder', path: p }); onRunLoop(true) }
     } finally { setPicking(false) }
   }
 
   // Agents (running or recently active) working in the chosen folder — the
   // "both agents will edit the same files" note.
   const sharing = useMemo(() => (path && agents ? agents.filter((a) => sameDir(a.cwd, path)) : []), [agents, path])
+  const who = characterName?.trim() || 'this character'
   const pickedFromList = !!path && !!agents?.some((a) => sameDir(a.cwd, path))
 
   return (
@@ -201,6 +213,10 @@ export function CharacterFolderPicker({
               title={why ?? a.cwd}
               onClick={() => {
                 onChange({ kind: 'folder', path: a.cwd })
+                // Picked a running agent: by default THAT session is the character —
+                // no AutoDev loop unless the user opts in below.
+                onRunLoop(false)
+                onConnectSessions(true)
                 onAgentPicked?.(fam === 'unknown' ? null : fam, a)
               }}
               style={rowStyle(on, !!why)}
@@ -247,7 +263,7 @@ export function CharacterFolderPicker({
             </span>
           )}
           {check?.ok && (<>
-            {sharing.length > 0 && (
+            {runLoop && sharing.length > 0 && (
               <span style={{ ...note, color: 'var(--st-warn-ink)', display: 'flex', gap: 6 }}>
                 <Icon name="warn" size={12} />
                 <span>
@@ -256,8 +272,30 @@ export function CharacterFolderPicker({
                 </span>
               </span>
             )}
-            {check.mcpTracked && (
-              <span style={note}>Your .mcp.json is tracked by git, so AutoDev won’t change it — the character connects through its own settings instead.</span>
+            <label style={{ ...note, display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--tx-3)', cursor: disabled || check.mcpTracked ? 'default' : 'pointer' }}>
+              <input type="checkbox" checked={connectSessions && !check.mcpTracked} disabled={disabled || check.mcpTracked} onChange={(e) => onConnectSessions(e.target.checked)} style={{ marginTop: 2 }} />
+              <span>
+                Connect Claude sessions in this folder to the office as {who}
+                <span style={{ display: 'block', color: 'var(--tx-5)' }}>
+                  {check.mcpTracked
+                    ? 'Your .mcp.json is tracked by git, so AutoDev won’t change it — add the connection yourself if you want it.'
+                    : 'Adds a “pixel-office” entry (no key in it) to this folder’s .mcp.json — or reuses the one already there.'}
+                </span>
+              </span>
+            </label>
+            <label style={{ ...note, display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--tx-3)', cursor: disabled ? 'default' : 'pointer' }}>
+              <input type="checkbox" checked={runLoop} disabled={disabled} onChange={(e) => onRunLoop(e.target.checked)} style={{ marginTop: 2 }} />
+              <span>
+                {sharing.some((a) => a.source === 'process') ? 'Also run an AutoDev loop here' : 'Run an AutoDev loop here'}
+                <span style={{ display: 'block', color: 'var(--tx-5)' }}>
+                  {runLoop && connectSessions && !check.mcpTracked
+                    ? `Your session and the loop will take turns on ${who}’s office connection. In this folder, claude --continue may pick up the loop’s last conversation.`
+                    : runLoop ? 'AutoDev works on the character’s tasks here on its own.' : `Your own session here is ${who} — AutoDev won’t start a loop for it.`}
+                </span>
+              </span>
+            </label>
+            {!runLoop && (!connectSessions || check.mcpTracked) && (
+              <span role="alert" style={{ ...note, color: 'var(--st-warn-ink)' }}>Nothing will run {who} — turn on one of the options above.</span>
             )}
             <span style={note}>
               AutoDev keeps this character’s task list, notes, settings and office key in a <code>.autodev</code> folder here and hides

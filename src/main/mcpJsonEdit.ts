@@ -24,7 +24,7 @@
  */
 import * as nodePath from 'path'
 import { execFileSync } from 'child_process'
-import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync, unlinkSync, statSync, realpathSync, mkdirSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync, unlinkSync, statSync, realpathSync, mkdirSync, rmSync } from 'fs'
 import { parse as parseJsonc, modify, applyEdits, type ParseError, type FormattingOptions } from 'jsonc-parser'
 
 export type McpServers = Record<string, Record<string, unknown>>
@@ -139,6 +139,14 @@ function readOrNull(file: string): string | null {
 export function writeFileAtomic(file: string, text: string, newMode = 0o644): void {
   let target = file
   try { target = realpathSync.native(file) } catch { /* new file */ }
+  if (target !== file) {
+    // A symlinked config is followed only to a target inside the same folder —
+    // never out into another project or a shared file elsewhere.
+    let dirReal = nodePath.dirname(file)
+    try { dirReal = realpathSync.native(dirReal) } catch { /* keep */ }
+    const rel = nodePath.relative(dirReal, target)
+    if (!rel || rel.startsWith('..') || nodePath.isAbsolute(rel)) throw new Error(`${file} is a link to ${target}, outside this folder — AutoDev won’t change it`)
+  }
   let mode = newMode
   try { mode = statSync(target).mode & 0o777 } catch { /* new file */ }
   const tmp = nodePath.join(nodePath.dirname(target), `.${nodePath.basename(target)}.${process.pid}.${Date.now()}.tmp`)
@@ -167,13 +175,23 @@ export function removeMcpServer(file: string, name: string): { ok: true; removed
 /** Is `rel` (relative to the repo at `dir`) tracked by git? false when not a repo
  *  / git missing; null when git couldn't tell (treat as tracked = don't edit). */
 export function isTrackedByGit(dir: string, rel: string): boolean | null {
-  if (!existsSync(nodePath.join(dir, '.git'))) return false
+  // git decides — the folder may be a package inside a parent repo (monorepo).
   try {
     execFileSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: dir, stdio: 'ignore', timeout: 5000, windowsHide: true })
     return true
   } catch (e) {
     const status = (e as { status?: number | null }).status
-    return status === 1 ? false : null // 1 = "did not match any file"; anything else = unknown
+    if (status === 1) return false // "did not match any file"
+    return hasDotGitAbove(dir) ? null : false // not in a repo → untracked; a repo git can't read → unknown
+  }
+}
+function hasDotGitAbove(dir: string): boolean {
+  let cur = nodePath.resolve(dir)
+  for (;;) {
+    if (existsSync(nodePath.join(cur, '.git'))) return true
+    const up = nodePath.dirname(cur)
+    if (up === cur) return false
+    cur = up
   }
 }
 
@@ -202,6 +220,8 @@ export function ensureCharacterConnection(dir: string, want: {
   entry: Record<string, unknown>
   /** The server WE added in this folder before (from the folder mapping). */
   ours?: string | null
+  /** false = don't connect Claude sessions here: no `.mcp.json` entry (ours is removed). */
+  writeMcpJson?: boolean
   isTracked?: (dir: string, rel: string) => boolean | null
 }): ConnectionResult {
   const base = `pixel-office-${want.slug}`
@@ -219,6 +239,10 @@ export function ensureCharacterConnection(dir: string, want: {
   const p = parseMcpText(text)
   if (!p.ok) return { ok: true, status: 'local-only', server: base, reason: `Your .mcp.json wasn’t changed — ${p.error}.` }
   const servers = serversOf(p.root)
+  if (want.writeMcpJson === false) {
+    if (want.ours && Object.prototype.hasOwnProperty.call(servers, want.ours) && tracked === false) removeMcpServer(file, want.ours)
+    return { ok: true, status: 'local-only', server: base, reason: 'Claude sessions in this folder aren’t connected to the office (you turned that off).' }
+  }
   const byKey = findServerByKey(servers, want.key)
   if (byKey) return { ok: true, status: 'existing', server: byKey }
   if (tracked !== false) {
@@ -235,7 +259,21 @@ export function ensureCharacterConnection(dir: string, want: {
   return { ok: true, status: 'added', server: name }
 }
 
-/** Strip AutoDev's hook entries (`__autodev_hooks__: true`) from a settings file;
+/**
+ * One of AutoDev's hook entries: Claude entries carry `__autodev_hooks__: true`;
+ * Copilot entries carry no marker, so (like the CLI's isAutodevCopilotEntry) they
+ * are recognised by their command running AutoDev's hook script / writing its
+ * `.autodev/hooks-events.jsonl`.
+ */
+export function isAutodevHookEntry(x: unknown): boolean {
+  if (!x || typeof x !== 'object') return false
+  const o = x as Record<string, unknown>
+  if (o.__autodev_hooks__ === true) return true
+  const cmd = [o.bash, o.powershell, o.command].filter((v): v is string => typeof v === 'string').join(' ').replace(/\\/g, '/')
+  return /\.autodev\/(?:scripts|hooks)\//.test(cmd) || cmd.includes('.autodev/hooks-events.jsonl')
+}
+
+/** Strip AutoDev's hook entries (see isAutodevHookEntry) from a settings file;
  *  everything else kept. JSON/JSONC-aware; an unparseable file is left alone. */
 export function stripAutodevHooks(file: string): { removed: number } | { error: string } {
   const text = readOrNull(file)
@@ -248,7 +286,7 @@ export function stripAutodevHooks(file: string): { removed: number } | { error: 
   let removed = 0
   for (const [ev, list] of Object.entries(hooks as Record<string, unknown>)) {
     if (!Array.isArray(list)) continue
-    const kept = list.filter((x) => !(x && typeof x === 'object' && (x as Record<string, unknown>).__autodev_hooks__ === true))
+    const kept = list.filter((x) => !isAutodevHookEntry(x))
     if (kept.length === list.length) continue
     removed += list.length - kept.length
     out = applyEdits(out, modify(out, ['hooks', ev], kept.length ? kept : undefined, { formattingOptions: formattingOf(out) }))
@@ -263,6 +301,19 @@ export function stripAutodevHooks(file: string): { removed: number } | { error: 
   try { writeFileAtomic(file, out); return { removed } } catch (e) { return { error: String((e as Error)?.message ?? e) } }
 }
 
+/** Files AutoDev creates under `.autodev/` in an attached folder that copy the
+ *  user's MCP config (env / headers) or the office connection — removed on detach. */
+export const ATTACHED_GENERATED = [
+  'office-mcp.json', 'claude-mcp.json', 'claude-settings.json', 'copilot-mcp.json', 'mcp-remote.json', 'opencode', 'claude', 'SKILLS.md'
+]
+
+/** AutoDev's own KEYED bridge entry (`… mcp-operate … --key <k>`) — written by older
+ *  versions / connectSession; the user's own http entries are not matched. */
+export function isAutodevKeyedEntry(e: Record<string, unknown>): boolean {
+  const args = Array.isArray(e.args) ? e.args.map(String) : []
+  return args.includes('mcp-operate') && entryKey(e) !== null
+}
+
 /** The office binding AutoDev writes into `.autodev/settings.json`. */
 const BINDING_KEYS = ['wsUrl', 'serverBaseUrl', 'serverApiKey', 'webhookSlug', 'autoStartLoop', 'hooksEnabled']
 
@@ -274,9 +325,18 @@ const BINDING_KEYS = ['wsUrl', 'serverBaseUrl', 'serverApiKey', 'webhookSlug', '
  * entries in the folder's Claude/Copilot settings. The rest of `.autodev/` (the
  * character's notes/history) is kept, git-excluded; the folder is never deleted.
  */
-export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean }, opts: { unbind?: boolean } = {}): { removed: boolean; errors: string[] } {
+export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean }, opts: { unbind?: boolean; stripKeyed?: boolean } = {}): { removed: boolean; errors: string[] } {
   const errors: string[] = []
   let removed = false
+  if (opts.stripKeyed) {
+    // Sign-out: no AutoDev bridge entry carrying a key may survive here, whoever
+    // wrote it (older versions, connectSession, a map we can't read).
+    const mf = nodePath.join(dir, '.mcp.json')
+    const p = parseMcpText(readOrNull(mf))
+    if (p.ok) for (const [n, e] of Object.entries(serversOf(p.root))) {
+      if (e && typeof e === 'object' && isAutodevKeyedEntry(e)) { const r = removeMcpServer(mf, n); if ('error' in r) errors.push(r.error); else removed = removed || r.removed }
+    } else if (existsSync(mf)) errors.push(`Didn’t change ${mf} — ${p.error}.`)
+  }
   const name = conn.mcpServer
   if (name && conn.mcpAdded === true) {
     const r = removeMcpServer(nodePath.join(dir, '.mcp.json'), name)
@@ -300,7 +360,9 @@ export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string;
       for (const k of BINDING_KEYS) if (Object.prototype.hasOwnProperty.call(p.root, k)) out = applyEdits(out, modify(out, [k], undefined, { formattingOptions: formattingOf(out) }))
       if (out !== text) { try { writeFileAtomic(sfile, out, 0o600) } catch (e) { errors.push(String((e as Error)?.message ?? e)) } }
     } else if (text !== null) errors.push(`Didn’t change ${sfile} — it isn’t valid JSON.`)
-    try { unlinkSync(nodePath.join(dir, OFFICE_MCP_FILE)) } catch { /* not there */ }
+    for (const f of ATTACHED_GENERATED) {
+      try { rmSync(nodePath.join(dir, '.autodev', f), { recursive: true, force: true }) } catch { /* not there */ }
+    }
     for (const f of [nodePath.join('.claude', 'settings.json'), nodePath.join('.claude', 'settings.local.json'), nodePath.join('.github', 'copilot', 'settings.json'), nodePath.join('.github', 'copilot', 'settings.local.json')]) {
       const r = stripAutodevHooks(nodePath.join(dir, f))
       if ('error' in r) errors.push(r.error)

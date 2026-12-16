@@ -16,7 +16,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
   ensureCharacterConnection, releaseOfficeConnection, upsertMcpServer, removeMcpServer, parseMcpText, upsertServerText,
-  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE
+  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE, isAutodevHookEntry
 } from '../src/main/mcpJsonEdit.ts'
 import { cliShimText, keylessOfficeEntry } from '../src/main/cliShim.ts'
 
@@ -156,22 +156,86 @@ test('B2 JSONC: a commented-out "mcpServers": {, one inside a /* */ block and a 
   }
 })
 
-test('M9: a symlinked .mcp.json stays a symlink (the target is updated) and keeps its mode', () => {
+test('M9 + nit 13: a symlinked .mcp.json is followed only INSIDE the folder (stays a link, keeps its mode); a link out of the folder is refused', () => {
   const dir = fresh()
-  const realDir = fresh()
-  const target = path.join(realDir, 'shared-mcp.json')
-  fs.writeFileSync(target, JSON.stringify({ mcpServers: { a: { command: 'a' } } }, null, 2), { mode: 0o640 })
-  fs.chmodSync(target, 0o640)
-  fs.symlinkSync(target, path.join(dir, '.mcp.json'))
+  fs.mkdirSync(path.join(dir, 'cfg'))
+  const inside = path.join(dir, 'cfg', 'mcp.json')
+  fs.writeFileSync(inside, JSON.stringify({ mcpServers: { a: { command: 'a' } } }, null, 2), { mode: 0o640 })
+  fs.chmodSync(inside, 0o640)
+  fs.symlinkSync(inside, path.join(dir, '.mcp.json'))
   const r = ensureCharacterConnection(dir, want(dir))
   assert.equal(r.ok && r.status, 'added')
   assert.ok(fs.lstatSync(path.join(dir, '.mcp.json')).isSymbolicLink(), 'still a symlink')
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(target, 'utf8')).mcpServers), ['a', 'pixel-office-dev-1'])
-  assert.equal((fs.statSync(target).mode & 0o777).toString(8), '640')
-  // a brand-new file gets the requested mode
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(inside, 'utf8')).mcpServers), ['a', 'pixel-office-dev-1'])
+  assert.equal((fs.statSync(inside).mode & 0o777).toString(8), '640')
+
+  const dir2 = fresh()
+  const outside = path.join(fresh(), 'shared-mcp.json')
+  fs.writeFileSync(outside, JSON.stringify({ mcpServers: { a: { command: 'a' } } }, null, 2))
+  const before = fs.readFileSync(outside, 'utf8')
+  fs.symlinkSync(outside, path.join(dir2, '.mcp.json'))
+  const r2 = ensureCharacterConnection(dir2, want(dir2))
+  assert.equal(r2.ok && r2.status, 'local-only')
+  assert.match((r2 as { reason: string }).reason, /outside this folder/)
+  assert.equal(fs.readFileSync(outside, 'utf8'), before)
+
   const nf = path.join(fresh(), 'n.json')
   writeFileAtomic(nf, '{}', 0o600)
   assert.equal((fs.statSync(nf).mode & 0o777).toString(8), '600')
+})
+
+test('REGRESSION (review A): package folder inside a repo whose .mcp.json there is TRACKED → git decides → untouched, local-only', () => {
+  const repo = fresh()
+  execFileSync('git', ['init', '-q'], { cwd: repo })
+  const sub = path.join(repo, 'pkg')
+  fs.mkdirSync(sub)
+  fs.writeFileSync(path.join(sub, '.mcp.json'), JSON.stringify({ mcpServers: { mine: { command: 'x' } } }, null, 2) + '\n')
+  execFileSync('git', ['add', '.'], { cwd: repo })
+  execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'i'], { cwd: repo })
+  assert.equal(isTrackedByGit(sub, '.mcp.json'), true)
+  const before = fs.readFileSync(path.join(sub, '.mcp.json'), 'utf8')
+  const r = ensureCharacterConnection(sub, { slug: 'bob', key: MY_KEY, entry: keylessOfficeEntry(SHIM, sub) })
+  assert.equal(r.ok && r.status, 'local-only')
+  assert.equal(fs.readFileSync(path.join(sub, '.mcp.json'), 'utf8'), before)
+})
+
+test('REGRESSION (review B / item 4): sign-out strips AutoDev\'s KEYED bridge entries even with no mapping; the user\'s http entry stays', () => {
+  const d = fresh()
+  const keyed = { command: 'autodev', args: ['mcp-operate', '--key', MY_KEY, '--url', 'https://x'] }
+  fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office': keyed, 'pixel-office-ceo': USER_FILE.mcpServers['pixel-office-claude-ceo-f38e3'], 'my-db': { command: 'db' } } }, null, 2))
+  releaseOfficeConnection(d, {}, { stripKeyed: true })
+  const text = fs.readFileSync(path.join(d, '.mcp.json'), 'utf8')
+  assert.ok(!text.includes(MY_KEY), 'keyed AutoDev bridge entry gone')
+  assert.deepEqual(Object.keys(JSON.parse(text).mcpServers), ['pixel-office-ceo', 'my-db'])
+})
+
+test('REGRESSION (review C / item 7): detach removes Copilot hooks (no marker), AutoDev\'s generated .autodev files and the key', () => {
+  const c = fresh()
+  const hookFile = path.join(c, '.github', 'copilot', 'settings.local.json')
+  fs.mkdirSync(path.dirname(hookFile), { recursive: true })
+  const mine = { type: 'command', bash: 'echo mine' }
+  fs.writeFileSync(hookFile, JSON.stringify({ hooks: { sessionStart: [{ type: 'command', bash: `node "${c}/.autodev/hooks/x.mjs" "${c}/.autodev/hooks-events.jsonl"`, timeoutSec: 30 }, mine] } }, null, 2))
+  fs.mkdirSync(path.join(c, '.autodev', 'opencode'), { recursive: true })
+  for (const f of ['claude-mcp.json', 'copilot-mcp.json', 'claude-settings.json', 'mcp-remote.json', 'office-mcp.json']) fs.writeFileSync(path.join(c, '.autodev', f), '{}')
+  fs.writeFileSync(path.join(c, '.autodev', 'notes.md'), 'kept')
+  fs.writeFileSync(path.join(c, '.autodev', 'settings.json'), JSON.stringify({ attachedFolder: true, serverApiKey: MY_KEY }))
+  const r = releaseOfficeConnection(c, {})
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(JSON.parse(fs.readFileSync(hookFile, 'utf8')), { hooks: { sessionStart: [mine] } })
+  assert.deepEqual(fs.readdirSync(path.join(c, '.autodev')).sort(), ['notes.md', 'settings.json'])
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(c, '.autodev', 'settings.json'), 'utf8'))), ['attachedFolder'])
+  assert.ok(isAutodevHookEntry({ __autodev_hooks__: true }) && !isAutodevHookEntry(mine))
+})
+
+test('connectSessions OFF: no .mcp.json entry; turning it off removes the one we added (theirs untouched)', () => {
+  const dir = fresh()
+  fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify(USER_FILE, null, 2) + '\n')
+  const r = ensureCharacterConnection(dir, want(dir))
+  assert.equal(r.ok && r.status, 'added')
+  const off = ensureCharacterConnection(dir, want(dir, { ours: 'pixel-office-dev-1', writeMcpJson: false }))
+  assert.equal(off.ok && off.status, 'local-only')
+  assert.deepEqual(read(dir), USER_FILE)
+  assert.ok(fs.existsSync(path.join(dir, OFFICE_MCP_FILE)), 'the loop still has its local connection')
 })
 
 test('DETACH removes only ours + unbinds: our entry, trust, binding/key/autoStartLoop, office-mcp.json, AutoDev hooks; theirs stays', () => {

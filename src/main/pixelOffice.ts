@@ -17,7 +17,7 @@ import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedOperateCommand } from './operateCommand'
 import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, type CharacterFolderEntry } from './characterFolders'
+import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection } from './mcpJsonEdit'
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
@@ -376,6 +376,18 @@ function ensureGitignored(dir: string, entries: string[]): void {
   } catch { /* best effort */ }
 }
 
+/** The settings that put the CLI in attached (low-footprint) mode for a user's
+ *  own folder; the office file browser stays OFF unless already chosen. */
+function attachedSettingsPatch(cur: Record<string, unknown>, entry: Pick<CharacterFolderEntry, 'gitExclude'>): Record<string, unknown> {
+  return {
+    attachedFolder: true,
+    gitIgnoreMode: gitIgnoreModeFor(entry),
+    autoStartLoop: false,
+    hooksEnabled: true,
+    ...(Object.prototype.hasOwnProperty.call(cur, 'enableFileBrowser') ? {} : { enableFileBrowser: false })
+  }
+}
+
 /**
  * Pre-approve the project-scoped `.mcp.json` so the spawned `claude` doesn't sit
  * on the in-TUI "untrusted MCP server — approve?" prompt (project servers are
@@ -659,8 +671,8 @@ export class PixelOfficeClient {
     if (isProtectedFolder(dir)) {
       // …and unbind it (strip the key / binding / autoStartLoop, AutoDev hooks).
       const owners = listAttached().filter((a) => folderKey(a.entry.path) === folderKey(dir))
-      if (owners.length) for (const a of owners) releaseOfficeConnection(dir, a.entry)
-      else releaseOfficeConnection(dir, {})
+      if (owners.length) for (const a of owners) releaseOfficeConnection(dir, a.entry, { stripKeyed: true })
+      else releaseOfficeConnection(dir, {}, { stripKeyed: true })
       return
     }
     try {
@@ -920,6 +932,8 @@ export class PixelOfficeClient {
     const plan = logoutPlan()
     for (const d of plan.deprovision) this.deprovisionDir(d)
     for (const d of plan.purge) {
+      // Never a folder that is / holds / sits in one of the user's own folders.
+      if (deleteBlockedReason(d) !== null) { dbg('purge: kept (user folder)', d); continue }
       try { rmSync(d, { recursive: true, force: true }) } catch { /* best effort */ }
     }
     clearLogoutPending(this._logoutPending)
@@ -2068,7 +2082,8 @@ export class PixelOfficeClient {
         slug: safeSeg(agentSlug || agentId),
         key,
         entry: keylessOfficeEntry(shim, dir),
-        ours: ours?.mcpAdded ? ours.mcpServer : null
+        ours: ours?.mcpAdded ? ours.mcpServer : null,
+        writeMcpJson: ours?.connectSessions !== false
       })
       if (!r.ok) { dbg('ensureAttachedOfficeConnection:', r.error); return { error: r.error } }
       const added = r.status === 'added' || r.status === 'updated'
@@ -2091,15 +2106,9 @@ export class PixelOfficeClient {
    * `.git/info/exclude` — never .gitignore.
    */
   private applyAttachedSettings(dir: string, entry: Pick<CharacterFolderEntry, 'gitExclude'>): void {
-    let fileBrowserSet = false
-    try { fileBrowserSet = Object.prototype.hasOwnProperty.call(JSON.parse(readFileSync(join(dir, '.autodev', 'settings.json'), 'utf8')), 'enableFileBrowser') } catch { /* none yet */ }
-    this.mergeSettings(dir, {
-      attachedFolder: true,
-      gitIgnoreMode: gitIgnoreModeFor(entry),
-      autoStartLoop: false,
-      hooksEnabled: true,
-      ...(fileBrowserSet ? {} : { enableFileBrowser: false })
-    })
+    let cur: Record<string, unknown> = {}
+    try { cur = JSON.parse(readFileSync(join(dir, '.autodev', 'settings.json'), 'utf8')) } catch { /* none yet */ }
+    this.mergeSettings(dir, attachedSettingsPatch(cur, entry))
     ensureGitExclude(dir) // .autodev/ — not optional
   }
 
@@ -2185,7 +2194,7 @@ export class PixelOfficeClient {
       mkdirSync(adir, { recursive: true })
       const sfile = join(adir, 'settings.json')
       let s: Record<string, any> = {}
-      try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object') s = j } catch { /* none/invalid → fresh */ }
+      if (existsSync(sfile)) { try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) s = j; else return } catch { return /* never start fresh over an unreadable settings file */ } }
       if (s.provider === p) return
       s.provider = p
       writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
@@ -2217,7 +2226,7 @@ export class PixelOfficeClient {
       mkdirSync(adir, { recursive: true })
       const sfile = join(adir, 'settings.json')
       let s: Record<string, any> = {}
-      try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object') s = j } catch { /* none/invalid → fresh */ }
+      if (existsSync(sfile)) { try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) s = j; else return } catch { return /* never start fresh over an unreadable settings file */ } }
       if (s[key] === m) return
       s[key] = m
       writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
@@ -2243,7 +2252,7 @@ export class PixelOfficeClient {
       mkdirSync(adir, { recursive: true })
       const sfile = join(adir, 'settings.json')
       let s: Record<string, any> = {}
-      try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object') s = j } catch { /* none/invalid → fresh */ }
+      if (existsSync(sfile)) { try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) s = j; else return } catch { return /* never start fresh over an unreadable settings file */ } }
       if (s.cozempicAutoInit === want) return
       s.cozempicAutoInit = want
       writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
@@ -2267,7 +2276,7 @@ export class PixelOfficeClient {
       mkdirSync(adir, { recursive: true })
       const sfile = join(adir, 'settings.json')
       let s: Record<string, any> = {}
-      try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object') s = j } catch { /* none/invalid → fresh */ }
+      if (existsSync(sfile)) { try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) s = j; else return } catch { return /* never start fresh over an unreadable settings file */ } }
       if ((s.resetSessionEveryNTurns ?? 0) === want) return
       s.resetSessionEveryNTurns = want
       writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
@@ -2295,7 +2304,7 @@ export class PixelOfficeClient {
       mkdirSync(adir, { recursive: true })
       const sfile = join(adir, 'settings.json')
       let s: Record<string, any> = {}
-      try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object') s = j } catch { /* none/invalid → fresh */ }
+      if (existsSync(sfile)) { try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) s = j; else return } catch { return /* never start fresh over an unreadable settings file */ } }
       if (s.skillUpdateEnabled === want) return
       s.skillUpdateEnabled = want
       writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
@@ -2323,7 +2332,7 @@ export class PixelOfficeClient {
       mkdirSync(adir, { recursive: true })
       const sfile = join(adir, 'settings.json')
       let s: Record<string, any> = {}
-      try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object') s = j } catch { /* none/invalid → fresh */ }
+      if (existsSync(sfile)) { try { const j = JSON.parse(readFileSync(sfile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) s = j; else return } catch { return /* never start fresh over an unreadable settings file */ } }
       if (s.mcpUpdateEnabled === want) return
       s.mcpUpdateEnabled = want
       writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
@@ -2347,7 +2356,7 @@ export class PixelOfficeClient {
    * stream. `overrides` maps an agentId → the provider to launch it with.
    */
   async spawnOffice(officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>):
-    Promise<{ ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>; rosterIds: string[] }
+    Promise<{ ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>; rosterIds: string[]; skipped?: Array<{ agentId: string; name: string; reason: string }> }
            | { error: string; online?: string[] }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     if (!officeSlug) return { error: 'Pick an office to spawn.' }
@@ -2364,8 +2373,18 @@ export class PixelOfficeClient {
       // "Connect N more". Restrict the roster to that selection so we never re-spawn
       // an already-connected character. Empty/absent list = the whole office.
       const selection = new Set((overrides ?? []).map((o) => String(o?.agentId)).filter(Boolean))
-      const selected = selection.size ? roster.filter((a) => selection.has(String(a.id))) : roster
-      if (!selected.length) return { error: 'None of the selected characters are in this office.' }
+      const picked = selection.size ? roster.filter((a) => selection.has(String(a.id))) : roster
+      if (!picked.length) return { error: 'None of the selected characters are in this office.' }
+      // A character run by the user's OWN session in its folder ("operated by your
+      // session") never gets an AutoDev loop — that session is the character.
+      const skipped: Array<{ agentId: string; name: string; reason: string }> = []
+      const selected = picked.filter((a) => {
+        const att = characterFolderFor(officeSlug, String(a.id), String(a.slug || a.id))
+        if (!isSessionOperated(att)) return true
+        skipped.push({ agentId: String(a.id), name: String(a.name ?? a.slug ?? a.id), reason: `operated by your own session in ${att!.path}` })
+        return false
+      })
+      if (!selected.length) return { ok: true, agents: [], rosterIds: roster.map((a) => String(a?.id ?? '')).filter(Boolean), skipped }
 
       // BLOCK if any SELECTED character is already online (same online test listAgents
       // uses — WS OR MCP, so a live operate-mode TUI also blocks a double-driving loop
@@ -2442,7 +2461,7 @@ export class PixelOfficeClient {
       // The whole roster as fetched — the hosted-office reconcile's baseline, so only
       // characters added AFTER this spawn auto-start (see hostedOffices.ts).
       const rosterIds = roster.map((a) => String(a?.id ?? '')).filter(Boolean)
-      return { ok: true, agents: out, rosterIds }
+      return { ok: true, agents: out, rosterIds, skipped }
     } catch (e) {
       if ((e as Error)?.message?.includes('expired')) return { error: 'Session expired — reconnect.' }
       dbg('spawnOffice error', e); return { error: String((e as Error)?.message ?? e) }
@@ -2460,6 +2479,9 @@ export class PixelOfficeClient {
     // a `claude --resume <id>` shell command downstream — reject anything that is
     // not a plain token so a hostile filename can't inject shell metacharacters.
     if (!isValidSessionId(sessionId)) return { error: 'Invalid session id.' }
+    // A folder a character is (or was) attached to is the user's: it is connected
+    // only through that character's own (key-less) setup, never a keyed entry here.
+    if (isProtectedFolder(cwd)) return { error: 'That folder is a character’s own folder — connect it from that character’s settings instead.' }
     try {
       const nm = (name || 'session').replace(/[^\w .-]+/g, '').slice(0, 20) || 'session'
       const created = await this.postJson('/api/agents', { name: nm, officeId, avatarIndex: 0, color: '#00d4ff', emoji: '🎬' })
@@ -2748,6 +2770,13 @@ export class PixelOfficeClient {
       if (existsSync(sfile)) {
         try { const p = JSON.parse(readFileSync(sfile, 'utf8')); if (p && typeof p === 'object' && !Array.isArray(p)) s = p; else return { error: `${sfile} isn’t a JSON object — fix it, then try again.` } }
         catch { return { error: `${sfile} isn’t valid JSON — fix it, then try again.` } }
+      }
+      if (own) {
+        // Attached (fail closed): the folder is marked attached IN THE SAME WRITE
+        // that adds the key, and only once git is confirmed to ignore .autodev/.
+        const ex = ensureAutodevExcluded(dir)
+        if ('error' in ex) return { error: ex.error }
+        Object.assign(s, attachedSettingsPatch(s, own.entry))
       }
       s.serverBaseUrl = base
       s.serverApiKey = key

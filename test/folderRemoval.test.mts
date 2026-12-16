@@ -140,3 +140,15 @@ test('forgetCharacter (character deleted / dropped from the roster): untrack + d
   forgetCharacter(w.proj, { tracked: () => true, operating: () => true, untrack: (p) => log2.push(p), detach: () => log2.push('detach') })
   assert.deepEqual(log2, ['detach'])
 })
+
+test('REGRESSION (review D): map missing (no attachments) + a folder outside every root → untracked and kept, never deleted', () => {
+  const w = world()
+  const sub = path.join(w.d, 'mono', 'pkg')
+  fs.mkdirSync(sub, { recursive: true })
+  const d = removalDecision(sub, { roots: [path.join(w.d, 'roots')], attached: [] })
+  assert.equal(d.action, 'untrack')
+  // The CLI's own office root (~/.autodev/offices) counts as AutoDev's when listed.
+  const cliRoot = path.join(w.d, 'home', '.autodev', 'offices')
+  fs.mkdirSync(path.join(cliRoot, 'team', 'alice'), { recursive: true })
+  assert.equal(removalDecision(path.join(cliRoot, 'team', 'alice'), { roots: [w.root, cliRoot], attached: [] }).action, 'delete')
+})

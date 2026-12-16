@@ -427,7 +427,13 @@ export function validateAttachFolder(
   p: string,
   ctx: { home?: string; sensitive?: string[]; knownRoots?: string[] } = {}
 ): { ok: true; path: string } | { ok: false; error: string; hint?: string } {
-  const c = { home: ctx.home ?? homedir(), sensitive: ctx.sensitive ?? sensitiveDirs(), knownRoots: ctx.knownRoots ?? allConfiguredRoots() }
+  const roots = ctx.knownRoots ?? allConfiguredRoots()
+  // Compare against the roots' REAL paths too, so a symlinked root (or a folder
+  // reached through one) can't slip past the "not AutoDev's own folder" rule.
+  const realRoots: string[] = []
+  for (const r of roots) { try { const rr = realpathSync.native(r); if (!samePath(rr, r)) realRoots.push(rr) } catch { /* missing root */ } }
+  const home = ctx.home ?? homedir()
+  const c = { home, sensitive: ctx.sensitive ?? sensitiveDirs(), knownRoots: [...roots, ...realRoots] }
   const why = attachFolderReason(p, c)
   if (why) return { ok: false, ...why }
   const norm = nodePath.resolve(stripLongPrefix(String(p).trim()))

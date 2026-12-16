@@ -33,6 +33,7 @@
 import * as nodePath from 'path'
 import { homedir } from 'os'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, statSync, unlinkSync, copyFileSync } from 'fs'
+import { execFileSync } from 'child_process'
 
 export type PathMod = typeof nodePath.posix
 const HOST_PATH: PathMod = nodePath as unknown as PathMod
@@ -53,6 +54,15 @@ export interface CharacterFolderEntry {
   mcpAdded?: boolean
   /** True when AutoDev added it to `.claude/settings.local.json` enabledMcpjsonServers. */
   mcpTrustAdded?: boolean
+  /**
+   * Who runs the character here: 'session' = the user's own agent session in
+   * this folder (via the key-less `.mcp.json` entry) — no AutoDev loop is
+   * started for it (app + `autodev office`); 'loop' = an AutoDev loop (default).
+   */
+  mode?: 'session' | 'loop'
+  /** Put the key-less `pixel-office-<slug>` entry in the folder's (untracked)
+   *  `.mcp.json` so Claude sessions there connect as the character (default true). */
+  connectSessions?: boolean
 }
 
 export interface CharacterFoldersFile {
@@ -131,6 +141,8 @@ function parseCharacterFolders(file: string): CharacterFoldersFile {
       if (typeof x.mcpServer === 'string') entry.mcpServer = x.mcpServer
       if (typeof x.mcpAdded === 'boolean') entry.mcpAdded = x.mcpAdded
       if (typeof x.mcpTrustAdded === 'boolean') entry.mcpTrustAdded = x.mcpTrustAdded
+      if (x.mode === 'session' || x.mode === 'loop') entry.mode = x.mode
+      if (typeof x.connectSessions === 'boolean') entry.connectSessions = x.connectSessions
       ;(out.offices[key] ??= {})[id] = entry
     }
   }
@@ -202,7 +214,7 @@ export function characterFolderFor(officeSlug: string, agentId: string | undefin
 /** Point a character at `dir` (already validated by the caller). */
 export function setCharacterFolder(
   officeSlug: string, agent: { id: string; slug?: string; name?: string }, dir: string,
-  opts: { gitExclude?: boolean; now?: Date } = {}, file: string = characterFoldersPath()
+  opts: { gitExclude?: boolean; now?: Date; mode?: 'session' | 'loop'; connectSessions?: boolean } = {}, file: string = characterFoldersPath()
 ): CharacterFolderEntry {
   const id = String(agent.id ?? '').trim()
   const office = officeKey(officeSlug)
@@ -217,6 +229,8 @@ export function setCharacterFolder(
     ...(agent.name ? { name: String(agent.name) } : {}),
     gitExclude: opts.gitExclude !== false,
     attachedAt: (opts.now ?? new Date()).toISOString(),
+    mode: opts.mode ?? (samePlace ? prev.mode : undefined) ?? 'loop',
+    connectSessions: opts.connectSessions ?? (samePlace ? prev.connectSessions : undefined) ?? true,
     // Same folder again (e.g. the git choice changed): keep what we know about its
     // office connection, so a later detach still removes only what we added.
     ...(samePlace && prev.mcpServer ? { mcpServer: prev.mcpServer, mcpAdded: prev.mcpAdded, mcpTrustAdded: prev.mcpTrustAdded } : {})
@@ -273,6 +287,11 @@ export function clearOfficeFolders(officeSlug: string, file: string = characterF
 function release(data: CharacterFoldersFile, p: string): void {
   const list = data.released ?? (data.released = [])
   if (!list.some((x) => folderKey(x) === folderKey(p))) list.push(p)
+}
+
+/** True when this character is run by the user's own session (no AutoDev loop). */
+export function isSessionOperated(e: Pick<CharacterFolderEntry, 'mode'> | null | undefined): boolean {
+  return e?.mode === 'session'
 }
 
 /** Every mapping, flattened. */
@@ -345,40 +364,65 @@ export function deleteBlockedReason(p: string, attached: string[] | null = null,
  */
 export const ATTACHED_EXCLUDE_ENTRIES: readonly string[] = ['.autodev/']
 
-/** `info/exclude` of the repo whose work tree is `root` (handles a `.git` FILE —
- *  worktree/submodule, `commondir` for linked worktrees); null when not a repo. */
-export function gitExcludeFile(root: string): string | null {
-  const dotGit = nodePath.join(root, '.git')
-  let isDir: boolean
-  try { isDir = statSync(dotGit).isDirectory() } catch { return null }
-  let gitDir = dotGit
-  if (!isDir) {
-    let txt = ''
-    try { txt = readFileSync(dotGit, 'utf8') } catch { return null }
-    const m = txt.match(/^gitdir:\s*(.+)\s*$/m)
-    if (!m) return null
-    gitDir = nodePath.resolve(root, m[1].trim())
-    try {
-      const common = readFileSync(nodePath.join(gitDir, 'commondir'), 'utf8').trim()
-      if (common) gitDir = nodePath.resolve(gitDir, common)
-    } catch { /* not a linked worktree */ }
+export type GitRepoInfo =
+  | { kind: 'none' }
+  | { kind: 'repo'; commonDir: string; prefix: string }
+  | { kind: 'unknown'; why: string }
+
+/**
+ * The git repository `dir` lives in — the folder may be a package INSIDE a parent
+ * repo (monorepo), a linked worktree or a submodule, so git itself decides
+ * (`git rev-parse --git-common-dir --show-prefix`). 'unknown' = there is a `.git`
+ * above but git couldn't answer (not installed / broken): callers fail closed.
+ */
+export function gitRepoOf(dir: string): GitRepoInfo {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--git-common-dir', '--show-prefix'], { cwd: dir, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+    const [common, prefix = ''] = out.replace(/\r/g, '').split('\n')
+    if (!common) return { kind: 'unknown', why: 'git gave no repository path' }
+    return { kind: 'repo', commonDir: nodePath.resolve(dir, common.trim()), prefix: prefix.trim() }
+  } catch (e) {
+    const err = e as { status?: number | null; code?: string }
+    if (err.status === 128 && !hasDotGitAbove(dir)) return { kind: 'none' }
+    return { kind: 'unknown', why: err.code === 'ENOENT' ? 'git isn’t installed' : 'git couldn’t read the repository' }
   }
-  try { if (!statSync(gitDir).isDirectory()) return null } catch { return null }
-  return nodePath.join(gitDir, 'info', 'exclude')
+}
+function hasDotGitAbove(dir: string): boolean {
+  let cur = nodePath.resolve(dir)
+  for (;;) {
+    if (existsSync(nodePath.join(cur, '.git'))) return true
+    const up = nodePath.dirname(cur)
+    if (up === cur) return false
+    cur = up
+  }
 }
 
-export function isGitRepo(dir: string): boolean { return gitExcludeFile(dir) !== null }
+/** `info/exclude` of the repo `root` lives in; null when not in a repo. */
+export function gitExcludeFile(root: string): string | null {
+  const g = gitRepoOf(root)
+  return g.kind === 'repo' ? nodePath.join(g.commonDir, 'info', 'exclude') : null
+}
 
-/** Append missing entries to `.git/info/exclude` (git-internal; creates `info/`).
- *  Returns what was added; [] for a non-repo. Never throws. */
+export function isGitRepo(dir: string): boolean { return gitRepoOf(dir).kind === 'repo' }
+
+/** The exclude line for `entry` relative to the repo root (anchored, so a package
+ *  folder's `.autodev/` is excluded exactly, not every `.autodev/` in the repo). */
+function excludeLine(prefix: string, entry: string): string {
+  return prefix ? `/${prefix.replace(/\\/g, '/').replace(/\/?$/, '/')}${entry}` : entry
+}
+
+/** Append missing entries to the repo's `info/exclude` (git-internal; creates
+ *  `info/`). Returns what was added; [] for a non-repo. Never throws. */
 export function ensureGitExclude(root: string, entries: readonly string[] = ATTACHED_EXCLUDE_ENTRIES): string[] {
-  const file = gitExcludeFile(root)
-  if (!file) return []
+  const g = gitRepoOf(root)
+  if (g.kind !== 'repo') return []
+  const file = nodePath.join(g.commonDir, 'info', 'exclude')
   try {
     let content = existsSync(file) ? readFileSync(file, 'utf8') : ''
-    const norm = (s: string): string => s.trim().replace(/^\//, '').replace(/\/$/, '')
+    const norm = (x: string): string => x.trim().replace(/\/$/, '')
     const present = new Set(content.split(/\r?\n/).map(norm).filter(Boolean))
-    const missing = entries.filter((e) => { const k = norm(e); if (present.has(k)) return false; present.add(k); return true })
+    const lines = entries.map((e) => excludeLine(g.prefix, e))
+    const missing = lines.filter((l) => { const k = norm(l); if (present.has(k)) return false; present.add(k); return true })
     if (!missing.length) return []
     if (content.length > 0 && !content.endsWith('\n')) content += '\n'
     if (!content) content = '# AutoDev (kept out of git without editing .gitignore)\n'
@@ -386,6 +430,31 @@ export function ensureGitExclude(root: string, entries: readonly string[] = ATTA
     writeFileSync(file, content + missing.join('\n') + '\n', 'utf8')
     return missing
   } catch { return [] }
+}
+
+/**
+ * Is `<root>/.autodev/` really ignored by git now? true for a folder outside any
+ * repo; false when git can't confirm (unknown repo, check failed). Attach and
+ * bind refuse to write the office key unless this is true.
+ */
+export function gitExcludeConfirmed(root: string): boolean {
+  const g = gitRepoOf(root)
+  if (g.kind === 'none') return true
+  if (g.kind === 'unknown') return false
+  try {
+    execFileSync('git', ['check-ignore', '-q', '--no-index', '--', nodePath.join('.autodev', 'settings.json')], { cwd: root, stdio: 'ignore', timeout: 5000, windowsHide: true })
+    return true
+  } catch { return false }
+}
+
+/** Ensure + confirm (see gitExcludeConfirmed), with a plain-words error. */
+export function ensureAutodevExcluded(root: string): { ok: true } | { error: string } {
+  ensureGitExclude(root)
+  if (gitExcludeConfirmed(root)) return { ok: true }
+  const g = gitRepoOf(root)
+  return { error: g.kind === 'unknown'
+    ? `AutoDev can’t check git for this folder (${g.why}), so it can’t keep the character’s office key out of git.`
+    : 'AutoDev couldn’t confirm that git ignores its .autodev folder here, so it won’t put the character’s office key in this folder.' }
 }
 
 /** The CLI setting that matches an attached folder's git choice

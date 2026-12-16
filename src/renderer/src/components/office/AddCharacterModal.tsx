@@ -97,6 +97,8 @@ export function AddCharacterModal({
   // e.g. the folder a Claude Code already running in VS Code is working in.
   const [folder, setFolder] = useState<FolderChoice>({ kind: 'default' })
   const [folderOk, setFolderOk] = useState(true)
+  const [connectSessions, setConnectSessions] = useState(true)
+  const [runLoop, setRunLoop] = useState(true)
 
   // Seed a fresh, distinct-looking character ONCE per open (rotate face/hue by count)
   // and seed the model from the house default for the initial family. Guarded by a
@@ -144,6 +146,8 @@ export function AddCharacterModal({
     setTeamCount(3)
     setFolder({ kind: 'default' })
     setFolderOk(true)
+    setConnectSessions(true)
+    setRunLoop(true)
     setBusy(false)
     setStatus('')
   }, [open, existingCount, defaults])
@@ -197,7 +201,7 @@ export function AddCharacterModal({
       }
       // Its folder: an existing one the user picked (applies from its first start).
       if (folder.kind === 'folder') {
-        const f = await window.api.characterFolderSet(officeSlug, { id: created.id, slug: String(created.slug ?? ''), name: nm }, folder.path)
+        const f = await window.api.characterFolderSet(officeSlug, { id: created.id, slug: String(created.slug ?? ''), name: nm }, folder.path, { mode: runLoop ? 'loop' : 'session', connectSessions })
         if ('error' in f) actions.toast(`${nm} was added, but couldn’t use that folder — ${f.error} Change it in the character’s settings.`, true)
         else if (f.connection?.status === 'error') actions.toast(`${nm} works in ${f.path}, but its office connection isn’t set up yet — ${f.connection.message}`, true)
         else if (f.connection) actions.toast(`${nm} works in ${f.path}. ${f.connection.message}`)
@@ -402,6 +406,11 @@ export function AddCharacterModal({
           onAgentPicked={(fam) => { if (fam && fam !== family) onFamily(fam) }}
           onValidity={setFolderOk}
           disabled={busy}
+          characterName={name.trim()}
+          connectSessions={connectSessions}
+          onConnectSessions={setConnectSessions}
+          runLoop={runLoop}
+          onRunLoop={setRunLoop}
         />
       </div>
 
