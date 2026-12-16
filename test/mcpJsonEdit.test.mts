@@ -199,11 +199,11 @@ test('REGRESSION (review A): package folder inside a repo whose .mcp.json there 
   assert.equal(fs.readFileSync(path.join(sub, '.mcp.json'), 'utf8'), before)
 })
 
-test('REGRESSION (review B / item 4): sign-out strips AutoDev\'s KEYED bridge entries even with no mapping; the user\'s http entry stays', () => {
+test('REGRESSION (review B / item 4): detach + sign-out strip AutoDev\'s KEYED bridge entries even with no mapping; the user\'s http entry stays', () => {
   const d = fresh()
   const keyed = { command: 'autodev', args: ['mcp-operate', '--key', MY_KEY, '--url', 'https://x'] }
   fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office': keyed, 'pixel-office-ceo': USER_FILE.mcpServers['pixel-office-claude-ceo-f38e3'], 'my-db': { command: 'db' } } }, null, 2))
-  releaseOfficeConnection(d, {}, { stripKeyed: true })
+  releaseOfficeConnection(d, {}) // exactly the review repro: detach defaults to stripping keyed AutoDev entries
   const text = fs.readFileSync(path.join(d, '.mcp.json'), 'utf8')
   assert.ok(!text.includes(MY_KEY), 'keyed AutoDev bridge entry gone')
   assert.deepEqual(Object.keys(JSON.parse(text).mcpServers), ['pixel-office-ceo', 'my-db'])

@@ -304,7 +304,7 @@ export function stripAutodevHooks(file: string): { removed: number } | { error: 
 /** Files AutoDev creates under `.autodev/` in an attached folder that copy the
  *  user's MCP config (env / headers) or the office connection — removed on detach. */
 export const ATTACHED_GENERATED = [
-  'office-mcp.json', 'claude-mcp.json', 'claude-settings.json', 'copilot-mcp.json', 'mcp-remote.json', 'opencode', 'claude', 'SKILLS.md'
+  'office-mcp.json', 'claude-mcp.json', 'claude-settings.json', 'copilot-mcp.json', 'mcp-remote.json', 'opencode', 'opencode-acp.json', 'claude', 'SKILLS.md', 'session-bridge.json'
 ]
 
 /** AutoDev's own KEYED bridge entry (`… mcp-operate … --key <k>`) — written by older
@@ -328,8 +328,8 @@ const BINDING_KEYS = ['wsUrl', 'serverBaseUrl', 'serverApiKey', 'webhookSlug', '
 export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean }, opts: { unbind?: boolean; stripKeyed?: boolean } = {}): { removed: boolean; errors: string[] } {
   const errors: string[] = []
   let removed = false
-  if (opts.stripKeyed) {
-    // Sign-out: no AutoDev bridge entry carrying a key may survive here, whoever
+  if (opts.stripKeyed ?? opts.unbind !== false) {
+    // Detach / sign-out: no AutoDev bridge entry carrying a key may survive here, whoever
     // wrote it (older versions, connectSession, a map we can't read).
     const mf = nodePath.join(dir, '.mcp.json')
     const p = parseMcpText(readOrNull(mf))
