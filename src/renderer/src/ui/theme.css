@@ -586,6 +586,19 @@
 .ad-modal-close { transition: background .1s ease, color .1s ease; }
 .ad-modal-close:hover { background: var(--bg-hover); color: var(--tx-hi); }
 
+/* Menu rows (ContextMenu). A quiet hover fill, and the same fill plus an accent
+ * hairline for keyboard focus (inset, so a scrolling menu never clips the ring).
+ * Destructive rows tint red. The highlighted primary row sets its own fill inline. */
+.ad-menuitem { background: transparent; transition: background .1s ease; }
+.ad-menuitem:not(:disabled):hover { background: var(--bg-hover); }
+.ad-menuitem:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--bd-accent);
+}
+.ad-menuitem-danger:not(:disabled):hover,
+.ad-menuitem-danger:focus-visible { background: var(--st-error-soft); }
+
 /*
  * =============================================================================
  * STATE-DRIVEN MOTION — "motion communicates state" (beautifui.dev).

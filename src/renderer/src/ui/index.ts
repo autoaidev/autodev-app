@@ -46,6 +46,9 @@ export type { ToolbarProps } from './Toolbar'
 export { ContextMenu } from './ContextMenu'
 export type { ContextMenuProps, ContextMenuItem, ContextMenuEntry } from './ContextMenu'
 
+export { FloatingMenu, MenuButton } from './FloatingMenu'
+export type { FloatingMenuProps, MenuButtonProps } from './FloatingMenu'
+
 export { ErrorBoundary } from './ErrorBoundary'
 export type { ErrorBoundaryProps } from './ErrorBoundary'
 

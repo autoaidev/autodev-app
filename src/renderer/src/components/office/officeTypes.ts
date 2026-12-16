@@ -28,6 +28,8 @@ export interface OfficeAgent {
   avatarUrl?: string
   /** True when this character is the office's team leader. */
   isLeader?: boolean
+  /** The character's role in the team (e.g. "Backend engineer"), when the office has one. */
+  role?: string
 }
 
 /**

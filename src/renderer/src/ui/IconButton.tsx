@@ -20,7 +20,7 @@ export interface IconButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLBut
   children?: React.ReactNode
 }
 
-export function IconButton({
+export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton({
   label,
   icon,
   size = 24,
@@ -32,9 +32,10 @@ export function IconButton({
   type,
   children,
   ...rest
-}: IconButtonProps): React.JSX.Element {
+}, ref): React.JSX.Element {
   return (
     <button
+      ref={ref}
       type={type ?? 'button'}
       title={label}
       aria-label={label}
@@ -60,6 +61,6 @@ export function IconButton({
       {children ?? (icon && <Icon name={icon} size={iconSize} color={iconColor} />)}
     </button>
   )
-}
+})
 
 export default IconButton

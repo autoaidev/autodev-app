@@ -101,6 +101,8 @@ export interface OfficeAgent {
   avatarUrl?: string
   /** True when this character is the office's team leader (rows carry `isLeader`). */
   isLeader?: boolean
+  /** The character's role in the team (agents.role, e.g. "Backend engineer"). */
+  role?: string
 }
 
 /** One row of an agent's in-office conversation, normalized from the office
@@ -1348,7 +1350,8 @@ export class PixelOfficeClient {
         // The pixel-art sprite (CSP-safe data: URI, one shared string per sheet) for
         // office-bound local agents in main; the renderer IPC swaps it for its index.
         avatarUrl: await this.spriteDataUrl(avatarIndex),
-        isLeader: a.isLeader === true
+        isLeader: a.isLeader === true,
+        role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined
       })
     }
     return { agents, wellFormed }

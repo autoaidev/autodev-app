@@ -1,12 +1,16 @@
 import React from 'react'
 import { Icon, IconName } from './Icon'
+import { nextMenuIndex } from '../lib/menuPlacement'
 
 /**
  * ContextMenu — the floating right-click agent menu (2a). Items carry an
  * optional icon, a right-aligned mono keyboard hint, and a `danger` flag; a
  * `{ separator: true }` entry draws the divider. Positioning is the caller's
- * job (pass absolute left/top via `style`); pass `onClose` to render a
- * click-away backdrop that dismisses the menu.
+ * job (pass absolute left/top via `style`, or use FloatingMenu / MenuButton,
+ * which portal it and flip it to stay on screen); pass `onClose` to render a
+ * click-away backdrop that dismisses the menu (`backdrop={false}` when the
+ * caller handles outside clicks itself). Arrow keys / Home / End move between
+ * items.
  */
 export interface ContextMenuItem {
   label: string
@@ -30,6 +34,8 @@ export interface ContextMenuProps extends React.HTMLAttributes<HTMLDivElement> {
   header?: string
   /** click-away handler; when set a transparent backdrop is rendered */
   onClose?: () => void
+  /** Render the click-away backdrop when `onClose` is set (default true). */
+  backdrop?: boolean
 }
 
 function isSeparator(e: ContextMenuEntry): e is { separator: true } {
@@ -40,14 +46,28 @@ export function ContextMenu({
   items,
   header,
   onClose,
+  backdrop = true,
   className,
   style,
+  onKeyDown,
   ...rest
 }: ContextMenuProps): React.JSX.Element {
+  // Arrow keys / Home / End move focus between the enabled items (wrapping).
+  const onMenuKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    onKeyDown?.(e)
+    if (e.defaultPrevented) return
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+    const list = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')]
+    const i = nextMenuIndex(list.indexOf(document.activeElement as HTMLButtonElement), list.length, e.key)
+    if (i < 0) return
+    e.preventDefault()
+    list[i].focus()
+  }
   const menu = (
     <div
       role="menu"
       className={className}
+      onKeyDown={onMenuKey}
       style={{
         // Above the Toast/CliBanner (~1000) so an open menu is never painted
         // over, but below Modal (2000). Stacking: Modal > ContextMenu > Toast/Banner.
@@ -92,6 +112,7 @@ export function ContextMenu({
             key={it.label}
             type="button"
             role="menuitem"
+            className={it.danger ? 'ad-menuitem ad-menuitem-danger' : 'ad-menuitem'}
             disabled={it.disabled}
             onClick={() => {
               if (it.disabled) return
@@ -107,7 +128,9 @@ export function ContextMenu({
               padding: '9px 12px',
               borderRadius: 'var(--r-chip)',
               border: 'none',
-              background: it.active ? 'var(--bg-accent-soft)' : 'transparent',
+              // Rest / hover / keyboard-focus fills live in theme.css (.ad-menuitem);
+              // only the highlighted primary row sets one inline.
+              background: it.active ? 'var(--bg-accent-soft)' : undefined,
               color: it.danger
                 ? 'var(--st-error)'
                 : it.active
@@ -126,7 +149,7 @@ export function ContextMenu({
                 color={it.iconColor ?? (it.danger ? 'var(--st-error)' : 'var(--tx-4)')}
               />
             )}
-            <span style={{ flex: 1, minWidth: 0 }}>{it.label}</span>
+            <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap' }}>{it.label}</span>
             {it.kbd && (
               <span
                 style={{
@@ -145,7 +168,7 @@ export function ContextMenu({
     </div>
   )
 
-  if (!onClose) return menu
+  if (!onClose || !backdrop) return menu
 
   return (
     <>

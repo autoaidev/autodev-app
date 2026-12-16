@@ -22,7 +22,8 @@ export function agentEqual(a: OfficeAgent, b: OfficeAgent): boolean {
     a.color === b.color &&
     a.emoji === b.emoji &&
     a.avatarIndex === b.avatarIndex &&
-    !!a.isLeader === !!b.isLeader
+    !!a.isLeader === !!b.isLeader &&
+    (a.role ?? '') === (b.role ?? '')
   )
 }
 /** Keep each unchanged character's PREVIOUS object, so a poll where one character

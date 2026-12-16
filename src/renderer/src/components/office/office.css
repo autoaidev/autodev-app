@@ -1,0 +1,144 @@
+/*
+ * Office character card + agents table — the hover / focus / responsive bits that
+ * inline styles can't express. Colours come only from the tokens in ui/theme.css.
+ */
+
+/* ── Card ─────────────────────────────────────────────────────────────────── */
+/* Each card is a size container, so a narrow card swaps "Connect & operate" for
+   "Connect" instead of wrapping its action row. */
+.ad-cc { container: cc / inline-size; }
+/* Offline: the content dims (its provider hue still reads); the footer's
+   Connect button stays at full strength — it's the thing to press. */
+.ad-cc.is-offline > :not(.ad-cc-foot) { opacity: .74; }
+
+/* Main action (Connect & operate / Operate / Watch / Console): matches the 28px
+   icon buttons beside it. Hover is a soft accent wash. */
+.ad-cta { min-height: 28px; }
+.ad-cta:not(:disabled):hover {
+  background: var(--bg-accent-soft) !important;
+  border-color: var(--bd-accent) !important;
+}
+.ad-cta-short { display: none; }
+@container cc (max-width: 209px) {
+  .ad-cta-long { display: none; }
+  .ad-cta-short { display: inline; }
+}
+/* "not managed here" next to Watch only when there's room for both + the icons. */
+@container cc (max-width: 261px) {
+  .ad-cta-elsewhere { display: none !important; }
+}
+
+/* Secondary icon buttons (pin, settings, ⋯): a quiet hover so they read as live. */
+.ad-iconbtn:not(:disabled):hover { background: var(--bg-hover) !important; border-color: var(--bd-strong) !important; }
+
+/* ── Agents table ─────────────────────────────────────────────────────────── */
+.ad-at {
+  width: 100%;
+  /* Fixed layout so long names / paths / tasks truncate instead of widening their
+     column. Below the min width the wrapper scrolls sideways, never the page. */
+  table-layout: fixed;
+  min-width: 860px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: var(--font-sans);
+  font-size: var(--fs-meta);
+  color: var(--tx-2);
+}
+.ad-at th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-stage);
+  text-align: left;
+  padding: 0 8px;
+  height: 34px;
+  border-bottom: 1px solid var(--bd-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-weight: 500;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--tx-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ad-at td {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--bd-row);
+  vertical-align: middle;
+}
+.ad-at th:first-child, .ad-at td:first-child { padding-left: 14px; }
+.ad-at th:last-child, .ad-at td:last-child { padding-right: 14px; }
+
+/* Sortable header: the whole label is the button. */
+.ad-at-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--r-tiny);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.ad-at-sort:hover { background: var(--bg-hover); color: var(--tx-2); }
+.ad-at-sort[data-active] { color: var(--tx-hi); }
+.ad-at-sort .ad-at-sort-ico { opacity: .3; transition: transform .12s ease, opacity .12s ease; }
+.ad-at-sort:hover .ad-at-sort-ico { opacity: .7; }
+.ad-at-sort[data-active] .ad-at-sort-ico { opacity: 1; }
+.ad-at-sort[data-dir="asc"] .ad-at-sort-ico { transform: rotate(180deg); }
+
+.ad-at-row { cursor: pointer; }
+/* Row tints are background IMAGES, so the sticky Actions cell can keep an opaque
+   background COLOUR underneath (the columns scrolling past never show through). */
+.ad-at-row:hover > td { background-image: linear-gradient(var(--bg-hover), var(--bg-hover)); }
+.ad-at-row.is-leader > td { background-image: linear-gradient(var(--leader-wash), var(--leader-wash)); }
+.ad-at-row.is-leader:hover > td { background-image: linear-gradient(var(--bg-hover), var(--bg-hover)), linear-gradient(var(--leader-wash), var(--leader-wash)); }
+.ad-at-row.is-selected > td,
+.ad-at-row.is-selected:hover > td { background-image: linear-gradient(var(--bg-selected), var(--bg-selected)); }
+.ad-at-row.is-offline .ad-at-dim { opacity: .74; }
+.ad-at-row.is-selected > td:first-child { box-shadow: inset var(--spine-w) 0 0 var(--accent); }
+
+/* Actions stay pinned to the right edge while the other columns scroll sideways. */
+.ad-at .ad-at-sticky-r {
+  position: sticky;
+  right: 0;
+  background-color: var(--surface-stage);
+  box-shadow: inset 1px 0 0 var(--bd-row);
+}
+.ad-at th.ad-at-sticky-r { z-index: 3; }
+.ad-at-row:focus-visible { outline: none; }
+.ad-at-row:focus-visible > td {
+  box-shadow: inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent);
+}
+.ad-at-row:focus-visible > td:first-child { box-shadow: inset 2px 0 0 var(--accent), inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent); }
+.ad-at-row:focus-visible > td:last-child { box-shadow: inset -2px 0 0 var(--accent), inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent); }
+
+.ad-at-trunc { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ad-at-mono { font-family: var(--font-mono); font-size: var(--fs-tiny); }
+.ad-at-muted { color: var(--tx-ghost); }
+
+.ad-at-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border: none;
+  border-radius: var(--r-tiny);
+  background: transparent;
+  color: var(--tx-3);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.ad-at-link:hover { background: var(--bg-hover); color: var(--tx-hi); }

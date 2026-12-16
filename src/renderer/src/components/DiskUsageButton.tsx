@@ -211,7 +211,7 @@ const stop = (e: React.SyntheticEvent): void => e.stopPropagation()
  * Outside click and Escape close it. Events are stopped so a click inside never
  * reaches the card underneath (React bubbles through portals).
  */
-function DiskUsagePopover({
+export function DiskUsagePopover({
   du, anchorRef, title, onClose
 }: {
   du: DiskUsage

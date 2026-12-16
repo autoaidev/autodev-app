@@ -1,23 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { memoRow } from '@renderer/lib/stableMemo'
-import { StatusPill, Chip, AgentAvatar, IconButton, Icon, ContextMenu, LeaderBadge } from '@renderer/ui'
-import type { StatusVariant } from '@renderer/ui'
+import { StatusPill, Chip, AgentAvatar, IconButton, LeaderBadge } from '@renderer/ui'
 import { stateColor } from '@renderer/services/model'
 import { isWindowActive } from '@renderer/services/windowFocus'
 import { providerAccent } from '@renderer/services/identity'
 import { runModeLabel } from '@renderer/lib/providers'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
-import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
-import { useDiskUsage, DiskUsageIconButton } from '@renderer/components/DiskUsageButton'
 import type { DiskUsageResult } from '@renderer/lib/workspace'
 import { OfficeAgent, tickFor } from './officeTypes'
+import { characterStatus } from './agentTableModel'
+import { CharacterPrimaryAction, CharacterMoreMenu, ACTION_ICON_SIZE, ACTION_GLYPH_SIZE } from './CharacterActions'
 
 /**
  * CharacterCard — one tile in the 4-col character grid (2c).
  *
  * Connected: avatar tile + name + provider mono + status dot + activity subtitle.
- * Disconnected: dashed avatar border, dimmed, with a blue "Connect & operate" CTA.
+ * Disconnected: dashed avatar border, dimmed, with a "Connect & operate" button.
  * Selected + connected: inset accent ring.
+ *
+ * Actions live in ONE footer row: the main action on the left (Connect & operate /
+ * Stop + Restart / Watch), two quiet icons on the right (pin · ⋯). Settings,
+ * events, Open folder, Folder size, the leader switch, Rename and Delete sit in
+ * the ⋯ menu (characterMenu — the same list the agents table shows).
  */
 
 /**
@@ -162,8 +166,6 @@ function elapsedSince(since?: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
-const noDiskUsage = async (): Promise<{ error: string }> => ({ error: 'Not available' })
-
 function CharacterCardView({
   agent,
   selected,
@@ -220,13 +222,7 @@ function CharacterCardView({
   // A re-auth pause is a "needs you" state even when the office presence heuristic
   // (tickFor) hasn't caught it — surface it as the same amber NEEDS YOU.
   const needsYou = tick === 'needs-you' || needsAuth
-  const status: { variant: StatusVariant; label: string } = !connected
-    ? { variant: 'neutral', label: 'OFFLINE' }
-    : needsYou
-      ? { variant: 'warn', label: needsAuth ? 'SIGN IN' : 'NEEDS YOU' }
-      : working
-        ? { variant: 'good', label: 'WORKING' }
-        : { variant: 'good', label: 'LIVE' }
+  const status = characterStatus({ online: connected, needsYou, needsAuth, working })
   // The working activity line: a real narration if we have one, else "Working…"
   // plus elapsed-since-started — never a fabricated task. Truncated to one line by
   // the container's ellipsis.
@@ -257,41 +253,18 @@ function CharacterCardView({
   }, [showAgo])
   const idleAgo = showAgo ? agoLabel(lastActivity) : ''
 
-  // On-demand disk usage of this character's folder. Nothing is measured until the
-  // user clicks; the breakdown floats in a popover, so the card never grows.
-  const disk = useDiskUsage(onDiskUsage ?? noDiskUsage, undefined, onResolveDir)
-
-  // ── ⋯ "More actions" menu (Rename / Delete) ──────────────────────────────
-  // Shown whenever at least one management action is wired (the office is one the
-  // user owns/operates — the app only ever lists owned offices, and the backend
-  // DELETE/PATCH routes are owner-scoped). Anchored with fixed coords off the
-  // button rect so it floats over the (overflow:auto) grid instead of being
-  // clipped. Escape closes and focus lands on the first item on open.
-  const leaderItem = agent.isLeader
-    ? (onRemoveLeader ? { label: 'Remove as leader', icon: 'star' as const, onClick: () => onRemoveLeader() } : null)
-    : (onMakeLeader ? { label: 'Make team leader', icon: 'star' as const, iconColor: 'var(--leader)', onClick: () => onMakeLeader() } : null)
-  const showMore = !!(onRename || onDelete || leaderItem)
-  const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null)
-  const menuWrapRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (!menuPos) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') { e.stopPropagation(); setMenuPos(null) }
-    }
-    window.addEventListener('keydown', onKey, true)
-    const t = setTimeout(() => {
-      menuWrapRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
-    }, 0)
-    return () => { window.removeEventListener('keydown', onKey, true); clearTimeout(t) }
-  }, [menuPos])
-
   return (
     <div
       onClick={onSelect}
       role="button"
       aria-pressed={selected}
       tabIndex={0}
+      // Offline dims the content (office.css), never the footer's Connect button.
+      className={connected ? 'ad-cc' : 'ad-cc is-offline'}
       onKeyDown={(e) => {
+        // Only keys aimed at the card itself — Enter on a footer button must
+        // activate that button, not also select the card.
+        if (e.target !== e.currentTarget) return
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           onSelect()
@@ -317,18 +290,13 @@ function CharacterCardView({
         ]
           .filter(Boolean)
           .join(', '),
-        // Offline is dimmed, but far less than before so its provider hue still reads.
-        opacity: connected ? 1 : 0.74,
         cursor: 'pointer',
         minWidth: 0
       }}
     >
-      {/* HEADER — split into TWO rows so the action icons can't squeeze the name
-          off the card (F3): ROW 1 is identity (checkbox · avatar · name — the name
-          owns the whole row and truncates cleanly only when genuinely too long);
-          ROW 2 is the action controls (events · folder · settings · ⋯). */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+      {/* IDENTITY — checkbox · avatar · name · ★ Leader. Nothing else shares this
+          row, so the name only truncates when it is genuinely too long. */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         {selectable && (
           <input
             type="checkbox"
@@ -375,97 +343,7 @@ function CharacterCardView({
         </div>
         {/* After the name (flex:none) so a long name truncates but the badge never does. */}
         {agent.isLeader && <LeaderBadge />}
-        </div>
-        {/* ROW 2 — action controls on their own row so ROW 1's name is never clipped. */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-        {/* PIN / favourite star — client-side per-user preference. Filled accent when
-            pinned (which also lifts the card to the top of the grid), hollow outline
-            when not. stopPropagation so toggling the pin never selects the card. */}
-        {onTogglePin && (
-          <IconButton
-            label={pinned ? `Unpin ${agent.name}` : `Pin ${agent.name} to top`}
-            icon={pinned ? 'star-fill' : 'star'}
-            size={22}
-            iconSize={13}
-            active={pinned}
-            iconColor={pinned ? 'var(--accent)' : undefined}
-            onClick={(e) => {
-              e.stopPropagation()
-              onTogglePin()
-            }}
-          />
-        )}
-        {onOpenEvents && (
-          <IconButton
-            label={`Events for ${agent.name}`}
-            icon="bolt"
-            size={22}
-            iconSize={12}
-            onClick={(e) => {
-              e.stopPropagation()
-              onOpenEvents()
-            }}
-          />
-        )}
-        {onOpenFolder && (
-          <IconButton
-            label="Open folder"
-            icon="folder"
-            size={22}
-            iconSize={12}
-            onClick={(e) => {
-              e.stopPropagation()
-              onOpenFolder()
-            }}
-          />
-        )}
-        {onDiskUsage && <DiskUsageIconButton du={disk} name={agent.name} />}
-        {onSettings && (
-          <IconButton
-            label={`Settings for ${agent.name}`}
-            icon="gear"
-            size={22}
-            iconSize={12}
-            onClick={(e) => {
-              e.stopPropagation()
-              onSettings()
-            }}
-          />
-        )}
-        {showMore && (
-          <IconButton
-            label={`More actions for ${agent.name}`}
-            icon="more"
-            size={22}
-            iconSize={12}
-            active={!!menuPos}
-            onClick={(e) => {
-              e.stopPropagation()
-              const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-              setMenuPos((p) => (p ? null : { top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) }))
-            }}
-          />
-        )}
-        </div>
       </div>
-
-      {/* ⋯ menu — Rename / Delete. Floating (fixed) so it isn't clipped by the
-          grid's overflow; clicks/keys are kept from bubbling to the card's
-          select handler. */}
-      {showMore && menuPos && (
-        <div ref={menuWrapRef} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-          <ContextMenu
-            onClose={() => setMenuPos(null)}
-            style={{ position: 'fixed', top: menuPos.top, right: menuPos.right, minWidth: 180 }}
-            header={agent.isLeader && leaderItem ? 'Team leader ★' : undefined}
-            items={[
-              ...(leaderItem ? [leaderItem, ...(onRename || onDelete ? [{ separator: true as const }] : [])] : []),
-              ...(onRename ? [{ label: 'Rename', icon: 'editor' as const, onClick: () => onRename() }] : []),
-              ...(onDelete ? [{ label: 'Delete', icon: 'trash' as const, danger: true, onClick: () => onDelete() }] : [])
-            ]}
-          />
-        </div>
-      )}
 
       {/* META ROW — provider Chip (left, brand hue, flex:none so it never clips) ·
           model label (takes the slack, ellipsis) · StatusPill (right, flex:none).
@@ -615,124 +493,68 @@ function CharacterCardView({
         </div>
       )}
 
-      {/* LIFECYCLE controls — on their own footer row so they never overlap the
-          status / meta pills (F2). Which control shows follows the app-owned Operate
-          session state (`running`), not office presence:
-            • running  → Stop + Restart (you can stop what this app launched), plus an
-                         Advanced "Open console" link to focus the live terminal.
-            • !running → Start: "Connect & operate" (offline) / "Operate" (online but
-                         no app session). Operating a live online character is an
-                         Advanced action, so Basic hides Start for an already-online
-                         character (matches the prior card behavior); an offline
-                         character keeps its Connect CTA in Basic. */}
-      {running ? (
-        // Shared Start/Stop/Restart cluster (icon variant) — Start is driven by the
-        // office Connect CTA below, so this surface only needs Stop + Restart. The
-        // Advanced "Open console" link rides along in the cluster's `after` slot.
-        <AgentLifecycleControls
-          running
+      {/* FOOTER — the actions, in one row under a hairline: the main action on the
+          left (Connect & operate / Operate, Stop + Restart + Console when this app
+          runs it, Watch when it runs elsewhere), pin + ⋯ on the right.
+          marginTop:auto pins it to the bottom so footers line up across a row. */}
+      <div
+        className="ad-cc-foot"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 6,
+          marginTop: 'auto',
+          paddingTop: 10,
+          borderTop: '1px solid var(--bd-2)',
+          minWidth: 0
+        }}
+      >
+        <CharacterPrimaryAction
           name={agent.name}
-          size={24}
-          iconSize={12}
+          connected={connected}
+          running={!!running}
+          elsewhere={elsewhere}
           busy={busy}
-          hideStart
-          onStop={() => onStop?.()}
-          onRestart={() => onRestart?.()}
-          after={
-            advanced && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onOperate()
-                }}
-                disabled={busy}
-                aria-label={`Open console for ${agent.name}`}
-                style={{
-                  marginLeft: 2,
-                  padding: 0,
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--accent)',
-                  fontFamily: 'var(--font-sans)',
-                  fontSize: 'var(--fs-desc)',
-                  fontWeight: 600,
-                  cursor: busy ? 'default' : 'pointer'
-                }}
-              >
-                {busy ? 'Opening…' : 'Open console'}
-              </button>
-            )
-          }
+          advanced={advanced}
+          onOperate={onOperate}
+          onStop={onStop}
+          onRestart={onRestart}
+          onWatch={onSelect}
         />
-      ) : elsewhere ? (
-        // Watch-only: this character is online but THIS app has no local session for
-        // it. It MIGHT be a loop on another machine, or simply one we don't manage
-        // here (and same-host loop discovery didn't match) — so we DON'T assert
-        // "another PC". NO Operate (it could steal a live session) — a neutral
-        // "not managed here" badge + a Watch affordance that focuses the card so its
-        // read-only office stream shows below.
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span
-            title="Online, but not managed from this app — watch-only here"
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 5,
-              padding: '2px 8px', borderRadius: 'var(--r-pill)',
-              background: 'var(--bg-input)', border: '1px solid var(--bd-1)',
-              color: 'var(--tx-4)', fontSize: 'var(--fs-tiny)', fontWeight: 600
-            }}
-          >
-            <Icon name="external" size={10} /> online · not managed here
-          </span>
-          <button
-            type="button"
-            onClick={(e) => { e.stopPropagation(); onSelect() }}
-            aria-label={`Watch ${agent.name} (read-only)`}
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 5, padding: 0,
-              background: 'transparent', border: 'none', color: 'var(--accent)',
-              fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-desc)', fontWeight: 600, cursor: 'pointer'
-            }}
-          >
-            <Icon name="clock" size={11} /> Watch
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', marginLeft: 'auto', flex: 'none' }}>
+          {/* PIN — a per-viewer favourite: filled accent when pinned (lifts the card
+              to the top of the grid), outline when not. */}
+          {onTogglePin && (
+            <IconButton
+              label={pinned ? `Unpin ${agent.name}` : `Pin ${agent.name} to the top`}
+              icon={pinned ? 'star-fill' : 'star'}
+              size={ACTION_ICON_SIZE}
+              iconSize={ACTION_GLYPH_SIZE}
+              className="ad-iconbtn"
+              iconColor={pinned ? 'var(--accent)' : 'var(--tx-3)'}
+              aria-pressed={pinned}
+              style={{ background: 'transparent', borderColor: 'transparent' }}
+              onClick={(e) => {
+                e.stopPropagation()
+                onTogglePin()
+              }}
+            />
+          )}
+          <CharacterMoreMenu
+            agent={agent}
+            onSettings={onSettings}
+            onOpenEvents={onOpenEvents}
+            onOpenFolder={onOpenFolder}
+            onDiskUsage={onDiskUsage}
+            onResolveDir={onResolveDir}
+            onMakeLeader={onMakeLeader}
+            onRemoveLeader={onRemoveLeader}
+            onRename={onRename}
+            onDelete={onDelete}
+          />
         </div>
-      ) : (
-        (advanced || !connected) && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onOperate()
-            }}
-            disabled={busy}
-            aria-label={connected ? `Operate ${agent.name}` : `Connect ${agent.name}`}
-            style={{
-              alignSelf: 'flex-start',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: 0,
-              background: 'transparent',
-              border: 'none',
-              color: 'var(--accent)',
-              fontFamily: 'var(--font-sans)',
-              fontSize: 'var(--fs-desc)',
-              fontWeight: 600,
-              cursor: busy ? 'default' : 'pointer'
-            }}
-          >
-            <Icon name="play" size={11} />
-            {busy
-              ? 'Connecting…'
-              : connected
-                ? 'Operate'
-                : advanced
-                  ? 'Connect & operate'
-                  : 'Connect'}
-          </button>
-        )
-      )}
+      </div>
     </div>
   )
 }

@@ -4,6 +4,9 @@ import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
 import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
+import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
+import type { CharacterHandlers } from '../components/office/CharacterActions'
+import { parseViewMode, VIEW_MODES, type OfficeViewMode } from '../components/office/agentTableModel'
 import { CharacterSettingsModal } from '../components/office/CharacterSettingsModal'
 import { AddCharacterModal } from '../components/office/AddCharacterModal'
 import { RenameCharacterModal, DeleteCharacterModal } from '../components/office/CharacterActionModals'
@@ -110,14 +113,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── office sub-view: the per-character "Team" workspace vs the unified "Room" ──
   const [officeTab, setOfficeTab] = useState<'team' | 'room'>('team')
-  // ── Team workspace layout: the CharacterCard grid ("cards") vs the chat-centric
-  //    sidebar + large chat pane ("chat"). Persisted per-viewer; defaults to cards
-  //    so existing users aren't surprised. localStorage is best-effort (private
-  //    windows throw), mirroring the Events-panel toggle above. ──
-  const [officeViewMode, setOfficeViewMode] = useState<'cards' | 'chat'>(() => {
-    try { return localStorage.getItem('autodev.officeViewMode') === 'chat' ? 'chat' : 'cards' } catch { return 'cards' }
+  // ── Team workspace layout: the CharacterCard grid ("cards"), the sortable agents
+  //    table ("table"), or the chat-centric sidebar + large chat pane ("chat").
+  //    Persisted per-viewer; anything else stored falls back to cards. localStorage
+  //    is best-effort (private windows throw), mirroring the Events-panel toggle. ──
+  const [officeViewMode, setOfficeViewMode] = useState<OfficeViewMode>(() => {
+    try { return parseViewMode(localStorage.getItem('autodev.officeViewMode')) } catch { return 'cards' }
   })
-  const setViewMode = useCallback((m: 'cards' | 'chat') => {
+  // Cards and Table share the toolbar, the resizable list area and the panel below.
+  const listMode = officeViewMode !== 'chat'
+  const setViewMode = useCallback((m: OfficeViewMode) => {
     setOfficeViewMode(m)
     try { localStorage.setItem('autodev.officeViewMode', m) } catch { /* ignore */ }
   }, [])
@@ -148,6 +153,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [gridH, setGridH] = usePersistedSize('autodev.office.gridH', 260, 72, 1200)
   const [eventsW, setEventsW] = usePersistedSize('autodev.office.eventsW', 320, 220, 720)
   const gridRef = useRef<HTMLDivElement>(null)
+  const tableRef = useRef<HTMLDivElement>(null)
   const [showEvents, setShowEvents] = useState<boolean>(() => {
     try { return localStorage.getItem('autodev.showEvents') !== '0' } catch { return true }
   })
@@ -990,6 +996,47 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     return [...bulkSelected].filter((id) => live.has(id))
   }, [bulkSelected, selectedGroup])
   const allSelected = !!selectedGroup && selectedGroup.agents.length > 0 && selectedIds.length === selectedGroup.agents.length
+
+  // ── one character's actions + live row state, shared by the card grid and the
+  //    agents table so both offer exactly the same things. ──
+  // Selecting a character also switches the active console tab to it IF one is
+  // already open (matched by the term's agentId). If none is open we don't force
+  // one open — the character still becomes the focused one.
+  const selectCharacter = useCallback((a: OfficeAgent) => {
+    setFocusedId(a.id)
+    const t = termRegistry.listForOffice(a.officeSlug).find((x) => x.agentId === a.id)
+    if (t) termRegistry.setActiveTerm(t.id)
+  }, [])
+  const characterHandlers = useCallback((a: OfficeAgent): CharacterHandlers => {
+    const leaderOk = leaderControlsState(selectedGroup) === 'ok'
+    return {
+      onOperate: () => void operate(a),
+      onStop: () => stopCharacter(a),
+      onRestart: () => void restartCharacter(a),
+      onSettings: () => { setFocusedId(a.id); setSettingsCharId(a.id) },
+      onOpenEvents: () => { setFocusedId(a.id); setEventsCharId(a.id) },
+      onOpenFolder: () => void openCharFolder(a),
+      onDiskUsage: (opts) => window.api.characterDiskUsage(a.officeSlug, a.slug, a.id, opts),
+      onResolveDir: () => window.api.characterWorkspaceDir(a.officeSlug, a.slug, a.id),
+      onRename: () => { setFocusedId(a.id); setRenameCharId(a.id) },
+      onDelete: () => setDeleteCharId(a.id),
+      onMakeLeader: leaderOk && !a.isLeader ? () => void changeLeader(a.officeSlug, a.id) : undefined,
+      onRemoveLeader: leaderOk && a.isLeader ? () => void changeLeader(a.officeSlug, null) : undefined
+    }
+  }, [selectedGroup, operate, stopCharacter, restartCharacter, openCharFolder, changeLeader])
+  const rowInfo = useCallback((a: OfficeAgent): AgentRowInfo => {
+    const work = workingFor(a)
+    return {
+      working: work.working,
+      activityText: work.text,
+      needsAuth: work.needsAuth,
+      running: !!liveOpTermId(a.officeSlug, a.id),
+      busy: operatingId === a.officeSlug + a.id,
+      elsewhere: liveElsewhere(a),
+      modelLabel: modelNameFor(a),
+      pinned: isPinned(a.id)
+    }
+  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned])
   // The live selected characters handed to the bulk MCP editor (filtered from the
   // selected office's roster, so a stale/cross-office id can never leak in). This
   // array's identity still churns on each office poll; the modal snapshots it at
@@ -1354,13 +1401,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   </button>
                 ))}
               </div>
-              {/* Cards | Chat layout toggle — swaps the Team workspace between the
-                  CharacterCard grid and the chat-centric sidebar + large chat pane.
+              {/* Cards | Table | Chat layout toggle — swaps the Team workspace between
+                  the CharacterCard grid, the sortable agents table and the
+                  chat-centric sidebar + large chat pane.
                   Only meaningful in the Team sub-view (Room is its own stream), so it
                   rides alongside the Team | Room toggle there. Choice persists. */}
               {officeTab === 'team' && (
                 <div role="tablist" aria-label="Team layout" style={{ flex: 'none', display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
-                  {(['cards', 'chat'] as const).map((m) => (
+                  {VIEW_MODES.map((m) => (
                     <button
                       key={m}
                       role="tab"
@@ -1379,7 +1427,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                         boxShadow: officeViewMode === m ? 'inset 0 0 0 1px var(--bd-panel-sel)' : undefined
                       }}
                     >
-                      {m === 'cards' ? 'Cards' : 'Chat'}
+                      {m === 'cards' ? 'Cards' : m === 'table' ? 'Table' : 'Chat'}
                     </button>
                   ))}
                 </div>
@@ -1499,7 +1547,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 (Add one character, Set model across the selection). A Team-view concern. */}
             <div
               style={{
-                display: officeTab === 'team' && officeViewMode === 'cards' ? 'flex' : 'none',
+                display: officeTab === 'team' && listMode ? 'flex' : 'none',
                 alignItems: 'center',
                 gap: 10,
                 padding: '10px 18px 0',
@@ -1510,6 +1558,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   toolbar to "Add agent" (per-character ⚙ handles a single character). */}
               {advanced && (
                 <>
+                  {/* The table has its own select-all checkbox in its header row, so
+                      in Table mode this shows just the count. */}
+                  {officeViewMode === 'table' ? (
+                    <span style={{ fontSize: 'var(--fs-meta)', color: selectedIds.length ? 'var(--tx-2)' : 'var(--tx-4)', whiteSpace: 'nowrap' }}>
+                      {selectedIds.length > 0 ? `${selectedIds.length} selected` : 'None selected'}
+                    </span>
+                  ) : (
                   <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 'var(--fs-meta)', color: 'var(--tx-3)', cursor: selectedGroup.agents.length ? 'pointer' : 'default', userSelect: 'none' }}>
                     <input
                       type="checkbox"
@@ -1522,6 +1577,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     />
                     {selectedIds.length > 0 ? `${selectedIds.length} selected` : 'Select'}
                   </label>
+                  )}
                   <Button
                     variant="secondary"
                     size="sm"
@@ -1557,15 +1613,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               style={{
                 display: officeTab === 'team' && officeViewMode === 'cards' ? 'grid' : 'none',
                 // Fluid columns (was a fixed 4): at ~1024px a quarter-width card was too
-                // narrow for its icon row, so "⋯" wrapped alone onto a second line and the
-                // status pill dropped under the provider chip. 4-up stays at 1440.
+                // narrow, so 212px is the floor; 4-up stays at 1440.
                 gridTemplateColumns: 'repeat(auto-fill, minmax(212px, 1fr))',
                 gap: 16,
                 padding: '12px 18px',
                 borderBottom: '1px solid var(--bd-2)',
                 maxHeight: gridH,
                 flex: 'none',
-                overflow: 'auto'
+                overflow: 'auto',
+                // Reserve the scrollbar's space up front: the cards are size containers
+                // (their footer copy adapts to the card width), so a scrollbar that came
+                // and went would make the footers jump.
+                scrollbarGutter: 'stable'
               }}
             >
               {orderedAgents.map((a) => {
@@ -1588,28 +1647,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   authProvider={work.authProvider}
                   onSignIn={() => setSignInAgent(a)}
                   latestEvent={latestByAgent.get(a.id)}
-                  onOpenEvents={() => { setFocusedId(a.id); setEventsCharId(a.id) }}
                   // Card ↔ console-tab sync: selecting a card also switches the
-                  // active console tab to this character IF one is already open
-                  // (matched by the term's agentId === card id). If none is open we
-                  // don't force-open one — the card still becomes selected via
-                  // focusedId, which drives its selected ring.
-                  onSelect={() => {
-                    setFocusedId(a.id)
-                    const t = termRegistry.listForOffice(a.officeSlug).find((x) => x.agentId === a.id)
-                    if (t) termRegistry.setActiveTerm(t.id)
-                  }}
-                  onOperate={() => operate(a)}
-                  onStop={() => stopCharacter(a)}
-                  onRestart={() => restartCharacter(a)}
-                  onSettings={() => { setFocusedId(a.id); setSettingsCharId(a.id) }}
-                  onRename={() => { setFocusedId(a.id); setRenameCharId(a.id) }}
-                  onDelete={() => setDeleteCharId(a.id)}
-                  onMakeLeader={leaderControlsState(selectedGroup) === 'ok' && !a.isLeader ? () => void changeLeader(a.officeSlug, a.id) : undefined}
-                  onRemoveLeader={leaderControlsState(selectedGroup) === 'ok' && a.isLeader ? () => void changeLeader(a.officeSlug, null) : undefined}
-                  onOpenFolder={() => void openCharFolder(a)}
-                  onDiskUsage={(opts) => window.api.characterDiskUsage(a.officeSlug, a.slug, a.id, opts)}
-                  onResolveDir={() => window.api.characterWorkspaceDir(a.officeSlug, a.slug, a.id)}
+                  // active console tab to this character IF one is already open.
+                  onSelect={() => selectCharacter(a)}
+                  {...characterHandlers(a)}
                   modelLabel={modelNameFor(a)}
                   selectable={advanced}
                   checked={bulkSelected.has(a.id)}
@@ -1622,15 +1663,39 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               <NewCharacterTile officeName={selectedGroup.name} onClick={() => setShowAddChar(true)} />
             </div>
 
+            {/* agents TABLE — the same characters, selection and actions as the cards,
+                as sortable rows. Mounted only in Table mode (it holds no live PTY). */}
+            {officeTab === 'team' && officeViewMode === 'table' && (
+              <AgentTable
+                wrapRef={tableRef}
+                agents={orderedAgents}
+                officeName={selectedGroup.name}
+                visible={visible}
+                focusedId={focusedChar?.id ?? ''}
+                onSelect={selectCharacter}
+                info={rowInfo}
+                handlers={characterHandlers}
+                advanced={advanced}
+                selectable={advanced}
+                selected={bulkSelected}
+                onToggleSelect={toggleBulk}
+                onSelectAll={(all) => setBulkSelected(all ? new Set(selectedGroup.agents.map((a) => a.id)) : new Set())}
+                // Re-read the folder column when a character's Settings closes (its
+                // folder may have changed there).
+                folderKey={settingsCharId ? 'settings-open' : 'settings-closed'}
+                style={{ maxHeight: gridH, flex: 'none', borderBottom: '1px solid var(--bd-2)', paddingBottom: 4 }}
+              />
+            )}
+
             {/* Drag to trade card-grid height for terminal/stream height. Starts from the
                 grid's RENDERED height so a short grid (few cards) resizes from what you see. */}
-            {officeTab === 'team' && officeViewMode === 'cards' && (
+            {officeTab === 'team' && listMode && (
               <Splitter
                 direction="row"
-                label="Resize character cards"
-                getSize={() => gridRef.current?.getBoundingClientRect().height ?? gridH}
+                label={officeViewMode === 'table' ? 'Resize the agents table' : 'Resize character cards'}
+                getSize={() => (officeViewMode === 'table' ? tableRef : gridRef).current?.getBoundingClientRect().height ?? gridH}
                 // Always leave room for the terminal tab strip + a few lines below.
-                onResize={(h) => setGridH(Math.min(h, (gridRef.current?.parentElement?.clientHeight ?? 2000) - 180))}
+                onResize={(h) => setGridH(Math.min(h, ((officeViewMode === 'table' ? tableRef : gridRef).current?.parentElement?.clientHeight ?? 2000) - 180))}
                 defaultSize={260}
               />
             )}
@@ -1642,7 +1707,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               {/* Team CARDS lower area — focused stream / live Operate terminals. Kept
                   MOUNTED (display-toggled) in Chat mode too so switching layouts never
                   unmounts — and SIGKILLs — a live Operate PTY. */}
-              <div style={{ display: officeTab === 'team' && officeViewMode === 'cards' ? 'flex' : 'none', flex: 1, flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
+              <div style={{ display: officeTab === 'team' && listMode ? 'flex' : 'none', flex: 1, flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
                 {/* Keep every office's terminals mounted; show only the selected office's.
                     Each bucket carries a stable `term-<slug>` key (offices that churned
                     out of the poll keep their own bucket) so switching/polling never

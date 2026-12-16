@@ -1,0 +1,218 @@
+import React, { useCallback, useRef, useState } from 'react'
+import { Button, Icon, IconButton, MenuButton } from '@renderer/ui'
+import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
+import { useDiskUsage, DiskUsagePopover } from '@renderer/components/DiskUsageButton'
+import type { DiskUsageResult } from '@renderer/lib/workspace'
+import { characterMenu, type CharacterMenuActions } from './characterMenu'
+import type { OfficeAgent } from './officeTypes'
+import './office.css'
+
+/**
+ * The action controls one office character offers, shared by the character card
+ * and the agents table so both behave the same:
+ *
+ *   CharacterPrimaryAction — the one main action: Connect & operate (offline),
+ *                            Operate (online, Advanced), Stop + Restart (running
+ *                            here), or Watch (online but not managed here).
+ *   CharacterMoreMenu      — the ⋯ menu (characterMenu items, portalled so it is
+ *                            never clipped) plus the folder-size popover it opens.
+ */
+
+/** Size of the secondary icon buttons on cards and table rows. */
+export const ACTION_ICON_SIZE = 28
+export const ACTION_GLYPH_SIZE = 13
+
+export interface CharacterPrimaryActionProps {
+  name: string
+  connected: boolean
+  /** This app runs a live Operate session for the character. */
+  running: boolean
+  /** Online but not managed from this app → watch-only. */
+  elsewhere: boolean
+  busy: boolean
+  advanced: boolean
+  onOperate: () => void
+  onStop?: () => void
+  onRestart?: () => void
+  onWatch: () => void
+  /** Table rows: short copy ("Connect"), an icon-only Console, no "not managed
+   *  here" badge (the status column says it). Full wording stays in the labels. */
+  compact?: boolean
+}
+
+const stopThen = (fn?: () => void) => (e: React.MouseEvent): void => {
+  e.stopPropagation()
+  fn?.()
+}
+
+export function CharacterPrimaryAction({
+  name,
+  connected,
+  running,
+  elsewhere,
+  busy,
+  advanced,
+  onOperate,
+  onStop,
+  onRestart,
+  onWatch,
+  compact = false
+}: CharacterPrimaryActionProps): React.JSX.Element | null {
+  if (running) {
+    return (
+      <AgentLifecycleControls
+        running
+        name={name}
+        size={ACTION_ICON_SIZE}
+        iconSize={ACTION_GLYPH_SIZE - 1}
+        busy={busy}
+        hideStart
+        onStop={() => onStop?.()}
+        onRestart={() => onRestart?.()}
+        style={{ flexWrap: 'nowrap', gap: 6 }}
+        after={
+          advanced &&
+          (compact ? (
+            <IconButton
+              label={busy ? 'Opening…' : `Open console for ${name}`}
+              icon="terminal"
+              size={ACTION_ICON_SIZE}
+              iconSize={ACTION_GLYPH_SIZE - 1}
+              disabled={busy}
+              onClick={stopThen(onOperate)}
+            />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={stopThen(onOperate)}
+              disabled={busy}
+              aria-label={`Open console for ${name}`}
+              title={`Open the live console for ${name}`}
+              className="ad-cta"
+              style={{ color: 'var(--accent)', paddingLeft: 6, paddingRight: 6 }}
+            >
+              <Icon name="terminal" size={11} />
+              <span className="ad-cta-long">{busy ? 'Opening…' : 'Console'}</span>
+            </Button>
+          ))
+        }
+      />
+    )
+  }
+  if (elsewhere) {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        {!compact && (
+          <span
+            className="ad-cta-elsewhere"
+            title="Online, but not managed from this app — watch-only here"
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0,
+              padding: '2px 8px', borderRadius: 'var(--r-pill)',
+              background: 'var(--bg-input)', border: '1px solid var(--bd-1)',
+              color: 'var(--tx-4)', fontSize: 'var(--fs-tiny)', fontWeight: 600,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
+            }}
+          >
+            <Icon name="external" size={10} /> not managed here
+          </span>
+        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={stopThen(onWatch)}
+          aria-label={`Watch ${name} (read-only)`}
+          title={compact ? 'Online, but not managed from this app — watch it read-only' : `Watch ${name} (read-only)`}
+          className="ad-cta"
+        >
+          <Icon name="eye" size={11} /> Watch
+        </Button>
+      </span>
+    )
+  }
+  // Basic hides Operate for an already-online character (operating a live terminal
+  // is an Advanced action); an offline character always gets Connect.
+  if (!advanced && connected) return null
+  const short = connected ? 'Operate' : 'Connect'
+  const long = compact ? short : connected ? 'Operate' : advanced ? 'Connect & operate' : 'Connect'
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      onClick={stopThen(onOperate)}
+      disabled={busy}
+      aria-label={connected ? `Operate ${name}` : advanced ? `Connect & operate ${name}` : `Connect ${name}`}
+      title={connected ? `Open a live console for ${name}` : `Start ${name} on this computer`}
+      className="ad-cta ad-cta-primary"
+      style={{ color: 'var(--accent)', paddingLeft: 10, paddingRight: 10 }}
+    >
+      <Icon name="play" size={10} />
+      {busy ? (
+        'Connecting…'
+      ) : (
+        <>
+          <span className="ad-cta-long">{long}</span>
+          {short !== long && <span className="ad-cta-short">{short}</span>}
+        </>
+      )}
+    </Button>
+  )
+}
+
+export interface CharacterMoreMenuProps extends Omit<CharacterMenuActions, 'onFolderSize'> {
+  agent: OfficeAgent
+  /** Measure the character's folder; absent → no Folder size item. */
+  onDiskUsage?: (opts?: { refresh?: boolean }) => Promise<DiskUsageResult | { error: string }>
+  /** Resolve that folder's path so a running measurement can be stopped. */
+  onResolveDir?: () => Promise<string | null>
+}
+
+/** Everything one character can do — OfficeView builds it once per character and
+ *  hands the same object to the card and the table row. */
+export interface CharacterHandlers extends Omit<CharacterMoreMenuProps, 'agent'> {
+  onOperate: () => void
+  onStop?: () => void
+  onRestart?: () => void
+}
+
+const noDiskUsage = async (): Promise<{ error: string }> => ({ error: 'Not available' })
+
+export function CharacterMoreMenu({ agent, onDiskUsage, onResolveDir, ...actions }: CharacterMoreMenuProps): React.JSX.Element | null {
+  const anchorRef = useRef<HTMLElement | null>(null)
+  const disk = useDiskUsage(onDiskUsage ?? noDiskUsage, undefined, onResolveDir)
+  const [diskOpen, setDiskOpen] = useState(false)
+  const closeDisk = useCallback(() => {
+    setDiskOpen(false)
+    disk.dismiss()
+  }, [disk])
+  const menu = characterMenu(!!agent.isLeader, {
+    ...actions,
+    onFolderSize: onDiskUsage
+      ? () => {
+          if (disk.status !== 'loading') disk.run(false)
+          setDiskOpen(true)
+        }
+      : undefined
+  })
+  if (!menu.items.length) return null
+  return (
+    <>
+      <MenuButton
+        label={`More actions for ${agent.name}`}
+        anchorRef={anchorRef}
+        items={menu.items}
+        header={menu.header}
+        size={ACTION_ICON_SIZE}
+        iconSize={ACTION_GLYPH_SIZE}
+        iconColor="var(--tx-3)"
+        className="ad-iconbtn"
+        quiet
+        minWidth={200}
+      />
+      {diskOpen && disk.status !== 'idle' && (
+        <DiskUsagePopover du={disk} anchorRef={anchorRef} title={`${agent.name} — folder size`} onClose={closeDisk} />
+      )}
+    </>
+  )
+}
