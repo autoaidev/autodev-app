@@ -1280,26 +1280,50 @@ function connectionNote(conn: Awaited<ReturnType<typeof office.ensureAttachedOff
   }
 }
 
-/** Read-only check of a folder before attaching (nothing is written). */
+/** Read-only check of a folder before attaching (nothing is written).
+ *  `privateTracked` = AutoDev's secret/per-machine files git tracks here (saving
+ *  is refused until they're untracked, unless the user's session already holds
+ *  the key — see `sessionReuse`); `loopTracked` = other tracked files under
+ *  .autodev/ (a team's SOUL.md…) that a loop here would update. */
 function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId: string }):
-  { ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean } | { ok: false; error: string; hint?: string } {
+  { ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean; privateTracked: string[]; loopTracked: string[] } | { ok: false; error: string; hint?: string } {
   const v = ws.validateAttachFolder(String(path ?? ''), { knownRoots: autodevOwnedRoots() })
   if (!v.ok) return v
   const g = cf.gitRepoOf(v.path)
   if (g.kind === 'unknown') return { ok: false, error: `AutoDev can’t check git for this folder (${g.why}), so it can’t keep the character’s office key out of git.`, hint: 'Make sure git is installed and the repository is readable.' }
   const other = attachedLabel(v.path, self)
   if (other) return { ok: false, error: `${other} already works in that folder.`, hint: 'Two AutoDev characters can’t share one folder — pick another one.' }
+  const st = cf.autodevGitStatus(v.path)
+  if (st.kind === 'unknown') return { ok: false, error: `AutoDev can’t check git for this folder (${st.why}), so it can’t keep the character’s office key out of git.`, hint: 'Make sure git is installed and the repository is readable.' }
   return {
     ok: true,
     path: v.path,
-    isGitRepo: cf.isGitRepo(v.path),
+    isGitRepo: g.kind === 'repo',
     hasAutodev: existsSync(join(v.path, '.autodev')),
-    mcpTracked: isTrackedByGit(v.path, '.mcp.json') === true
+    mcpTracked: isTrackedByGit(v.path, '.mcp.json') === true,
+    privateTracked: st.kind === 'repo' ? st.privateTracked : [],
+    loopTracked: st.kind === 'repo' ? st.otherTracked : []
   }
 }
 
-ipcMain.handle('characterFolder:check', (_e, path: string, officeSlug?: string, agentId?: string) =>
-  checkCharacterFolder(path, officeSlug && agentId ? { officeSlug, agentId } : undefined))
+ipcMain.handle('characterFolder:check', async (_e, path: string, officeSlug?: string, agentId?: string) => {
+  const c = checkCharacterFolder(path, officeSlug && agentId ? { officeSlug, agentId } : undefined)
+  // Tracked private files only block a LOOP: in session mode an existing .mcp.json
+  // entry carrying this character's key means nothing of the key is written here.
+  const sessionReuse = c.ok && c.privateTracked.length > 0 && !!officeSlug && !!agentId
+    ? !!(await office.keyedSessionEntry(c.path, officeSlug, agentId))
+    : false
+  return c.ok ? { ...c, sessionReuse } : c
+})
+
+/** The one-click fix for a refused folder: `git rm --cached` ONLY AutoDev's
+ *  tracked private files there (they stay on disk), then confirm the exclude.
+ *  The renderer asks for confirmation first. */
+ipcMain.handle('characterFolder:untrackPrivate', (_e, path: string) => {
+  const v = ws.validateAttachFolder(String(path ?? ''), { knownRoots: autodevOwnedRoots() })
+  if (!v.ok) return { error: v.error }
+  return cf.untrackAutodevPrivate(v.path)
+})
 
 ipcMain.handle('characterFolder:get', (_e, officeSlug: string, agentSlug: string, agentId: string) => {
   const own = cf.characterFolderFor(officeSlug, agentId, agentSlug)
@@ -1346,7 +1370,14 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
     // `.autodev/` (it will hold the key) must be confirmed ignored by git BEFORE
     // anything is attached — never .gitignore; a folder outside git needs nothing.
     const ex = cf.ensureAutodevExcluded(c.path)
-    if ('error' in ex) return { error: ex.error }
+    if ('error' in ex) {
+      // Session mode whose user session already holds this character's key in
+      // .mcp.json (e.g. an http Bearer entry): the key is never written into
+      // .autodev/, so the exclude needn't be confirmed (bindSessionReuse).
+      const mode = opts?.mode ?? (prev && !moving ? prev.mode : undefined) ?? 'loop'
+      const reuse = mode === 'session' && !!(await office.keyedSessionEntry(c.path, officeSlug, id))
+      if (!reuse) return { error: ex.error, ...(ex.hint ? { hint: ex.hint } : {}), ...(ex.untrack ? { untrack: ex.untrack } : {}) }
+    }
     // Moving to another folder: take back only what we added in the old one.
     let manual: string[] = []
     if (moving && prev) { const r = releaseOfficeConnection(prev.path, prev); manual = [...r.manual, ...r.errors] }

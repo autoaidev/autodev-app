@@ -35,6 +35,13 @@ const mono: React.CSSProperties = {
   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
 }
 
+/** ".autodev/SOUL.md" / ".autodev/SOUL.md and .autodev/JOURNAL.md" / "…, … and 3 more". */
+export function fileList(paths: string[], max = 2): string {
+  if (paths.length <= 1) return paths[0] ?? ''
+  if (paths.length === 2 && max >= 2) return `${paths[0]} and ${paths[1]}`
+  return paths.length <= max ? paths.join(', ') : `${paths.slice(0, max).join(', ')} and ${paths.length - max} more`
+}
+
 /** Keep the END of a long path (the project name is what people recognise). */
 export function shortPath(p: string, max = 52): string {
   return p.length <= max ? p : '…' + p.slice(p.length - max + 1)
@@ -116,6 +123,10 @@ export function CharacterFolderPicker({
   const [scanErr, setScanErr] = useState('')
   const [check, setCheck] = useState<CharacterFolderCheck | null>(null)
   const [picking, setPicking] = useState(false)
+  // "Untrack AutoDev’s settings for me" — busy flag, result note, and a re-check tick.
+  const [untracking, setUntracking] = useState(false)
+  const [untrackMsg, setUntrackMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [recheck, setRecheck] = useState(0)
   const scanSeq = useRef(0)
 
   const scan = useCallback(async (): Promise<void> => {
@@ -148,7 +159,8 @@ export function CharacterFolderPicker({
       if (live) setCheck({ ok: false, error: e instanceof Error ? e.message : String(e) })
     })
     return () => { live = false }
-  }, [open, path, officeSlug, agentId])
+  }, [open, path, officeSlug, agentId, recheck])
+  useEffect(() => { setUntrackMsg(null) }, [path])
 
   // A tracked .mcp.json is never edited → sessions can't be connected here: keep
   // the saved state honest, not just the checkbox.
@@ -158,9 +170,35 @@ export function CharacterFolderPicker({
   }, [mcpTracked, connectSessions, onConnectSessions])
   // Savable only when the folder checked out AND something will run the character.
   const nothingRuns = value.kind === 'folder' && !runLoop && (!connectSessions || mcpTracked)
+  // git tracks a file the office key would go into: refused — unless no loop runs
+  // and the user's own session already holds the key (nothing is written then).
+  const keyBlocked = check?.ok === true && check.privateTracked.length > 0 && (runLoop || !check.sessionReuse)
   useEffect(() => {
-    onValidity?.(value.kind === 'default' || (check?.ok === true && !nothingRuns))
-  }, [value.kind, check, nothingRuns, onValidity])
+    onValidity?.(value.kind === 'default' || (check?.ok === true && !nothingRuns && !keyBlocked))
+  }, [value.kind, check, nothingRuns, keyBlocked, onValidity])
+
+  const untrack = async (): Promise<void> => {
+    if (!check?.ok || !check.privateTracked.length || untracking || disabled) return
+    const files = check.privateTracked
+    const yes = await window.api.confirmDialog(
+      files.length === 1 ? `Stop tracking ${files[0]} in git?` : `Stop tracking ${files.length} AutoDev files in git?`,
+      `AutoDev will run “git rm --cached” on:\n${files.join('\n')}\n\n` +
+      'The files stay on disk — git just stops tracking them, and AutoDev’s .git/info/exclude keeps them out from now on. ' +
+      'Commit that change so they leave the repository. Nothing else in your repository is touched.'
+    )
+    if (!yes) return
+    setUntracking(true); setUntrackMsg(null)
+    try {
+      const r = await window.api.characterFolderUntrackPrivate(check.path)
+      if ('error' in r) setUntrackMsg({ ok: false, text: r.error })
+      else {
+        setUntrackMsg({ ok: true, text: `Done — git no longer tracks ${r.untracked.length === 1 ? r.untracked[0] : `those ${r.untracked.length} files`}. Commit that change when you’re ready.` })
+        setRecheck((n) => n + 1)
+      }
+    } catch (e) {
+      setUntrackMsg({ ok: false, text: e instanceof Error ? e.message : String(e) })
+    } finally { setUntracking(false) }
+  }
 
   const choose = async (): Promise<void> => {
     if (picking || disabled) return
@@ -270,7 +308,44 @@ export function CharacterFolderPicker({
               {check.error}{check.hint ? ` ${check.hint}` : ''}
             </span>
           )}
+          {check?.ok && keyBlocked && (
+            <div role="alert" style={{ ...note, color: 'var(--st-error)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ display: 'flex', gap: 6 }}>
+                <Icon name="warn" size={12} />
+                <span>
+                  Git tracks {fileList(check.privateTracked)} in this repository. AutoDev keeps {who}’s office key there, so it
+                  won’t save this folder until git stops tracking {check.privateTracked.length === 1 ? 'it' : 'them'}.
+                  <span style={{ display: 'block', color: 'var(--tx-5)', marginTop: 2 }}>
+                    To do it yourself: <code>git rm --cached -- {check.privateTracked.join(' ')}</code>, then commit.
+                  </span>
+                </span>
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingLeft: 18 }}>
+                <Button variant="secondary" size="sm" onClick={() => void untrack()} disabled={untracking || disabled}>
+                  {untracking ? 'Untracking…' : 'Untrack AutoDev’s settings for me'}
+                </Button>
+                {untrackMsg && !untrackMsg.ok && <span style={{ color: 'var(--st-error)' }}>{untrackMsg.text}</span>}
+              </span>
+            </div>
+          )}
+          {check?.ok && !keyBlocked && untrackMsg?.ok && (
+            <span role="status" style={{ ...note, color: 'var(--st-running)' }}>{untrackMsg.text}</span>
+          )}
           {check?.ok && (<>
+            {runLoop && check.loopTracked.length > 0 && (
+              <span style={{ ...note, color: 'var(--st-warn-ink)', display: 'flex', gap: 6 }}>
+                <Icon name="warn" size={12} />
+                <span>
+                  This repository commits some of AutoDev’s files ({fileList(check.loopTracked)}); a loop here will update them, so
+                  they’ll show up in your git changes.
+                </span>
+              </span>
+            )}
+            {!runLoop && check.sessionReuse && (
+              <span style={note}>
+                Your session here already connects to the office as {who}, so AutoDev uses that connection and doesn’t store the key in this folder.
+              </span>
+            )}
             {runLoop && sharing.length > 0 && (
               <span style={{ ...note, color: 'var(--st-warn-ink)', display: 'flex', gap: 6 }}>
                 <Icon name="warn" size={12} />
@@ -307,7 +382,9 @@ export function CharacterFolderPicker({
             )}
             <span style={note}>
               AutoDev keeps this character’s task list, notes, settings and office key in a <code>.autodev</code> folder here and hides
-              it from git (<code>.git/info/exclude</code>). It doesn’t change your tracked files or your own tools’ settings — only the
+              it from git (<code>.git/info/exclude</code>). {runLoop && check.loopTracked.length > 0
+                ? 'Apart from the files above, it doesn’t change your tracked files or your own tools’ settings'
+                : 'It doesn’t change your tracked files or your own tools’ settings'} — only the
               work you give the character changes your files. Removing the character never deletes this folder.
             </span>
           </>)}

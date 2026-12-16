@@ -127,7 +127,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
         folderChoice.kind === 'default' ? null : folderChoice.path,
         { mode: runLoop ? 'loop' : 'session', connectSessions }
       )
-      if ('error' in f) { setBusy(false); setStatus(f.error); return }
+      if ('error' in f) { setBusy(false); setStatus(f.hint ? `${f.error} ${f.hint}` : f.error); return }
       setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, exists: true, connectSessions, mode: runLoop ? 'loop' : 'session' })
       setFolderEdit(false)
       // Plain words for what happened to its office connection in that folder.

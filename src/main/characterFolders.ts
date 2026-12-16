@@ -474,37 +474,133 @@ export function ensureGitExclude(root: string, entries: readonly string[] = ATTA
 }
 
 /**
- * Is `<root>/.autodev/` really ignored by git now? true for a folder outside any
- * repo; false when git can't confirm (unknown repo, check failed). Attach and
- * bind refuse to write the office key unless this is true.
+ * The files AutoDev writes under an attached folder's `.autodev/` that hold a
+ * secret (the office key, MCP tokens) or per-machine state (launcher paths, hook
+ * commands, session ids, event logs). These — and only these — must never be
+ * tracked by git. Mirror of the CLI's ATTACHED_PRIVATE_FILES (parity-tested).
+ * Anything else a team commits under `.autodev/` on purpose (SOUL.md,
+ * CONTRACTS.md, skills/…) is fine: the anchored exclude still keeps every NEW
+ * file there out of git.
+ */
+export const ATTACHED_PRIVATE_FILES: readonly string[] = [
+  'settings.json', 'office-mcp.json', 'mcp-remote.json', 'mcp-disabled.json',
+  'claude-mcp.json', 'claude-settings.json', 'copilot-mcp.json',
+  'opencode-acp.json', 'opencode/opencode.json',
+  'harness.json', 'session-state.json', 'session-bridge.json', 'leader.json',
+  'hooks-events.jsonl', 'pending-steers.jsonl'
+]
+
+/** `.autodev/<f>` as a git pathspec (always forward slashes). */
+const privatePaths = (): string[] => ATTACHED_PRIVATE_FILES.map((f) => `.autodev/${f}`)
+
+export type AutodevGitStatus =
+  | { kind: 'none' }
+  | { kind: 'unknown'; why: string }
+  | {
+      kind: 'repo'
+      /** AutoDev's private files git tracks (each one blocks writing the key). */
+      privateTracked: string[]
+      /** AutoDev's private files git would NOT ignore (untracked but visible). */
+      privateVisible: string[]
+      /** Other tracked files under .autodev/ (a team's SOUL.md, skills…) — fine,
+       *  but a loop in this folder will update them. */
+      otherTracked: string[]
+    }
+
+function git(root: string, args: string[]): string {
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+}
+const nulList = (out: string): string[] => out.split('\0').map((x) => x.trim()).filter(Boolean)
+
+/**
+ * What git does with AutoDev's files in `<root>/.autodev/` (read-only). Paths are
+ * relative to `root` (git runs there, so a package inside a parent repo works).
+ * 'unknown' when git couldn't answer — callers fail closed.
+ */
+export function autodevGitStatus(root: string): AutodevGitStatus {
+  const g = gitRepoOf(root)
+  if (g.kind !== 'repo') return g
+  try {
+    const priv = new Set(privatePaths())
+    const tracked = nulList(git(root, ['ls-files', '-z', '--', '.autodev']))
+    const isPrivate = (p: string): boolean => priv.has(p)
+    const privateTracked = tracked.filter(isPrivate)
+    const otherTracked = tracked.filter((p) => !isPrivate(p))
+    // check-ignore prints the paths that ARE ignored (exit 1 = none of them).
+    let ignored: string[] = []
+    // (no -z: git only allows it with --stdin; these fixed paths never need quoting)
+    try { ignored = git(root, ['check-ignore', '--no-index', '--', ...priv]).split(/\r?\n/).map((x) => x.trim()).filter(Boolean) } catch (e) {
+      if ((e as { status?: number | null }).status !== 1) throw e
+    }
+    const ign = new Set(ignored)
+    const privateVisible = [...priv].filter((p) => !ign.has(p) && !privateTracked.includes(p))
+    return { kind: 'repo', privateTracked, privateVisible, otherTracked }
+  } catch {
+    return { kind: 'unknown', why: 'git couldn’t list the files in .autodev' }
+  }
+}
+
+/**
+ * Are AutoDev's private files in `<root>/.autodev/` (ATTACHED_PRIVATE_FILES) all
+ * untracked AND ignored by git? true for a folder outside any repo; false when
+ * git can't confirm. Attach and bind refuse to write the office key unless this
+ * is true. Other tracked files under .autodev/ don't matter.
  */
 export function gitExcludeConfirmed(root: string): boolean {
-  const g = gitRepoOf(root)
-  if (g.kind === 'none') return true
-  if (g.kind === 'unknown') return false
-  try {
-    // A TRACKED .autodev/ isn't kept out of git by any ignore rule (git keeps
-    // tracking it), so anything already tracked under it fails the check.
-    const tracked = execFileSync('git', ['ls-files', '-z', '--', '.autodev'], { cwd: root, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-    if (tracked.length > 0) return false
-    execFileSync('git', ['check-ignore', '-q', '--no-index', '--', nodePath.join('.autodev', 'settings.json')], { cwd: root, stdio: 'ignore', timeout: 5000, windowsHide: true })
-    return true
-  } catch { return false }
+  const s = autodevGitStatus(root)
+  if (s.kind === 'none') return true
+  if (s.kind === 'unknown') return false
+  return s.privateTracked.length === 0 && s.privateVisible.length === 0
 }
 
-function autodevTracked(root: string): boolean {
-  try { return execFileSync('git', ['ls-files', '-z', '--', '.autodev'], { cwd: root, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).length > 0 } catch { return false }
+/** "a, b and 2 more" for a short list of paths in a sentence. */
+export function listForSentence(paths: string[], max = 2): string {
+  if (paths.length <= max) return paths.length === 2 ? `${paths[0]} and ${paths[1]}` : (paths[0] ?? '')
+  return `${paths.slice(0, max).join(', ')} and ${paths.length - max} more`
 }
 
-/** Ensure + confirm (see gitExcludeConfirmed), with a plain-words error. */
-export function ensureAutodevExcluded(root: string): { ok: true } | { error: string } {
+export type ExcludeRefusal = { error: string; hint?: string; untrack?: string[] }
+
+/** Ensure + confirm (see gitExcludeConfirmed), with a plain-words error. When
+ *  git TRACKS some of AutoDev's private files, `untrack` lists them (the
+ *  "Untrack AutoDev’s settings for me" fix). */
+export function ensureAutodevExcluded(root: string): { ok: true } | ExcludeRefusal {
   ensureGitExclude(root)
-  if (gitExcludeConfirmed(root)) return { ok: true }
-  const g = gitRepoOf(root)
-  return { error: g.kind === 'unknown'
-    ? `AutoDev can’t check git for this folder (${g.why}), so it can’t keep the character’s office key out of git.`
-    : autodevTracked(root) ? 'This folder’s .autodev is tracked by git, so the character’s office key would end up in your repository. Untrack it (git rm -r --cached .autodev) or pick another folder.'
-    : 'AutoDev couldn’t confirm that git ignores its .autodev folder here, so it won’t put the character’s office key in this folder.' }
+  const s = autodevGitStatus(root)
+  if (s.kind === 'none') return { ok: true }
+  if (s.kind === 'unknown') return { error: `AutoDev can’t check git for this folder (${s.why}), so it can’t keep the character’s office key out of git.` }
+  if (s.privateTracked.length) {
+    const files = listForSentence(s.privateTracked)
+    return {
+      error: `This repository tracks ${files}, where AutoDev keeps the character’s office key, so the key would end up in your repository.`,
+      hint: `Untrack ${s.privateTracked.length === 1 ? 'it' : 'them'} (git rm --cached -- ${s.privateTracked.join(' ')}) and commit that, or pick another folder.`,
+      untrack: s.privateTracked
+    }
+  }
+  if (s.privateVisible.length) return { error: `AutoDev couldn’t confirm that git ignores ${listForSentence(s.privateVisible)} here, so it won’t put the character’s office key in this folder.` }
+  return { ok: true }
+}
+
+/**
+ * The one-click fix: `git rm --cached` ONLY AutoDev's tracked private files (the
+ * files stay on disk; the user commits the removal), then re-confirm the exclude.
+ * Nothing else in the repository is touched.
+ */
+export function untrackAutodevPrivate(root: string): { ok: true; untracked: string[] } | { error: string } {
+  const s = autodevGitStatus(root)
+  if (s.kind === 'none') return { ok: true, untracked: [] }
+  if (s.kind === 'unknown') return { error: `AutoDev can’t check git for this folder (${s.why}).` }
+  if (s.privateTracked.length) {
+    try {
+      execFileSync('git', ['rm', '--cached', '--quiet', '--', ...s.privateTracked], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], timeout: 10000, windowsHide: true })
+    } catch (e) {
+      const msg = String((e as { stderr?: Buffer | string }).stderr ?? (e as Error).message ?? e).trim().split('\n')[0]
+      return { error: `git couldn’t untrack ${listForSentence(s.privateTracked)} — ${msg}` }
+    }
+  }
+  const ex = ensureAutodevExcluded(root)
+  if ('error' in ex) return { error: ex.error }
+  return { ok: true, untracked: s.privateTracked }
 }
 
 /** The CLI setting that matches an attached folder's git choice

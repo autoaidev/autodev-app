@@ -364,7 +364,7 @@ test('REGRESSION (round 4 t1 / item 2): a TRACKED .autodev/ fails the ignored ch
   git(repo, 'add', '.autodev')
   git(repo, '-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'i')
   const r = ensureAutodevExcluded(repo)
-  assert.ok('error' in r && /tracked by git/.test(r.error), JSON.stringify(r))
+  assert.ok('error' in r && /tracks \.autodev\/settings\.json/.test(r.error), JSON.stringify(r))
   assert.equal(gitExcludeConfirmed(repo), false)
 })
 

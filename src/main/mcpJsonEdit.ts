@@ -83,6 +83,26 @@ export function findServerByKey(servers: McpServers, key: string): string | null
   return null
 }
 
+/**
+ * The `.mcp.json` entry in `dir` that already carries THIS character's key — in
+ * any form the office accepts: an http entry with `headers.Authorization: Bearer
+ * agt_…` or an `mcp-operate --key agt_…` bridge. Matched by key fingerprint
+ * (keyHash), never by name or URL. null when there is none / the file is
+ * missing or unparseable.
+ */
+export function keyedServerIn(dir: string, key: string): string | null {
+  if (!key) return null
+  const p = parseMcpText(readOrNull(nodePath.join(dir, '.mcp.json')))
+  if (!p.ok) return null
+  const want = keyHash(key)
+  for (const [n, e] of Object.entries(serversOf(p.root))) {
+    if (!e || typeof e !== 'object') continue
+    const k = entryKey(e)
+    if (k && keyHash(k) === want) return n
+  }
+  return null
+}
+
 /** A server name for this character that isn't taken by someone else. */
 export function freeServerName(servers: McpServers, base: string): string {
   if (!Object.prototype.hasOwnProperty.call(servers, base)) return base
@@ -436,8 +456,12 @@ export function releaseOfficeConnection(
     }
   }
   if (opts.unbind !== false) {
+    // A team may commit some of these files on purpose: never edit or delete a
+    // file git tracks (a tracked settings.json never held our key — attach refuses it).
+    const isTracked = opts.isTracked ?? isTrackedByGit
+    const tracked = (rel: string): boolean => isTracked(dir, rel) === true
     const sfile = nodePath.join(dir, '.autodev', 'settings.json')
-    const text = readOrNull(sfile)
+    const text = existsSync(sfile) && tracked('.autodev/settings.json') ? null : readOrNull(sfile)
     const sp = parseMcpText(text)
     if (text !== null && sp.ok) {
       let out = text
@@ -445,7 +469,9 @@ export function releaseOfficeConnection(
       if (out !== text) { try { writeFileAtomic(sfile, out, 0o600) } catch (e) { errors.push(String((e as Error)?.message ?? e)) } }
     } else if (text !== null) errors.push(`Didn’t change ${sfile} — it isn’t valid JSON.`)
     for (const f of ATTACHED_GENERATED) {
-      try { rmSync(nodePath.join(dir, '.autodev', f), { recursive: true, force: true }) } catch { /* not there */ }
+      const p = nodePath.join(dir, '.autodev', f)
+      if (!existsSync(p) || tracked(`.autodev/${f}`)) continue
+      try { rmSync(p, { recursive: true, force: true }) } catch { /* not there */ }
     }
     for (const f of [nodePath.join('.claude', 'settings.json'), nodePath.join('.claude', 'settings.local.json'), nodePath.join('.github', 'copilot', 'settings.json'), nodePath.join('.github', 'copilot', 'settings.local.json')]) {
       const r = stripAutodevHooks(nodePath.join(dir, f))

@@ -14,7 +14,7 @@ export async function importBundled<T = any>(entry: string): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'autodev-app-test-'))
   const stub = `
     const userData = ${JSON.stringify(dir)}
-    export const app = { getPath: () => userData, getVersion: () => '0.0.0-test', isPackaged: false, on() {}, whenReady: () => Promise.resolve() }
+    export const app = { getPath: () => userData, getAppPath: () => userData, getVersion: () => '0.0.0-test', isPackaged: false, on() {}, whenReady: () => Promise.resolve() }
     export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => String(b) }
     export const shell = { openPath: async () => '', openExternal: async () => {} }
     export const BrowserWindow = class { static getAllWindows() { return [] } }

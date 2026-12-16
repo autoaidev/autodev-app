@@ -17,8 +17,8 @@ import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedOperateCommand } from './operateCommand'
 import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
-import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked } from './mcpJsonEdit'
+import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, gitExcludeConfirmed, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn } from './mcpJsonEdit'
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -2831,6 +2831,10 @@ export class PixelOfficeClient {
       if (own && (own.officeSlug !== String(officeSlug).trim().toLowerCase() || own.agentId !== String(ch.id))) {
         return { error: `${dir} is ${own.entry.name || own.entry.slug || 'another character'}’s own folder — it can’t be connected as a different character.` }
       }
+      if (own && isSessionOperated(own.entry)) {
+        const reused = keyedServerIn(dir, key)
+        if (reused) return this.bindSessionReuse(dir, own, key, reused, chSlug, String(ch.name ?? chSlug))
+      }
       const adir = join(dir, '.autodev')
       mkdirSync(adir, { recursive: true })
       const sfile = join(adir, 'settings.json')
@@ -2843,7 +2847,7 @@ export class PixelOfficeClient {
         // Attached (fail closed): the folder is marked attached IN THE SAME WRITE
         // that adds the key, and only once git is confirmed to ignore .autodev/.
         const ex = ensureAutodevExcluded(dir)
-        if ('error' in ex) return { error: ex.error }
+        if ('error' in ex) return { error: ex.hint ? `${ex.error} ${ex.hint}` : ex.error }
         Object.assign(s, attachedSettingsPatch(s, own.entry))
       }
       s.serverBaseUrl = base
@@ -2867,6 +2871,48 @@ export class PixelOfficeClient {
       dbg('bindWorkspaceToOffice: bound', chSlug, '→', dir)
       return { ok: true, slug: chSlug, name: String(ch.name ?? chSlug), ...(connection ? { connection } : {}) }
     } catch (e) { dbg('bindWorkspaceToOffice error', e); return { error: String((e as Error)?.message ?? e) } }
+  }
+
+  /**
+   * Session mode, and the user's own session in `dir` already reaches the office
+   * with THIS character's key (a `.mcp.json` entry carrying it — e.g. an http
+   * `Authorization: Bearer agt_…` entry, matched by key fingerprint). No AutoDev
+   * loop runs here, so nothing needs the key on disk: it is NOT written into
+   * `.autodev/settings.json` (a copy an older bind left there is removed), no
+   * `.autodev/office-mcp.json` is written, and git needn't confirm the exclude for
+   * this to work. The entry is the user's: recorded as not added by AutoDev, so a
+   * detach never removes it.
+   */
+  private bindSessionReuse(dir: string, own: { officeSlug: string; agentId: string }, key: string, server: string, chSlug: string, name: string):
+    { ok: true; slug: string; name: string; connection: { ok: true; status: 'existing'; server: string } } {
+    ensureGitExclude(dir) // best effort — keeps any later .autodev/ file out of git
+    const sfile = join(dir, '.autodev', 'settings.json')
+    if (existsSync(sfile) && gitExcludeConfirmed(dir)) {
+      try {
+        const s = JSON.parse(readFileSync(sfile, 'utf8')) as Record<string, unknown>
+        if (s && typeof s === 'object' && !Array.isArray(s) && s.serverApiKey === key) {
+          delete s.serverApiKey
+          if (typeof s.wsUrl === 'string' && s.wsUrl.includes(key)) delete s.wsUrl
+          writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
+        }
+      } catch { /* unreadable — leave it alone */ }
+    }
+    try { recordCharacterConnection(own.officeSlug, own.agentId, { mcpServer: server, mcpAdded: false, mcpTrustAdded: false, keyHash: keyHash(key) }) } catch { /* best effort */ }
+    dbg('bindWorkspaceToOffice: session reuses', server, 'in', dir, '(no key written)')
+    return { ok: true, slug: chSlug, name, connection: { ok: true, status: 'existing', server } }
+  }
+
+  /**
+   * The office key of a character, but only to recognise an existing `.mcp.json`
+   * entry of it in `dir` (GET credentials never rotates the key). The server
+   * name, or null when there is none / the office can't be asked.
+   */
+  async keyedSessionEntry(dir: string, officeSlug: string, agentId: string): Promise<string | null> {
+    if (!this._authed || !officeSlug || !agentId) return null
+    try {
+      const creds = (await this.getJson(`/api/offices/${encodeURIComponent(officeSlug)}/agents/${encodeURIComponent(agentId)}/credentials`))?.data ?? {}
+      return typeof creds.apiKey === 'string' ? keyedServerIn(dir, creds.apiKey) : null
+    } catch { return null }
   }
 
   /**

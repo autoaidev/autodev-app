@@ -243,7 +243,17 @@ export interface DetectedAgent {
   usedBy: string | null
 }
 export type CharacterFolderCheck =
-  | { ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean }
+  | {
+      ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean
+      /** AutoDev's secret / per-machine files under .autodev/ that git tracks here
+       *  (saving is refused until they're untracked — unless `sessionReuse`). */
+      privateTracked: string[]
+      /** Other tracked files under .autodev/ (e.g. a team's SOUL.md) — a loop here updates them. */
+      loopTracked: string[]
+      /** The folder's .mcp.json already carries this character's key, so session
+       *  mode needs nothing written under .autodev/. */
+      sessionReuse: boolean
+    }
   | { ok: false; error: string; hint?: string }
 export interface CharacterFolderInfo {
   /** The folder the character runs in (attached or default). */
@@ -537,8 +547,11 @@ const api = {
     ipcRenderer.invoke('characterFolder:get', officeSlug, agentSlug, agentId),
   // Attach to `path`, or back to the default folder with null. Applies on the next start.
   characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }):
-    Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string }> =>
+    Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string; untrack?: string[] }> =>
     ipcRenderer.invoke('characterFolder:set', officeSlug, agent, path, opts),
+  // `git rm --cached` ONLY AutoDev's tracked private files in that folder (kept on disk), then confirm the exclude.
+  characterFolderUntrackPrivate: (path: string): Promise<{ ok: true; untracked: string[] } | { error: string }> =>
+    ipcRenderer.invoke('characterFolder:untrackPrivate', path),
   // What Agents-tab Remove would do: delete (an AutoDev-made folder) or keep it on disk.
   removalPreview: (path: string): Promise<{ deletes: boolean; reason?: string }> => ipcRenderer.invoke('agents:removalPreview', path),
   // A character's workspace folder path (same resolver as Open folder; never creates it).
