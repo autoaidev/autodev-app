@@ -16,7 +16,8 @@ import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
-import { deleteBlockedReason, isProtectedFolder } from './characterFolders'
+import { deleteBlockedReason, protectedFolders } from './characterFolders'
+import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
 import { buildPresenceIndex, lookupPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
@@ -680,51 +681,34 @@ export class AgentManager extends EventEmitter {
    *     one (contains a `.autodev` dir).
    * Unregisters first (which stops the loop + drops watchers), then rms the tree.
    */
-  removeFolder(path: string): { ok: true; kept?: true } | { error: string } {
+  removeFolder(path: string): { ok: true; kept?: true; reason?: string } | { error: string } {
     const p = String(path ?? '').trim()
     if (!p) return { error: 'No path.' }
-    const resolved = resolve(p)
-    const forbidden = new Set([resolve('/'), resolve(homedir())])
-    if (resolved === '/' || forbidden.has(resolved) || resolved.split(sep).filter(Boolean).length < 2) {
-      return { error: 'Refusing to delete a filesystem or home root.' }
-    }
-    // Never wipe a whole workspace root (custom or default) — only folders inside it.
-    // Never wipe a workspace root (custom or default) or any folder that CONTAINS one.
-    if (knownWorkspaceRoots().some((r) => isSameOrInside(r, resolved))) {
-      return { error: 'Refusing to delete the workspace folder itself.' }
-    }
     if (this.isMoving(p)) return { error: AgentManager.MOVING_ERR }
     // SAFETY (Change 1): never folder-delete a locally-operated office character's
-    // scratch dir — that would nuke the app-owned office scratch tree out from
-    // under a live Operate session. The Agents tab hides Remove for these, but
-    // guard here too so no caller can wipe it. (Close the Operate session instead;
-    // office loop scratch dirs spawned by spawnOffice are NOT in _operating, so
-    // office:stopOffice's removeFolder cleanup still works.)
+    // scratch dir out from under a live Operate session (close it instead).
     if (this._operating.has(p)) {
       return { error: 'This is an office character being operated — close its Operate session instead of deleting the folder.' }
     }
-    // NEVER delete a folder an office character is attached to ("Work in an
-    // existing folder" — the user's own project) or one that contains it. Removing
-    // it from AutoDev only stops + untracks it; the folder stays exactly as it is.
-    const blocked = deleteBlockedReason(resolved)
-    if (blocked !== null) {
-      if (!isProtectedFolder(resolved)) return { error: blocked } // contains one: refuse outright
-      this.remove(p) // stop + untrack; the folder is left exactly as it is
-      return { ok: true, kept: true }
-    }
-    const registered = this._paths.includes(p)
-    const looksLikeWorkspace = existsSync(join(p, '.autodev'))
-    if (!registered && !looksLikeWorkspace) {
-      return { error: 'Refusing to delete a folder that is not a registered AutoDev workspace.' }
-    }
-    // Unregister first so the loop is stopped and watchers are torn down before rm.
-    this.remove(p)
-    try {
-      rmSync(p, { recursive: true, force: true })
-      return { ok: true }
-    } catch (e: any) {
-      return { error: e?.message ?? 'Failed to delete the workspace folder.' }
-    }
+    // ALLOWLIST (folderRemoval.ts): a recursive delete only for a folder strictly
+    // inside an AutoDev workspace root and nowhere near a folder a character is
+    // (or was) attached to — everything else is stopped + untracked and KEPT.
+    return removeWorkspaceFolder(p, {
+      ctx: { roots: knownWorkspaceRoots(), attached: protectedFolders() },
+      untrack: (x) => this.remove(x),
+      rm: (real) => rmSync(real, { recursive: true, force: true }),
+      // Second layer — the historic denylist.
+      deny: (x) => {
+        const resolved = resolve(x)
+        const forbidden = new Set([resolve('/'), resolve(homedir())])
+        if (resolved === '/' || forbidden.has(resolved) || resolved.split(sep).filter(Boolean).length < 2) return 'Refusing to delete a filesystem or home root.'
+        if (knownWorkspaceRoots().some((r) => isSameOrInside(r, resolved))) return 'Refusing to delete the workspace folder itself.'
+        const blocked = deleteBlockedReason(resolved)
+        if (blocked) return blocked
+        if (!this._paths.includes(x) && !existsSync(join(x, '.autodev'))) return 'Refusing to delete a folder that is not a registered AutoDev workspace.'
+        return null
+      }
+    })
   }
 
   // A loop can be running for a workspace WITHOUT this app having spawned it —

@@ -30,7 +30,8 @@ import { homedir } from 'os'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
 import { detectRunningAgents, type RunningAgent } from './runningAgents'
-import { releaseOfficeConnection } from './mcpJsonEdit'
+import { releaseOfficeConnection, isTrackedByGit } from './mcpJsonEdit'
+import { removeOfficeFolders, forgetCharacter, removalDecision } from './folderRemoval'
 import { readTodoStatus } from './todoStatus'
 import { installFileLog, fileLogInfo } from './logFile'
 import { getDiskUsage, cancelDiskUsage, clearDiskUsageCache, type DiskUsageResult } from './diskUsage'
@@ -406,9 +407,9 @@ async function reconcileHostedOffice(key: string, h: HostedOffice, roster: Offic
     const gone: Array<{ name: string; path: string }> = []
     for (const t of plan.remove) {
       const name = readLoopIdentity(t.path).name || basename(t.path)
-      manager.remove(t.path) // stop (kill by pid, leader reap, stay-stopped marker) + untrack; folder kept
-      // A removed character's "own folder" mapping goes too (the folder stays).
-      for (const a of attachedHere) if (ws.samePath(a.entry.path, t.path)) detachCharacterFolder(h.slug, a.agentId)
+      const own = attachedHere.find((a) => ws.samePath(a.entry.path, t.path))
+      if (own) forgetCharacter(t.path, characterForgetDeps(h.slug, own.agentId)) // untrack + detach; folder kept
+      else manager.remove(t.path) // stop (kill by pid, leader reap, stay-stopped marker) + untrack; folder kept
       gone.push({ name, path: t.path })
     }
     console.log(`[hosted-office] ${h.slug}: removed ${gone.length} character(s) no longer on the roster`)
@@ -1049,25 +1050,25 @@ ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
   unhostOffice(officeSlug)
   const paths = officeTrackedPaths(officeSlug, root)
   const attached = cf.attachedForOffice(officeSlug).map((a) => a.entry.path)
-  let removed = 0
+  // Operate characters must have their PTY killed + be de-registered FIRST —
+  // removeFolder hard-refuses a path while it is still in _operating.
   for (const p of paths) {
-    // Operate characters must have their PTY killed + be de-registered FIRST —
-    // removeFolder hard-refuses a path while it is still in _operating. After
-    // endOperate the scratch dir is deletable via its `.autodev` workspace marker.
-    if (manager.isOperating(p)) {
-      for (const [id, cwd] of operatePtyCwd) if (cwd === p) {
-        const pid = ptys.pidOf(id)
-        ptys.kill(id)
-        killTree(pid)
-      }
-      manager.endOperate(p)
+    if (!manager.isOperating(p)) continue
+    for (const [id, cwd] of operatePtyCwd) if (cwd === p) {
+      const pid = ptys.pidOf(id)
+      ptys.kill(id)
+      killTree(pid)
     }
-    // A character's OWN folder (the user's project): stop + untrack only — never
-    // deleted (removeFolder refuses it too; this keeps the intent explicit).
-    if (attached.some((a) => ws.samePath(a, p))) { manager.remove(p); removed++; continue }
-    const r = manager.removeFolder(p)
-    if ('ok' in r) removed++
+    manager.endOperate(p)
   }
+  // folderRemoval.removeOfficeFolders: a character's OWN folder is only stopped +
+  // untracked; the rest goes through the delete ALLOWLIST (AgentManager.removeFolder).
+  const res = removeOfficeFolders(paths, attached, {
+    ctx: { roots: ws.knownWorkspaceRoots(), attached: cf.protectedFolders() },
+    untrack: (p) => manager.remove(p),
+    rm: () => { /* unused: removeFolder below owns the delete */ }
+  }, (p) => manager.removeFolder(p))
+  const removed = res.removed
   // Drop the office's "own folder" mappings (and only the office connections WE
   // added there) — the folders themselves are untouched.
   try { for (const e of cf.clearOfficeFolders(officeSlug)) releaseOfficeConnection(e.path, e) } catch { /* best effort */ }
@@ -1120,10 +1121,7 @@ ipcMain.handle('office:deleteAgent', async (_e, officeSlug: string, agentId: str
     // there and drop the mapping. The folder itself is never touched.
     try {
       const own = cf.characterFolderFor(officeSlug, agentId, undefined)
-      if (own) {
-        if (manager.list().some((x) => ws.samePath(x.path, own.path)) && !manager.isOperating(own.path)) manager.remove(own.path)
-        detachCharacterFolder(officeSlug, agentId)
-      }
+      if (own) forgetCharacter(own.path, characterForgetDeps(officeSlug, agentId))
     } catch { /* best effort */ }
   }
   return r
@@ -1154,6 +1152,16 @@ function detachCharacterFolder(officeSlug: string, agentId: string): cf.Characte
     if (gone) releaseOfficeConnection(gone.path, gone)
     return gone
   } catch { return null }
+}
+
+/** forgetCharacter's app wiring (deleted / roster-removed attached character). */
+function characterForgetDeps(officeSlug: string, agentId: string): Parameters<typeof forgetCharacter>[1] {
+  return {
+    tracked: (p) => manager.list().some((x) => ws.samePath(x.path, p)),
+    operating: (p) => manager.isOperating(p),
+    untrack: (p) => manager.remove(p),
+    detach: () => { detachCharacterFolder(officeSlug, agentId) }
+  }
 }
 
 /** Roots whose contents are AutoDev's own character folders (+ the CLI default). */
@@ -1196,11 +1204,32 @@ ipcMain.handle('characterFolder:pick', async (_e, start?: string) => {
   return r.canceled ? null : (r.filePaths[0] ?? null)
 })
 
-ipcMain.handle('characterFolder:isProtected', (_e, path: string) => !!path && isAbsolute(String(path)) && cf.isProtectedFolder(String(path)))
+// What Agents-tab Remove would do to a folder (the delete allowlist): only a
+// folder strictly inside an AutoDev workspace root is deleted; anything else is
+// removed from AutoDev and kept on disk.
+ipcMain.handle('agents:removalPreview', (_e, path: string) => {
+  const p = String(path ?? '')
+  if (!p || !isAbsolute(p)) return { deletes: false, reason: 'Not a folder path.' }
+  const d = removalDecision(p, { roots: ws.knownWorkspaceRoots(), attached: cf.protectedFolders() })
+  return d.action === 'delete' ? { deletes: true } : { deletes: false, reason: d.reason }
+})
+
+/** Plain words for what happened to a character's office connection in its folder. */
+function connectionNote(conn: Awaited<ReturnType<typeof office.ensureAttachedOfficeConnection>> | undefined):
+  { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } | undefined {
+  if (!conn) return undefined
+  if ('error' in conn) return { status: 'error', message: conn.error }
+  switch (conn.status) {
+    case 'existing': return { status: 'existing', server: conn.server, message: 'Using the existing office connection in this folder.' }
+    case 'added': return { status: 'added', server: conn.server, message: 'Added an office connection to .mcp.json.' }
+    case 'updated': return { status: 'updated', server: conn.server, message: 'Updated AutoDev’s office connection in .mcp.json.' }
+    default: return { status: 'local-only', server: conn.server, message: `${conn.reason ?? ''} The character connects through its own settings in .autodev/ instead.`.trim() }
+  }
+}
 
 /** Read-only check of a folder before attaching (nothing is written). */
 function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId: string }):
-  { ok: true; path: string; isGitRepo: boolean; hasTodo: boolean; hasAutodev: boolean } | { ok: false; error: string; hint?: string } {
+  { ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean } | { ok: false; error: string; hint?: string } {
   const v = ws.validateAttachFolder(String(path ?? ''), { knownRoots: autodevOwnedRoots() })
   if (!v.ok) return v
   const other = attachedLabel(v.path, self)
@@ -1209,8 +1238,8 @@ function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId
     ok: true,
     path: v.path,
     isGitRepo: cf.isGitRepo(v.path),
-    hasTodo: existsSync(join(v.path, 'TODO.md')),
-    hasAutodev: existsSync(join(v.path, '.autodev'))
+    hasAutodev: existsSync(join(v.path, '.autodev')),
+    mcpTracked: isTrackedByGit(v.path, '.mcp.json') === true
   }
 }
 
@@ -1246,19 +1275,16 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
     // Moving to another folder: take back only what we added in the old one.
     const prev = cf.characterFolderFor(officeSlug, id, undefined)
     if (prev && !ws.samePath(prev.path, c.path)) releaseOfficeConnection(prev.path, prev)
-    const entry = cf.setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, c.path, { gitExclude: opts?.gitExclude !== false })
-    // Keep AutoDev's files out of git right away (the user's choice; default on).
-    // Never edits .gitignore; a non-repo gets nothing.
-    if (entry.gitExclude !== false) cf.ensureGitExclude(c.path)
-    // Its office connection in that folder: reuse one that's already there for
-    // this character, else add one (merged into .mcp.json, key never re-issued).
-    const conn = await office.ensureAttachedOfficeConnection(officeSlug, id, agent.slug || id, c.path)
-    return {
-      ok: true as const, path: c.path, attached: true,
-      connection: 'error' in conn
-        ? { status: 'error' as const, message: conn.error }
-        : { status: conn.status, server: conn.server, message: conn.status === 'existing' ? 'Using the existing office connection in this folder.' : 'Added an office connection to .mcp.json.' }
-    }
+    cf.setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, c.path, { gitExclude: opts?.gitExclude !== false })
+    // `.autodev/` (it will hold the key) goes into .git/info/exclude right away —
+    // never .gitignore; a non-repo gets nothing.
+    cf.ensureGitExclude(c.path)
+    // Bind the folder to THIS character (key only in the git-excluded
+    // .autodev/settings.json) and set up its key-less office connection: reuse
+    // one already there for this character, else add one where that's safe.
+    const bound = await office.bindWorkspaceToOffice(c.path, officeSlug, { id, slug: agent.slug, name: agent.name }, false)
+    const conn = 'error' in bound ? { error: bound.error } : bound.connection
+    return { ok: true as const, path: c.path, attached: true, connection: connectionNote(conn) }
   } catch (e) { return { error: `Couldn’t save the character’s folder — ${String((e as Error)?.message ?? e)}` } }
 })
 
@@ -1444,7 +1470,7 @@ ipcMain.handle('workspace:pickRoot', async () => {
 })
 ipcMain.handle('workspace:checkRoot', async (_e, candidate: string) => {
   await ws.probeRootsFresh() // user-facing: never trust a stale cached "missing"
-  const v = ws.validateWorkspaceRoot(String(candidate ?? ''), { currentRoot: ws.getWorkspaceRoot(), knownRoots: ws.allConfiguredRoots(), create: false, workspaces: [...manager.list().map((s) => s.path), ...cf.protectedFolders()] })
+  const v = ws.validateWorkspaceRoot(String(candidate ?? ''), { currentRoot: ws.getWorkspaceRoot(), knownRoots: ws.allConfiguredRoots(), create: false, workspaces: [...manager.list().map((s) => s.path), ...(cf.protectedFolders() ?? [])] })
   if (!v.ok) return v
   const offices = ws.listLocalOffices().filter((o) => !ws.samePath(o.root, v.path))
   const running = offices.flatMap((o) => runningUnder(o.dir, o.slug))

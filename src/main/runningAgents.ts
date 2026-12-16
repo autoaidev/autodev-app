@@ -27,7 +27,7 @@
 import * as nodePath from 'path'
 import { homedir } from 'os'
 import { execFile } from 'child_process'
-import { promises as fsp, readdirSync, readFileSync, readlinkSync } from 'fs'
+import { promises as fsp } from 'fs'
 
 export type AgentKind = 'claude' | 'grok' | 'opencode' | 'codex' | 'copilot' | 'gemini'
 
@@ -120,6 +120,9 @@ export function classifyAgentArgv(argv: string[]): { provider: AgentKind; host: 
   if (!kind) return null
   if (rest.length && NOT_A_SESSION.has(rest[0])) return null
   if (kind === 'opencode' && rest[0] === 'serve') return null
+  // AutoDev's always-open grok LEADER daemon (`grok agent … leader --leader-socket …`)
+  // is reparented to init, so ancestry can't tell — its argv can.
+  if (kind === 'grok' && (rest.includes('--leader-socket') || (rest[0] === 'agent' && rest.includes('leader')))) return null
   return { provider: kind, host: hostOf(exe, rest, kind) }
 }
 
@@ -196,11 +199,18 @@ export function dedupeAgents(list: RunningAgent[], win = process.platform === 'w
 
 // ── Linux /proc ──────────────────────────────────────────────────────────────
 
-/** The bits of /proc this scan reads (sync — a few small files per candidate). */
+/** The bits of /proc this scan reads — async (libuv pool), so the caller's
+ *  timeout really bounds the scan and the main thread never blocks on /proc. */
 export interface ProcReader {
-  readdir(dir: string): string[]
-  readFile(path: string): string
-  readlink(path: string): string
+  readdir(dir: string): Promise<string[]>
+  readFile(path: string): Promise<string>
+  readlink(path: string): Promise<string>
+}
+
+/** A process AutoDev started: the CLI loop exports AUTODEV_LOOP_ROOT to itself and
+ *  every provider it spawns (also survives reparenting, e.g. the grok keepalive). */
+export function isAutodevEnv(environ: string): boolean {
+  return /(?:^|\0)AUTODEV_LOOP_ROOT=/.test(environ)
 }
 
 export interface ScanOpts {
@@ -215,32 +225,32 @@ export interface ScanOpts {
 
 /** Running agent processes from a /proc tree (Linux). Unreadable entries — another
  *  user's process (EACCES), a process that just exited — are skipped silently. */
-export function scanProc(fs: ProcReader, opts: ScanOpts): RunningAgent[] {
+export async function scanProc(fs: ProcReader, opts: ScanOpts): Promise<RunningAgent[]> {
   const root = opts.root ?? '/proc'
   const clk = opts.clkTck ?? 100
   let ents: string[]
-  try { ents = fs.readdir(root) } catch { return [] }
+  try { ents = await fs.readdir(root) } catch { return [] }
   let btime: number | null = null
-  try { btime = parseBootTime(fs.readFile(`${root}/stat`)) } catch { /* no start times */ }
+  try { btime = parseBootTime(await fs.readFile(`${root}/stat`)) } catch { /* no start times */ }
   const statCache = new Map<number, { ppid: number; startTicks: number } | null>()
-  const stat = (pid: number): { ppid: number; startTicks: number } | null => {
+  const stat = async (pid: number): Promise<{ ppid: number; startTicks: number } | null> => {
     if (!statCache.has(pid)) {
-      let s: { ppid: number; startTicks: number } | null = null
-      try { s = parseProcStat(fs.readFile(`${root}/${pid}/stat`)) } catch { /* gone */ }
-      statCache.set(pid, s)
+      let st: { ppid: number; startTicks: number } | null = null
+      try { st = parseProcStat(await fs.readFile(`${root}/${pid}/stat`)) } catch { /* gone */ }
+      statCache.set(pid, st)
     }
     return statCache.get(pid) ?? null
   }
-  const argvOf = (pid: number): string[] => {
-    try { return fs.readFile(`${root}/${pid}/cmdline`).split('\0').filter(Boolean) } catch { return [] }
+  const argvOf = async (pid: number): Promise<string[]> => {
+    try { return (await fs.readFile(`${root}/${pid}/cmdline`)).split('\0').filter(Boolean) } catch { return [] }
   }
   /** Descends from this app or from an AutoDev loop/supervisor/bridge? */
-  const ownedByAutodev = (pid: number): boolean => {
-    let cur = stat(pid)?.ppid ?? 0
+  const ownedByAutodev = async (pid: number): Promise<boolean> => {
+    let cur = (await stat(pid))?.ppid ?? 0
     for (let depth = 0; depth < 16 && cur > 1; depth++) {
       if (cur === opts.selfPid) return true
-      if (isAutodevOwnerArgv(argvOf(cur))) return true
-      cur = stat(cur)?.ppid ?? 0
+      if (isAutodevOwnerArgv(await argvOf(cur))) return true
+      cur = (await stat(cur))?.ppid ?? 0
     }
     return false
   }
@@ -251,18 +261,19 @@ export function scanProc(fs: ProcReader, opts: ScanOpts): RunningAgent[] {
     const pid = Number(ent)
     if (pid === opts.selfPid) continue
     try {
-      const comm = fs.readFile(`${root}/${ent}/comm`).trim().toLowerCase()
+      const comm = (await fs.readFile(`${root}/${ent}/comm`)).trim().toLowerCase()
       if (comm && !AGENT_COMMS.has(comm)) continue
     } catch { /* unreadable comm: fall through to the cmdline check */ }
-    const argv = argvOf(pid)
+    const argv = await argvOf(pid)
     const cls = classifyAgentArgv(argv)
     if (!cls) continue
     let cwd: string
-    try { cwd = fs.readlink(`${root}/${ent}/cwd`) } catch { continue } // another user's / gone
+    try { cwd = await fs.readlink(`${root}/${ent}/cwd`) } catch { continue } // another user's / gone
     if (!cwd || cwd.endsWith(' (deleted)') || cwd === '/') continue
     if (opts.isExcludedCwd(cwd)) continue
-    if (ownedByAutodev(pid)) continue
-    const st = stat(pid)
+    try { if (isAutodevEnv(await fs.readFile(`${root}/${ent}/environ`))) continue } catch { /* unreadable: ancestry decides */ }
+    if (await ownedByAutodev(pid)) continue
+    const st = await stat(pid)
     const startedAt = st && btime != null ? Math.round(btime * 1000 + (st.startTicks / clk) * 1000) : undefined
     out.push({ provider: cls.provider, cwd, host: cls.host, label: `${PROVIDER_NAMES[cls.provider]} · ${cls.host}`, source: 'process', pid, startedAt })
   }
@@ -457,9 +468,9 @@ export function within<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
 
 /** Real /proc reader. */
 export const nodeProcReader: ProcReader = {
-  readdir: (d) => readdirSync(d),
-  readFile: (p) => readFileSync(p, 'utf8'),
-  readlink: (p) => readlinkSync(p)
+  readdir: (d) => fsp.readdir(d),
+  readFile: (p) => fsp.readFile(p, 'utf8'),
+  readlink: (p) => fsp.readlink(p)
 }
 
 function execText(cmd: string, args: string[], ms: number): Promise<string> {
@@ -494,12 +505,7 @@ export async function detectRunningAgents(o: DetectOpts): Promise<RunningAgent[]
   const ms = o.timeoutMs ?? 3000
   const home = o.home ?? homedir()
   const procs: Promise<RunningAgent[]> = (async () => {
-    if (platform === 'linux') {
-      // Sync /proc reads of a few small files per candidate — deferred a tick so
-      // the IPC reply path isn't blocked by the call itself.
-      await new Promise((r) => setImmediate(r))
-      return scanProc(nodeProcReader, { selfPid, isExcludedCwd: o.isExcludedCwd })
-    }
+    if (platform === 'linux') return scanProc(nodeProcReader, { selfPid, isExcludedCwd: o.isExcludedCwd })
     if (platform === 'darwin') {
       const rows = parsePs(await execText('ps', ['-axo', 'pid=,ppid=,uid=,lstart=,command='], ms))
       const uid = typeof process.getuid === 'function' ? process.getuid() : -1

@@ -243,7 +243,7 @@ export interface DetectedAgent {
   usedBy: string | null
 }
 export type CharacterFolderCheck =
-  | { ok: true; path: string; isGitRepo: boolean; hasTodo: boolean; hasAutodev: boolean }
+  | { ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean }
   | { ok: false; error: string; hint?: string }
 export interface CharacterFolderInfo {
   /** The folder the character runs in (attached or default). */
@@ -525,10 +525,10 @@ const api = {
     ipcRenderer.invoke('characterFolder:get', officeSlug, agentSlug, agentId),
   // Attach to `path`, or back to the default folder with null. Applies on the next start.
   characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean }):
-    Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'error'; server?: string; message: string } } | { error: string; hint?: string }> =>
+    Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string }> =>
     ipcRenderer.invoke('characterFolder:set', officeSlug, agent, path, opts),
-  // Is this a folder a character is/was attached to (the user's own — never deleted)?
-  isProtectedFolder: (path: string): Promise<boolean> => ipcRenderer.invoke('characterFolder:isProtected', path),
+  // What Agents-tab Remove would do: delete (an AutoDev-made folder) or keep it on disk.
+  removalPreview: (path: string): Promise<{ deletes: boolean; reason?: string }> => ipcRenderer.invoke('agents:removalPreview', path),
   // A character's workspace folder path (same resolver as Open folder; never creates it).
   // Null for an invalid identifier. Lets the renderer cancel that path's disk-usage walk.
   characterWorkspaceDir: (officeSlug: string, agentSlug: string, agentId: string): Promise<string | null> =>

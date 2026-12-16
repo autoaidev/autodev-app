@@ -173,3 +173,15 @@ export function buildOperateCommand(provider: string, hasResumableGrokSession: b
   }
   return `claude --continue ${kick}`
 }
+
+/**
+ * The Operate command for a character attached to the user's own folder: never
+ * resume the user's latest session there (`--continue` is dropped by the caller
+ * building with no resumable session), and claude gets the character's office
+ * connection from the git-excluded `.autodev/office-mcp.json` (nothing in the
+ * user's `.mcp.json` is trusted or required).
+ */
+export function attachedOperateCommand(command: string): string {
+  const c = command.replace(/^claude --continue /, 'claude ')
+  return c.startsWith('claude ') ? c.replace(/^claude /, 'claude --mcp-config .autodev/office-mcp.json ') : c
+}

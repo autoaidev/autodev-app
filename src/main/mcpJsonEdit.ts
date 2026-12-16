@@ -1,72 +1,51 @@
 /**
- * Safe edits of a folder's `.mcp.json` — the ONE writer for office-connection
- * entries (pixelOffice.mergeMcpJson routes through `upsertMcpServer`).
+ * Safe edits of a folder's `.mcp.json` (and other small JSON config files) — the
+ * ONE writer for office-connection entries (pixelOffice.mergeMcpJson routes
+ * through `upsertMcpServer`).
  *
  * Rules (the folder may be the USER's project, see characterFolders.ts):
- *  - MERGE, never overwrite: only the named server changes; every other server,
- *    top-level key, key order and the user's `enabled:false`/disabled flags stay.
- *  - JSON is re-serialized with the file's own indent + trailing newline. A JSONC
- *    file (comments / trailing commas) is edited TEXTUALLY (the new entry is
- *    inserted right after `"mcpServers": {`), so comments and formatting survive;
- *    removing from a JSONC file is refused (the caller says "remove it by hand").
+ *  - MERGE, never overwrite: edits go through jsonc-parser `modify` + `applyEdits`,
+ *    so only the named server changes — every other server, top-level key, key
+ *    order, formatting, comments (JSONC) and the user's disabled flags stay. After
+ *    an edit the text is re-parsed and the entry verified at top-level
+ *    `mcpServers` before anything is written.
  *  - An unparseable file is NEVER touched — the caller surfaces the error.
- *  - Writes are atomic (temp file + rename) and owner-only (entries carry keys).
+ *  - Writes are atomic (temp + rename) to the file's REAL path (a symlinked
+ *    `.mcp.json` stays a symlink) and keep the file's own mode.
  *
- * Office connections: a character is "already connected" in a folder when an
- * office entry carries ITS agent key (Authorization: Bearer … / `--key …`) — the
- * key identifies agent + office — or, failing that, an entry named
- * `pixel-office-<slug>` points at the same office origin. A match is reused as-is:
- * no new key, no duplicate. Other characters' `pixel-office-*` entries are left
- * alone. Key values are compared in memory only and never logged or returned.
+ * Attached folders (a character works in the user's own repo) get a KEY-LESS
+ * connection (`<shim> mcp-operate <dir>` — the bridge reads the key from the
+ * git-excluded `.autodev/settings.json`), so no secret ever lands where git sees
+ * it, and a TRACKED `.mcp.json` is never edited (the loop connects through
+ * `.autodev/office-mcp.json` instead). Reuse is by agent KEY only: an entry that
+ * already carries this character's key is this character's connection.
  *
  * Electron-free, no sibling value imports (node --test).
  */
 import * as nodePath from 'path'
-import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync, unlinkSync } from 'fs'
+import { execFileSync } from 'child_process'
+import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync, unlinkSync, statSync, realpathSync, mkdirSync } from 'fs'
+import { parse as parseJsonc, modify, applyEdits, type ParseError, type FormattingOptions } from 'jsonc-parser'
 
 export type McpServers = Record<string, Record<string, unknown>>
-
-/** Strip `//` and block comments (outside strings) and trailing commas. */
-export function stripJsonc(text: string): string {
-  let out = ''
-  let i = 0
-  let inStr = false
-  while (i < text.length) {
-    const c = text[i]
-    if (inStr) {
-      out += c
-      if (c === '\\') { out += text[i + 1] ?? ''; i += 2; continue }
-      if (c === '"') inStr = false
-      i++
-      continue
-    }
-    if (c === '"') { inStr = true; out += c; i++; continue }
-    if (c === '/' && text[i + 1] === '/') { while (i < text.length && text[i] !== '\n') i++; continue }
-    if (c === '/' && text[i + 1] === '*') { const end = text.indexOf('*/', i + 2); i = end < 0 ? text.length : end + 2; continue }
-    out += c
-    i++
-  }
-  return out.replace(/,(\s*[}\]])/g, '$1')
-}
 
 export type ParsedMcp =
   | { ok: true; kind: 'json' | 'jsonc' | 'empty'; root: Record<string, unknown> }
   | { ok: false; error: string }
 
-/** Parse a `.mcp.json` body: strict JSON, else JSONC; an empty/missing body = {}. */
+/** Parse a config body: strict JSON, else JSONC (comments / trailing commas); an
+ *  empty/missing body = {}. Anything else (syntax errors, non-object) = not ok. */
 export function parseMcpText(text: string | null): ParsedMcp {
   if (text === null || !text.trim()) return { ok: true, kind: 'empty', root: {} }
-  const asObj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
+  const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
   try {
-    const r = asObj(JSON.parse(text))
-    if (r) return { ok: true, kind: 'json', root: r }
-    return { ok: false, error: 'its top level isn’t a JSON object' }
+    const r: unknown = JSON.parse(text)
+    return isObj(r) ? { ok: true, kind: 'json', root: r } : { ok: false, error: 'its top level isn’t a JSON object' }
   } catch { /* try JSONC */ }
-  try {
-    const r = asObj(JSON.parse(stripJsonc(text)))
-    if (r) return { ok: true, kind: 'jsonc', root: r }
-  } catch { /* unparseable */ }
-  return { ok: false, error: 'it isn’t valid JSON' }
+  const errors: ParseError[] = []
+  const r: unknown = parseJsonc(text, errors, { allowTrailingComma: true, disallowComments: false })
+  if (errors.length || !isObj(r)) return { ok: false, error: 'it isn’t valid JSON' }
+  return { ok: true, kind: 'jsonc', root: r }
 }
 
 export function serversOf(root: Record<string, unknown>): McpServers {
@@ -93,103 +72,86 @@ export function entryUrl(e: Record<string, unknown>): string | null {
   return i >= 0 && args[i + 1] ? args[i + 1] : null
 }
 
-function originOf(u: string | null | undefined): string | null {
-  try { return u ? new URL(u).origin : null } catch { return null }
-}
-
-/** Office-connection server names: `pixel-office` and `pixel-office-<slug>`. */
-export function isOfficeServerName(name: string): boolean {
-  return name === 'pixel-office' || name.startsWith('pixel-office-')
-}
-
-/**
- * The server in `servers` that already connects THIS character (see header), or
- * null. `key` = the character's agent key; `officeUrl` = its office-MCP url.
- */
-export function findCharacterServer(servers: McpServers, want: { name: string; key?: string | null; officeUrl: string }): string | null {
-  if (want.key) {
-    for (const [n, e] of Object.entries(servers)) {
-      if (e && typeof e === 'object' && entryKey(e) === want.key) return n
-    }
-  }
-  const e = servers[want.name]
-  if (e && typeof e === 'object') {
-    const o = originOf(entryUrl(e))
-    if (o && o === originOf(want.officeUrl)) return want.name
+/** The server in `servers` that carries THIS character's agent key, or null. The
+ *  key identifies agent + office; names and URLs alone prove nothing. */
+export function findServerByKey(servers: McpServers, key: string): string | null {
+  if (!key) return null
+  for (const [n, e] of Object.entries(servers)) {
+    if (e && typeof e === 'object' && entryKey(e) === key) return n
   }
   return null
 }
 
 /** A server name for this character that isn't taken by someone else. */
 export function freeServerName(servers: McpServers, base: string): string {
-  if (!servers[base]) return base
-  for (let i = 2; i < 100; i++) if (!servers[`${base}-${i}`]) return `${base}-${i}`
+  if (!Object.prototype.hasOwnProperty.call(servers, base)) return base
+  for (let i = 2; i < 100; i++) if (!Object.prototype.hasOwnProperty.call(servers, `${base}-${i}`)) return `${base}-${i}`
   return `${base}-${Date.now()}`
 }
 
-function detectIndent(text: string): string {
+function formattingOf(text: string): FormattingOptions {
   const m = text.match(/\n([ \t]+)"/)
-  return m ? m[1] : '  '
+  const ind = m ? m[1] : '  '
+  return { insertSpaces: !ind.includes('\t'), tabSize: ind.includes('\t') ? 1 : ind.length, eol: /\r\n/.test(text) ? '\r\n' : '\n' }
 }
 
-/** New body with `name` set to `entry` (see header for JSON vs JSONC). */
+function deepEqual(a: unknown, b: unknown): boolean { return JSON.stringify(a) === JSON.stringify(b) }
+
+/** New body with `name` set to `entry` under top-level `mcpServers` (verified). */
 export function upsertServerText(text: string | null, name: string, entry: Record<string, unknown>): { ok: true; text: string } | { ok: false; error: string } {
   const p = parseMcpText(text)
   if (!p.ok) return p
-  if (p.kind !== 'jsonc') {
-    const root = p.root
-    const servers = root.mcpServers && typeof root.mcpServers === 'object' && !Array.isArray(root.mcpServers) ? root.mcpServers as McpServers : (root.mcpServers = {}) as McpServers
-    servers[name] = entry
-    const indent = text ? detectIndent(text) : '  '
-    const nl = text && /\r\n/.test(text) ? '\r\n' : '\n'
-    let out = JSON.stringify(root, null, indent)
-    if (nl === '\r\n') out = out.replace(/\n/g, '\r\n')
-    return { ok: true, text: out + (text === null || !text.trim() || /\r?\n$/.test(text) ? nl : '') }
-  }
-  // JSONC: insert textually so comments/formatting survive.
+  if (p.kind === 'empty') return { ok: true, text: JSON.stringify({ mcpServers: { [name]: entry } }, null, 2) + '\n' }
   const src = text as string
-  if (Object.prototype.hasOwnProperty.call(serversOf(p.root), name)) return { ok: false, error: `it has comments and already lists "${name}" — edit that entry by hand` }
-  const m = /"mcpServers"\s*:\s*\{/.exec(src)
-  if (!m) return { ok: false, error: 'it has comments and no "mcpServers" section to add to' }
-  const indent = detectIndent(src)
-  const at = m.index + m[0].length
-  const empty = Object.keys(serversOf(p.root)).length === 0
-  const body = JSON.stringify(entry, null, indent).split('\n').map((l, i) => (i === 0 ? l : indent + indent + l)).join('\n')
-  const insert = `\n${indent}${indent}${JSON.stringify(name)}: ${body}${empty ? '' : ','}`
-  return { ok: true, text: src.slice(0, at) + insert + src.slice(at) }
+  let out: string
+  try { out = applyEdits(src, modify(src, ['mcpServers', name], entry, { formattingOptions: formattingOf(src) })) } catch (e) {
+    return { ok: false, error: `it couldn’t be edited safely (${String((e as Error)?.message ?? e)})` }
+  }
+  const check = parseMcpText(out)
+  if (!check.ok || !deepEqual(serversOf(check.root)[name], entry)) return { ok: false, error: 'the edit couldn’t be verified, so nothing was changed' }
+  return { ok: true, text: out }
 }
 
-/** New body without server `name` (JSON only; JSONC is refused). */
+/** New body without server `name` (verified; other content kept verbatim). */
 export function removeServerText(text: string | null, name: string): { ok: true; text: string | null; removed: boolean } | { ok: false; error: string } {
   const p = parseMcpText(text)
   if (!p.ok) return p
   if (!Object.prototype.hasOwnProperty.call(serversOf(p.root), name)) return { ok: true, text, removed: false }
-  if (p.kind === 'jsonc') return { ok: false, error: `it has comments — remove the "${name}" entry by hand` }
-  delete serversOf(p.root)[name]
-  const indent = detectIndent(text as string)
-  const nl = /\r\n/.test(text as string) ? '\r\n' : '\n'
-  let out = JSON.stringify(p.root, null, indent)
-  if (nl === '\r\n') out = out.replace(/\n/g, '\r\n')
-  return { ok: true, text: out + (/\r?\n$/.test(text as string) ? nl : ''), removed: true }
+  const src = text as string
+  let out: string
+  try { out = applyEdits(src, modify(src, ['mcpServers', name], undefined, { formattingOptions: formattingOf(src) })) } catch (e) {
+    return { ok: false, error: `it couldn’t be edited safely (${String((e as Error)?.message ?? e)})` }
+  }
+  const check = parseMcpText(out)
+  if (!check.ok || Object.prototype.hasOwnProperty.call(serversOf(check.root), name)) return { ok: false, error: 'the edit couldn’t be verified, so nothing was changed' }
+  return { ok: true, text: out, removed: true }
 }
 
 function readOrNull(file: string): string | null {
   try { return existsSync(file) ? readFileSync(file, 'utf8') : null } catch { return null }
 }
 
-/** Atomic owner-only write (temp + rename in the same folder). */
-export function writeFileAtomic(file: string, text: string): void {
-  const tmp = nodePath.join(nodePath.dirname(file), `.${nodePath.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-  writeFileSync(tmp, text, { mode: 0o600 })
-  try { chmodSync(tmp, 0o600) } catch { /* best effort */ }
-  try { renameSync(tmp, file) } catch (e) { try { unlinkSync(tmp) } catch { /* */ } throw e }
+/**
+ * Atomic write (temp + rename) to the file's REAL path — a symlinked config stays
+ * a symlink and its target is updated — keeping the existing file's mode. A new
+ * file gets `newMode` (owner-only when it holds a secret).
+ */
+export function writeFileAtomic(file: string, text: string, newMode = 0o644): void {
+  let target = file
+  try { target = realpathSync.native(file) } catch { /* new file */ }
+  let mode = newMode
+  try { mode = statSync(target).mode & 0o777 } catch { /* new file */ }
+  const tmp = nodePath.join(nodePath.dirname(target), `.${nodePath.basename(target)}.${process.pid}.${Date.now()}.tmp`)
+  writeFileSync(tmp, text, { mode })
+  try { chmodSync(tmp, mode) } catch { /* best effort */ }
+  try { renameSync(tmp, target) } catch (e) { try { unlinkSync(tmp) } catch { /* */ } throw e }
 }
 
 /** Set one server in `<file>`; refuses (untouched) when the file can't be parsed. */
-export function upsertMcpServer(file: string, name: string, entry: Record<string, unknown>): { ok: true } | { error: string } {
+export function upsertMcpServer(file: string, name: string, entry: Record<string, unknown>, newMode = 0o600): { ok: true } | { error: string } {
   const r = upsertServerText(readOrNull(file), name, entry)
   if (!r.ok) return { error: `Didn’t change ${file} — ${r.error}.` }
-  try { writeFileAtomic(file, r.text); return { ok: true } } catch (e) { return { error: `Couldn’t write ${file} — ${String((e as Error)?.message ?? e)}` } }
+  try { writeFileAtomic(file, r.text, newMode); return { ok: true } } catch (e) { return { error: `Couldn’t write ${file} — ${String((e as Error)?.message ?? e)}` } }
 }
 
 /** Remove one server from `<file>` (only that one); untouched when unparseable. */
@@ -202,63 +164,147 @@ export function removeMcpServer(file: string, name: string): { ok: true; removed
   try { writeFileAtomic(file, r.text); return { ok: true, removed: true } } catch (e) { return { error: `Couldn’t write ${file} — ${String((e as Error)?.message ?? e)}` } }
 }
 
+/** Is `rel` (relative to the repo at `dir`) tracked by git? false when not a repo
+ *  / git missing; null when git couldn't tell (treat as tracked = don't edit). */
+export function isTrackedByGit(dir: string, rel: string): boolean | null {
+  if (!existsSync(nodePath.join(dir, '.git'))) return false
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: dir, stdio: 'ignore', timeout: 5000, windowsHide: true })
+    return true
+  } catch (e) {
+    const status = (e as { status?: number | null }).status
+    return status === 1 ? false : null // 1 = "did not match any file"; anything else = unknown
+  }
+}
+
+export const OFFICE_MCP_FILE = nodePath.join('.autodev', 'office-mcp.json')
+
 export type ConnectionResult =
-  | { ok: true; status: 'existing' | 'added'; server: string }
+  | { ok: true; status: 'existing' | 'added' | 'updated' | 'local-only'; server: string; reason?: string }
   | { ok: false; error: string }
 
 /**
- * Make sure `<dir>/.mcp.json` connects this character to its office: reuse an
- * entry that already does (status 'existing' — nothing written), else add
- * `entry` under a free `pixel-office-<slug>` name (status 'added'). `getKey` is
- * only called when no entry matches by name+URL (so an existing connection never
- * needs the key at all); `buildEntry` gets the key to put in the new entry.
+ * The office connection of a character attached to the user's folder `dir`.
+ *  1. Always: `.autodev/office-mcp.json` (git-excluded, local-only) holds the
+ *     key-less `server` entry — what the AutoDev loop itself connects through.
+ *  2. `.mcp.json`, only when it is NOT tracked by git and parses:
+ *     - an entry carrying this character's KEY → reused as-is ('existing');
+ *     - else the entry WE added earlier (`ours`) → refreshed if stale ('updated'
+ *       — e.g. an old launcher path) or kept ('existing');
+ *     - else a new key-less entry under a free `pixel-office-<slug>` name ('added').
+ *     A same-name entry with another key belongs to someone else and is left alone.
+ *  Tracked / unparseable `.mcp.json` → 'local-only' with the reason (never edited).
+ * The name is picked inside the synchronous read-modify-write (after every await).
  */
-export async function ensureCharacterConnection(dir: string, want: {
+export function ensureCharacterConnection(dir: string, want: {
   slug: string
-  officeUrl: string
-  getKey: () => Promise<string | null>
-  buildEntry: (key: string) => Record<string, unknown>
-}): Promise<ConnectionResult> {
-  const file = nodePath.join(dir, '.mcp.json')
-  const p = parseMcpText(readOrNull(file))
-  if (!p.ok) return { ok: false, error: `Didn’t change ${file} — ${p.error}. Fix it, then save again.` }
+  key: string
+  entry: Record<string, unknown>
+  /** The server WE added in this folder before (from the folder mapping). */
+  ours?: string | null
+  isTracked?: (dir: string, rel: string) => boolean | null
+}): ConnectionResult {
   const base = `pixel-office-${want.slug}`
+  // 1. The loop's own, local-only connection.
+  const local = nodePath.join(dir, OFFICE_MCP_FILE)
+  try {
+    mkdirSync(nodePath.dirname(local), { recursive: true })
+    writeFileAtomic(local, JSON.stringify({ mcpServers: { [base]: want.entry } }, null, 2) + '\n', 0o600)
+  } catch (e) { return { ok: false, error: `Couldn’t write ${local} — ${String((e as Error)?.message ?? e)}` } }
+
+  // 2. The folder's .mcp.json.
+  const file = nodePath.join(dir, '.mcp.json')
+  const tracked = (want.isTracked ?? isTrackedByGit)(dir, '.mcp.json')
+  const text = readOrNull(file)
+  const p = parseMcpText(text)
+  if (!p.ok) return { ok: true, status: 'local-only', server: base, reason: `Your .mcp.json wasn’t changed — ${p.error}.` }
   const servers = serversOf(p.root)
-  const byName = findCharacterServer(servers, { name: base, officeUrl: want.officeUrl })
-  if (byName) return { ok: true, status: 'existing', server: byName }
-  const key = await want.getKey()
-  if (!key) return { ok: false, error: 'The office didn’t return a key for this character.' }
-  const byKey = findCharacterServer(servers, { name: base, key, officeUrl: want.officeUrl })
+  const byKey = findServerByKey(servers, want.key)
   if (byKey) return { ok: true, status: 'existing', server: byKey }
+  if (tracked !== false) {
+    return { ok: true, status: 'local-only', server: base, reason: tracked ? 'Your .mcp.json is tracked by git, so AutoDev didn’t change it.' : 'Couldn’t tell whether your .mcp.json is tracked by git, so AutoDev didn’t change it.' }
+  }
+  if (want.ours && Object.prototype.hasOwnProperty.call(servers, want.ours)) {
+    if (deepEqual(servers[want.ours], want.entry)) return { ok: true, status: 'existing', server: want.ours }
+    const w = upsertMcpServer(file, want.ours, want.entry, 0o644)
+    return 'error' in w ? { ok: true, status: 'local-only', server: base, reason: w.error } : { ok: true, status: 'updated', server: want.ours }
+  }
   const name = freeServerName(servers, base)
-  const w = upsertMcpServer(file, name, want.buildEntry(key))
-  if ('error' in w) return { ok: false, error: w.error }
+  const w = upsertMcpServer(file, name, want.entry, 0o644)
+  if ('error' in w) return { ok: true, status: 'local-only', server: base, reason: w.error }
   return { ok: true, status: 'added', server: name }
 }
 
-/**
- * Detach: undo ONLY what AutoDev added for a character in `dir` — its `.mcp.json`
- * server when `mcpAdded`, and its name in `.claude/settings.local.json`
- * `enabledMcpjsonServers` when `mcpTrustAdded`. A pre-existing entry
- * (`mcpAdded: false`) and every other server are left exactly as they are.
- */
-export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean }): { removed: boolean; error?: string } {
-  const name = conn.mcpServer
-  if (!name || conn.mcpAdded !== true) return { removed: false }
-  const r = removeMcpServer(nodePath.join(dir, '.mcp.json'), name)
-  if (conn.mcpTrustAdded) {
-    const sf = nodePath.join(dir, '.claude', 'settings.local.json')
-    try {
-      const text = readOrNull(sf)
-      if (text !== null) {
-        const s = JSON.parse(text) as Record<string, unknown>
-        const list = Array.isArray(s.enabledMcpjsonServers) ? s.enabledMcpjsonServers : null
-        if (list && list.includes(name)) {
-          s.enabledMcpjsonServers = list.filter((x) => x !== name)
-          writeFileAtomic(sf, JSON.stringify(s, null, detectIndent(text)) + (/\n$/.test(text) ? '\n' : ''))
-        }
-      }
-    } catch { /* unparseable / gone — leave it */ }
+/** Strip AutoDev's hook entries (`__autodev_hooks__: true`) from a settings file;
+ *  everything else kept. JSON/JSONC-aware; an unparseable file is left alone. */
+export function stripAutodevHooks(file: string): { removed: number } | { error: string } {
+  const text = readOrNull(file)
+  if (text === null) return { removed: 0 }
+  const p = parseMcpText(text)
+  if (!p.ok) return { error: `Didn’t change ${file} — ${p.error}.` }
+  const hooks = p.root.hooks
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return { removed: 0 }
+  let out = text
+  let removed = 0
+  for (const [ev, list] of Object.entries(hooks as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue
+    const kept = list.filter((x) => !(x && typeof x === 'object' && (x as Record<string, unknown>).__autodev_hooks__ === true))
+    if (kept.length === list.length) continue
+    removed += list.length - kept.length
+    out = applyEdits(out, modify(out, ['hooks', ev], kept.length ? kept : undefined, { formattingOptions: formattingOf(out) }))
   }
-  return 'error' in r ? { removed: false, error: r.error } : { removed: r.removed }
+  if (!removed) return { removed: 0 }
+  const after = parseMcpText(out)
+  if (after.ok) {
+    const h = after.root.hooks
+    if (h && typeof h === 'object' && !Array.isArray(h) && Object.keys(h).length === 0) out = applyEdits(out, modify(out, ['hooks'], undefined, { formattingOptions: formattingOf(out) }))
+  }
+  if (!parseMcpText(out).ok) return { error: `Didn’t change ${file} — the edit couldn’t be verified.` }
+  try { writeFileAtomic(file, out); return { removed } } catch (e) { return { error: String((e as Error)?.message ?? e) } }
+}
+
+/** The office binding AutoDev writes into `.autodev/settings.json`. */
+const BINDING_KEYS = ['wsUrl', 'serverBaseUrl', 'serverApiKey', 'webhookSlug', 'autoStartLoop', 'hooksEnabled']
+
+/**
+ * Detach / sign-out for an attached folder: undo what AutoDev set up there —
+ * its `.mcp.json` server ONLY when it added it (`mcpAdded`; a pre-existing entry
+ * stays), the trust entry it added, the office binding + key + autoStartLoop in
+ * `.autodev/settings.json`, the local `.autodev/office-mcp.json`, and AutoDev hook
+ * entries in the folder's Claude/Copilot settings. The rest of `.autodev/` (the
+ * character's notes/history) is kept, git-excluded; the folder is never deleted.
+ */
+export function releaseOfficeConnection(dir: string, conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean }, opts: { unbind?: boolean } = {}): { removed: boolean; errors: string[] } {
+  const errors: string[] = []
+  let removed = false
+  const name = conn.mcpServer
+  if (name && conn.mcpAdded === true) {
+    const r = removeMcpServer(nodePath.join(dir, '.mcp.json'), name)
+    if ('error' in r) errors.push(r.error); else removed = r.removed
+    if (conn.mcpTrustAdded) {
+      const sf = nodePath.join(dir, '.claude', 'settings.local.json')
+      const text = readOrNull(sf)
+      const p = parseMcpText(text)
+      if (text !== null && p.ok && Array.isArray(p.root.enabledMcpjsonServers) && p.root.enabledMcpjsonServers.includes(name)) {
+        const list = (p.root.enabledMcpjsonServers as unknown[]).filter((x) => x !== name)
+        try { writeFileAtomic(sf, applyEdits(text, modify(text, ['enabledMcpjsonServers'], list, { formattingOptions: formattingOf(text) }))) } catch (e) { errors.push(String((e as Error)?.message ?? e)) }
+      }
+    }
+  }
+  if (opts.unbind !== false) {
+    const sfile = nodePath.join(dir, '.autodev', 'settings.json')
+    const text = readOrNull(sfile)
+    const p = parseMcpText(text)
+    if (text !== null && p.ok) {
+      let out = text
+      for (const k of BINDING_KEYS) if (Object.prototype.hasOwnProperty.call(p.root, k)) out = applyEdits(out, modify(out, [k], undefined, { formattingOptions: formattingOf(out) }))
+      if (out !== text) { try { writeFileAtomic(sfile, out, 0o600) } catch (e) { errors.push(String((e as Error)?.message ?? e)) } }
+    } else if (text !== null) errors.push(`Didn’t change ${sfile} — it isn’t valid JSON.`)
+    try { unlinkSync(nodePath.join(dir, OFFICE_MCP_FILE)) } catch { /* not there */ }
+    for (const f of [nodePath.join('.claude', 'settings.json'), nodePath.join('.claude', 'settings.local.json'), nodePath.join('.github', 'copilot', 'settings.json'), nodePath.join('.github', 'copilot', 'settings.local.json')]) {
+      const r = stripAutodevHooks(nodePath.join(dir, f))
+      if ('error' in r) errors.push(r.error)
+    }
+  }
+  return { removed, errors }
 }

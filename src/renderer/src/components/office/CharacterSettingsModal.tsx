@@ -65,7 +65,6 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
   const [folderInfo, setFolderInfo] = useState<FolderInfo | null>(null)
   const [folderEdit, setFolderEdit] = useState(false)
   const [folderChoice, setFolderChoice] = useState<FolderChoice>({ kind: 'default' })
-  const [gitExclude, setGitExclude] = useState(true)
   const [folderOk, setFolderOk] = useState(true)
   const [folderMsg, setFolderMsg] = useState('')
   // folderMsg is a success note (office connection kept/added) vs an error.
@@ -95,7 +94,6 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     void window.api.characterFolderGet(agent.officeSlug, agent.slug, agent.id).then((f) => {
       if (!live) return
       setFolderInfo(f)
-      setGitExclude(f.gitExclude)
       setFolderChoice(f.attached ? { kind: 'folder', path: f.path } : { kind: 'default' })
     }, () => { /* the section just shows no path */ })
     return () => { live = false }
@@ -103,7 +101,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
   }, [open, agentKey])
 
   const folderChanged = !!folderInfo && folderEdit && (
-    folderChoice.kind === 'default' ? folderInfo.attached : (!folderInfo.attached || folderChoice.path !== folderInfo.path || gitExclude !== folderInfo.gitExclude)
+    folderChoice.kind === 'default' ? folderInfo.attached : (!folderInfo.attached || folderChoice.path !== folderInfo.path)
   )
 
   const openFolder = useCallback(async (): Promise<void> => {
@@ -121,10 +119,10 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     if (folderChanged) {
       const f = await window.api.characterFolderSet(
         agent.officeSlug, { id: agent.id, slug: agent.slug, name: agent.name },
-        folderChoice.kind === 'default' ? null : folderChoice.path, { gitExclude }
+        folderChoice.kind === 'default' ? null : folderChoice.path
       )
       if ('error' in f) { setBusy(false); setStatus(f.error); return }
-      setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, gitExclude, exists: true })
+      setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, exists: true })
       setFolderEdit(false)
       // Plain words for what happened to its office connection in that folder.
       setFolderMsg(f.connection ? (f.connection.status === 'error' ? `Its office connection isn’t set up yet — ${f.connection.message}` : f.connection.message) : '')
@@ -143,7 +141,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
     setStatus(agent.online
       ? (folderChanged ? 'Saved — restart this character to use the new folder and engine.' : 'Saved — reconnect this character to run on the new engine.')
       : 'Saved.')
-  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, gitExclude])
+  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk])
 
   const openMcp = useCallback(async (): Promise<void> => {
     if (!agent) return
@@ -312,8 +310,6 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
             open={open && folderEdit}
             value={folderChoice}
             onChange={setFolderChoice}
-            gitExclude={gitExclude}
-            onGitExclude={setGitExclude}
             officeSlug={agent?.officeSlug ?? ''}
             agentId={agent?.id}
             defaultDetail={folderInfo?.defaultPath}
@@ -326,7 +322,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
             </span>
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               setFolderEdit(false)
-              if (folderInfo) { setGitExclude(folderInfo.gitExclude); setFolderChoice(folderInfo.attached ? { kind: 'folder', path: folderInfo.path } : { kind: 'default' }) }
+              if (folderInfo) { setFolderChoice(folderInfo.attached ? { kind: 'folder', path: folderInfo.path } : { kind: 'default' }) }
             }}>Keep current folder</Button>
           </div>
         </>)}

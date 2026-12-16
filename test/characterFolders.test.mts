@@ -18,7 +18,7 @@ import path from 'node:path'
 import {
   readCharacterFolders, characterFolderEntry, characterFolderFor, setCharacterFolder, clearCharacterFolder, clearOfficeFolders,
   attachedForOffice, attachedOwnerOf, deleteBlockedReason, isProtectedFolder, protectedFolders, folderKey,
-  gitExcludeFile, ensureGitExclude, isGitRepo, gitIgnoreModeFor, characterFoldersPath, ATTACHED_EXCLUDE_ENTRIES
+  gitExcludeFile, ensureGitExclude, isGitRepo, gitIgnoreModeFor, characterFoldersPath, ATTACHED_EXCLUDE_ENTRIES, characterFoldersState
 } from '../src/main/characterFolders.ts'
 import { pathKey, attachFolderReason, validateAttachFolder, configureWorkspaceRoots, logoutPlan, ensureAgentDir } from '../src/main/workspaceRoot.ts'
 import { moveOffice } from '../src/main/workspaceMove.ts'
@@ -96,10 +96,8 @@ test('parity vectors: app resolves exactly like the CLI', () => {
   }
 })
 
-test('exclude list is the CLI\'s (autodev-cli ATTACHED_EXCLUDE_ENTRIES)', () => {
-  assert.deepEqual([...ATTACHED_EXCLUDE_ENTRIES], [
-    '.autodev/', '.autodev-journal/', '.mcp.json', '.claude/settings.local.json', '.claude/skills/autodev/', 'SOUL.md', 'TODO.md'
-  ])
+test('exclude list is the CLI\'s (autodev-cli ATTACHED_EXCLUDE_ENTRIES): only .autodev/ — the user\'s own untracked files stay visible', () => {
+  assert.deepEqual([...ATTACHED_EXCLUDE_ENTRIES], ['.autodev/'])
   assert.equal(characterFoldersPath('/home/u'), path.join('/home/u', '.autodev', 'character-folders.json'))
 })
 
@@ -151,7 +149,7 @@ test('clearOfficeFolders drops one office\'s mappings only; folders untouched + 
   assert.deepEqual(protectedFolders(file).sort(), [a, c].sort())
 })
 
-test('NEVER DELETE: the attached folder, a folder containing it, and a once-attached one are refused; inside / unrelated are not', () => {
+test('NEVER DELETE: the attached folder, anything inside it, a folder containing it, and a once-attached one are refused; unrelated is not', () => {
   const d = fresh()
   const file = path.join(d, 'cf.json')
   const a = project(path.join(d, 'work', 'a'))
@@ -160,7 +158,7 @@ test('NEVER DELETE: the attached folder, a folder containing it, and a once-atta
   assert.match(deleteBlockedReason(a + '/', null, file) ?? '', /never deletes it/)
   assert.match(deleteBlockedReason(path.join(d, 'work'), null, file) ?? '', /contains/)
   assert.match(deleteBlockedReason(d, null, file) ?? '', /contains/)
-  assert.equal(deleteBlockedReason(path.join(a, 'src'), null, file), null)
+  assert.match(deleteBlockedReason(path.join(a, 'src'), null, file) ?? '', /inside/)
   assert.equal(deleteBlockedReason(path.join(d, 'elsewhere'), null, file), null)
   clearCharacterFolder('o', '1', file)
   assert.match(deleteBlockedReason(a, null, file) ?? '', /never deletes it/, 'still the user\'s after the mapping is dropped')
@@ -280,5 +278,14 @@ test('malformed / missing map file → no attachments, never throws', () => {
   const bad = path.join(d, 'bad.json')
   fs.writeFileSync(bad, '{nope')
   assert.equal(characterFolderFor('o', '1', '', bad), null)
-  assert.equal(deleteBlockedReason('/anything', null, bad), null)
+  // A corrupt map proves nothing: destructive ops are refused, the file is backed
+  // up and never overwritten (so its `released` list survives).
+  assert.equal(characterFoldersState(bad), 'corrupt')
+  assert.match(deleteBlockedReason('/anything', null, bad) ?? '', /can’t read its list/)
+  assert.equal(isProtectedFolder('/anything', bad), true)
+  assert.throws(() => setCharacterFolder('o', { id: '1' }, d, {}, bad), /can’t read its list/)
+  assert.equal(fs.readFileSync(bad, 'utf8'), '{nope')
+  assert.ok(fs.readdirSync(d).some((f) => f.startsWith('bad.json.corrupt-')), 'backed up')
+  assert.equal(characterFoldersState(path.join(d, 'none.json')), 'missing')
+  assert.equal(deleteBlockedReason('/anything', null, path.join(d, 'none.json')), null)
 })

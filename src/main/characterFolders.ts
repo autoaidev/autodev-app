@@ -32,7 +32,7 @@
  */
 import * as nodePath from 'path'
 import { homedir } from 'os'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, statSync, unlinkSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, statSync, unlinkSync, copyFileSync } from 'fs'
 
 export type PathMod = typeof nodePath.posix
 const HOST_PATH: PathMod = nodePath as unknown as PathMod
@@ -137,8 +137,35 @@ function parseCharacterFolders(file: string): CharacterFoldersFile {
   return out
 }
 
-/** Atomic owner-only write (tmp + rename). Throws on failure (callers report it). */
+/** 'missing' (no attachments yet), 'ok', or 'corrupt' (exists but unreadable —
+ *  destructive ops that need it are refused and it is never overwritten). */
+export function characterFoldersState(file: string = characterFoldersPath()): 'missing' | 'ok' | 'corrupt' {
+  if (!existsSync(file)) return 'missing'
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? 'ok' : 'corrupt'
+  } catch { return 'corrupt' }
+}
+
+/** Copy a corrupt map aside (once per content) so nothing in it is lost. */
+export function backupCorrupt(file: string = characterFoldersPath()): string | null {
+  try {
+    const dest = `${file}.corrupt-${statSync(file).mtimeMs.toFixed(0)}`
+    if (!existsSync(dest)) copyFileSync(file, dest)
+    return dest
+  } catch { return null }
+}
+
+export const CORRUPT_MAP_ERROR = 'AutoDev can’t read its list of character folders (~/.autodev/character-folders.json), so it won’t change or delete anything that might be one of your folders.'
+
+/** Atomic owner-only write (tmp + rename). Throws on failure (callers report it).
+ *  REFUSES to replace a corrupt file (it may list folders that must stay
+ *  protected) — the file is backed up and the caller gets an error. */
 export function writeCharacterFolders(data: CharacterFoldersFile, file: string = characterFoldersPath()): void {
+  if (characterFoldersState(file) === 'corrupt') {
+    const b = backupCorrupt(file)
+    throw new Error(`${CORRUPT_MAP_ERROR}${b ? ` A copy is at ${b}.` : ''} Fix or remove it, then try again.`)
+  }
   for (const k of Object.keys(data.offices)) if (!Object.keys(data.offices[k]).length) delete data.offices[k]
   mkdirSync(nodePath.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${process.pid}.tmp`
@@ -272,8 +299,10 @@ export function attachedOwnerOf(dir: string, file: string = characterFoldersPath
   return listAttached(file).find((a) => folderKey(a.entry.path, P) === k) ?? null
 }
 
-/** Every folder that is or ever was attached on this machine (the user's). */
-export function protectedFolders(file: string = characterFoldersPath()): string[] {
+/** Every folder that is or ever was attached on this machine (the user's); null
+ *  when the map is corrupt (nothing can be proven safe). */
+export function protectedFolders(file: string = characterFoldersPath()): string[] | null {
+  if (characterFoldersState(file) === 'corrupt') { backupCorrupt(file); return null }
   const data = readCharacterFolders(file)
   const out = listAttached(file).map((a) => a.entry.path)
   for (const r of data.released ?? []) if (nodePath.isAbsolute(stripLong(r))) out.push(r)
@@ -283,23 +312,24 @@ export function protectedFolders(file: string = characterFoldersPath()): string[
 /** `p` is (exactly) a folder that is or was attached — the user's own folder. */
 export function isProtectedFolder(p: string, file: string = characterFoldersPath(), P: PathMod = HOST_PATH): boolean {
   const k = folderKey(p, P)
-  return protectedFolders(file).some((a) => folderKey(a, P) === k)
+  const list = protectedFolders(file)
+  return list === null || list.some((a) => folderKey(a, P) === k)
 }
 
 /**
  * Why deleting/moving/emptying `p` must be refused (null = fine): `p` IS a folder
- * a character is (or was) attached to, or CONTAINS one (deleting a parent would
- * take the user's folder with it). Every destructive path in the app (Agents-tab
- * Remove, Remove office) checks this first.
+ * a character is (or was) attached to, lives INSIDE one, or CONTAINS one
+ * (deleting a parent would take the user's folder with it); or the map is corrupt
+ * (nothing can be proven safe). A second layer behind the delete allowlist
+ * (folderRemoval.ts).
  */
 export function deleteBlockedReason(p: string, attached: string[] | null = null, file: string = characterFoldersPath(), P: PathMod = HOST_PATH): string | null {
   const list = attached ?? protectedFolders(file)
+  if (list === null) return CORRUPT_MAP_ERROR
   for (const a of list) {
-    if (sameOrInside(a, p, P)) {
-      return folderKey(a, P) === folderKey(p, P)
-        ? `${a} is your own folder (a character works or worked in it) — AutoDev never deletes it.`
-        : `That folder contains ${a}, a folder of yours a character works in — AutoDev never deletes it.`
-    }
+    if (folderKey(a, P) === folderKey(p, P)) return `${a} is your own folder (a character works or worked in it) — AutoDev never deletes it.`
+    if (sameOrInside(a, p, P)) return `That folder contains ${a}, a folder of yours a character works in — AutoDev never deletes it.`
+    if (sameOrInside(p, a, P)) return `That’s inside ${a}, a folder of yours a character works in — AutoDev never deletes anything there.`
   }
   return null
 }
@@ -307,15 +337,13 @@ export function deleteBlockedReason(p: string, attached: string[] | null = null,
 // ── git: keep AutoDev's files out of the user's repo without editing .gitignore ──
 
 /**
- * What AutoDev creates in an attached folder (mirror of the CLI's
- * ATTACHED_EXCLUDE_ENTRIES — parity-tested). Files the user may own and that the
- * CLI only adds a marked block to (AGENTS.md, CLAUDE.md, .claude/settings.json,
- * .github/copilot-instructions.md) are deliberately left visible to git.
+ * Kept out of git in an attached folder (mirror of the CLI's
+ * ATTACHED_EXCLUDE_ENTRIES — parity-tested): `.autodev/` holds the office key, so
+ * it is ALWAYS excluded. In attached mode the CLI writes nothing else into the
+ * folder (its queue, notes, skills and provider configs all live under .autodev/),
+ * so nothing else needs hiding — and the user's own untracked files stay visible.
  */
-export const ATTACHED_EXCLUDE_ENTRIES: readonly string[] = [
-  '.autodev/', '.autodev-journal/', '.mcp.json', '.claude/settings.local.json', '.claude/skills/autodev/',
-  'SOUL.md', 'TODO.md'
-]
+export const ATTACHED_EXCLUDE_ENTRIES: readonly string[] = ['.autodev/']
 
 /** `info/exclude` of the repo whose work tree is `root` (handles a `.git` FILE —
  *  worktree/submodule, `commondir` for linked worktrees); null when not a repo. */

@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import {
   classifyAgentArgv, isAutodevOwnerArgv, parseProcStat, parseBootTime, scanProc, dedupeAgents, cwdKey,
   parsePs, parseLsofCwd, argvFromPsCommand, agentsFromPs, psAgentPids, cwdFromClaudeJsonlTail, scanSessionStores,
-  within, type ProcReader, type RunningAgent, type SessionFs
+  within, isAutodevEnv, type ProcReader, type RunningAgent, type SessionFs
 } from '../src/main/runningAgents.ts'
 
 const VSCODE_CLAUDE = '/home/u/.vscode/extensions/anthropic.claude-code-2.1.327-linux-x64/resources/native-binary/claude'
@@ -50,6 +50,9 @@ test('classifyAgentArgv: not an agent session → null', () => {
   assert.equal(classifyAgentArgv(['opencode', 'serve', '--port', '4096']), null)
   assert.equal(classifyAgentArgv(['vim', 'claude']), null)
   assert.equal(classifyAgentArgv(['node']), null)
+  assert.equal(classifyAgentArgv(['grok', 'agent', '--always-approve', 'leader', '--no-exit-on-disconnect', '--leader-socket', '/s']), null)
+  assert.ok(isAutodevEnv('A=1\0AUTODEV_LOOP_ROOT=/x\0'))
+  assert.ok(!isAutodevEnv('MY_AUTODEV_LOOP_ROOT=/x\0'))
 })
 
 test('isAutodevOwnerArgv: loops, office supervisor, harness, MCP bridge — not a one-shot status', () => {
@@ -69,12 +72,12 @@ test('parseProcStat: comm with spaces/parens; parseBootTime', () => {
   assert.equal(parseBootTime('cpu 1'), null)
 })
 
-type P = { comm?: string; cmdline?: string[]; cwd?: string | null; ppid?: number; start?: number }
+type P = { comm?: string; cmdline?: string[]; cwd?: string | null; ppid?: number; start?: number; env?: string[] }
 /** A fake /proc. cwd null = EACCES (another user). */
 function fakeProc(procs: Record<number, P>, btime = 1_700_000_000): ProcReader {
-  return {
-    readdir: () => ['self', 'stat', 'sys', ...Object.keys(procs)],
-    readFile: (p) => {
+  const sync = {
+    readdir: (): string[] => ['self', 'stat', 'sys', ...Object.keys(procs)],
+    readFile: (p: string): string => {
       if (p === '/proc/stat') return `cpu 0\nbtime ${btime}\n`
       const m = p.match(/^\/proc\/(\d+)\/(\w+)$/)
       const pr = m ? procs[Number(m[1])] : undefined
@@ -82,14 +85,20 @@ function fakeProc(procs: Record<number, P>, btime = 1_700_000_000): ProcReader {
       if (m[2] === 'comm') return (pr.comm ?? 'x') + '\n'
       if (m[2] === 'cmdline') return (pr.cmdline ?? []).join('\0') + '\0'
       if (m[2] === 'stat') return `${m[1]} (${pr.comm ?? 'x'}) S ${pr.ppid ?? 1} 0 0 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${pr.start ?? 100} 0 0`
+      if (m[2] === 'environ') { if (pr.cwd === null) throw new Error('EACCES'); return (pr.env ?? ['PATH=/usr/bin']).join('\0') + '\0' }
       throw new Error('ENOENT')
     },
-    readlink: (p) => {
+    readlink: (p: string): string => {
       const m = p.match(/^\/proc\/(\d+)\/cwd$/)
       const pr = m ? procs[Number(m[1])] : undefined
       if (!pr || pr.cwd === null || pr.cwd === undefined) throw new Error('EACCES')
       return pr.cwd
     }
+  }
+  return {
+    readdir: async (d) => sync.readdir(d),
+    readFile: async (p) => sync.readFile(p),
+    readlink: async (p) => sync.readlink(p)
   }
 }
 
@@ -123,6 +132,9 @@ function world(): Record<number, P> {
     801: { comm: 'claude', cmdline: ['claude', '--continue'], cwd: '/home/u/proj2', ppid: 800 },
     // Deleted cwd → skipped.
     900: { comm: 'codex', cmdline: ['codex'], cwd: '/tmp/gone (deleted)', ppid: 1 },
+    // AutoDev's grok leader daemon (reparented to init) + a provider carrying the loop's env marker.
+    960: { comm: 'grok', cmdline: ['/home/u/.grok/bin/grok', 'agent', '--always-approve', 'leader', '--leader-socket', '/home/u/p/.autodev/l.sock'], cwd: '/home/u/p', ppid: 1 },
+    970: { comm: 'claude', cmdline: ['claude', '-p', 'x'], cwd: '/home/u/attached', ppid: 1, env: ['HOME=/home/u', 'AUTODEV_LOOP_ROOT=/home/u/attached'] },
     // Unrelated comm never gets its cmdline read as an agent.
     950: { comm: 'python3', cmdline: ['python3', 'claude'], cwd: '/home/u', ppid: 1 },
     [SELF]: { comm: 'autodev', cmdline: ['/opt/AutoDev/autodev'], cwd: '/home/u', ppid: 1 }
@@ -130,8 +142,8 @@ function world(): Record<number, P> {
 }
 const excluded = (c: string): boolean => c === ROOT || c.startsWith(ROOT + '/')
 
-test('scanProc: finds the user\'s agents with cwd + start time; skips other users, AutoDev\'s own, deleted cwds', () => {
-  const out = scanProc(fakeProc(world()), { selfPid: SELF, isExcludedCwd: excluded, clkTck: 100 })
+test('scanProc: finds the user\'s agents with cwd + start time; skips other users, AutoDev\'s own (ancestry, env marker, grok leader), deleted cwds', async () => {
+  const out = await scanProc(fakeProc(world()), { selfPid: SELF, isExcludedCwd: excluded, clkTck: 100 })
   const pids = out.map((a) => a.pid).sort((a, b) => (a ?? 0) - (b ?? 0))
   assert.deepEqual(pids, [200, 211, 300])
   const vs = out.find((a) => a.pid === 200)!
@@ -141,8 +153,8 @@ test('scanProc: finds the user\'s agents with cwd + start time; skips other user
   assert.equal(vs.startedAt, 1_700_000_000_000 + 5000) // btime + 500 ticks / 100
 })
 
-test('dedupeAgents: one row per provider+folder; pids merged, oldest start, IDE host wins; running first', () => {
-  const out = dedupeAgents(scanProc(fakeProc(world()), { selfPid: SELF, isExcludedCwd: excluded }), false)
+test('dedupeAgents: one row per provider+folder; pids merged, oldest start, IDE host wins; running first', async () => {
+  const out = dedupeAgents(await scanProc(fakeProc(world()), { selfPid: SELF, isExcludedCwd: excluded }), false)
   assert.equal(out.length, 2)
   const code = out.find((a) => a.cwd === '/home/u/code')!
   assert.deepEqual(code.pids, [200, 211])

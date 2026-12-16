@@ -87,8 +87,6 @@ export interface CharacterFolderPickerProps {
   open: boolean
   value: FolderChoice
   onChange: (v: FolderChoice) => void
-  gitExclude: boolean
-  onGitExclude: (on: boolean) => void
   /** For the check: the character itself may keep its own folder. */
   officeSlug: string
   agentId?: string
@@ -102,7 +100,7 @@ export interface CharacterFolderPickerProps {
 }
 
 export function CharacterFolderPicker({
-  open, value, onChange, gitExclude, onGitExclude, officeSlug, agentId, defaultDetail, onAgentPicked, onValidity, disabled
+  open, value, onChange, officeSlug, agentId, defaultDetail, onAgentPicked, onValidity, disabled
 }: CharacterFolderPickerProps): React.JSX.Element {
   const [agents, setAgents] = useState<DetectedAgent[] | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -258,20 +256,14 @@ export function CharacterFolderPicker({
                 </span>
               </span>
             )}
-            {check.hasTodo && (
-              <span style={note}>This folder already has a TODO.md — the character will work through its open items.</span>
+            {check.mcpTracked && (
+              <span style={note}>Your .mcp.json is tracked by git, so AutoDev won’t change it — the character connects through its own settings instead.</span>
             )}
             <span style={note}>
-              AutoDev keeps its state in <code>.autodev/</code> inside this folder. It also adds TODO.md and SOUL.md if they’re
-              missing and a short marked section at the top of AGENTS.md and CLAUDE.md. Your files are never replaced, and
-              removing the character never deletes this folder.
+              AutoDev keeps this character’s task list, notes, settings and office key in a <code>.autodev</code> folder here and hides
+              it from git (<code>.git/info/exclude</code>). It doesn’t change your tracked files or your own tools’ settings — only the
+              work you give the character changes your files. Removing the character never deletes this folder.
             </span>
-            {check.isGitRepo && (
-              <label style={{ ...note, display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--tx-3)', cursor: disabled ? 'default' : 'pointer' }}>
-                <input type="checkbox" checked={gitExclude} disabled={disabled} onChange={(e) => onGitExclude(e.target.checked)} style={{ marginTop: 2 }} />
-                <span>Keep AutoDev’s files out of git — adds them to <code>.git/info/exclude</code> (your .gitignore isn’t changed).</span>
-              </label>
-            )}
           </>)}
         </div>
       )}

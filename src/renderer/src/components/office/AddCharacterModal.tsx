@@ -96,7 +96,6 @@ export function AddCharacterModal({
   // Where the character works: its own new folder (default), or an existing one —
   // e.g. the folder a Claude Code already running in VS Code is working in.
   const [folder, setFolder] = useState<FolderChoice>({ kind: 'default' })
-  const [gitExclude, setGitExclude] = useState(true)
   const [folderOk, setFolderOk] = useState(true)
 
   // Seed a fresh, distinct-looking character ONCE per open (rotate face/hue by count)
@@ -144,7 +143,6 @@ export function AddCharacterModal({
     setTeamPrompt('')
     setTeamCount(3)
     setFolder({ kind: 'default' })
-    setGitExclude(true)
     setFolderOk(true)
     setBusy(false)
     setStatus('')
@@ -199,7 +197,7 @@ export function AddCharacterModal({
       }
       // Its folder: an existing one the user picked (applies from its first start).
       if (folder.kind === 'folder') {
-        const f = await window.api.characterFolderSet(officeSlug, { id: created.id, slug: String(created.slug ?? ''), name: nm }, folder.path, { gitExclude })
+        const f = await window.api.characterFolderSet(officeSlug, { id: created.id, slug: String(created.slug ?? ''), name: nm }, folder.path)
         if ('error' in f) actions.toast(`${nm} was added, but couldn’t use that folder — ${f.error} Change it in the character’s settings.`, true)
         else if (f.connection?.status === 'error') actions.toast(`${nm} works in ${f.path}, but its office connection isn’t set up yet — ${f.connection.message}`, true)
         else if (f.connection) actions.toast(`${nm} works in ${f.path}. ${f.connection.message}`)
@@ -400,8 +398,6 @@ export function AddCharacterModal({
           open={open && mode === 'one'}
           value={folder}
           onChange={setFolder}
-          gitExclude={gitExclude}
-          onGitExclude={setGitExclude}
           officeSlug={officeSlug}
           onAgentPicked={(fam) => { if (fam && fam !== family) onFamily(fam) }}
           onValidity={setFolderOk}
