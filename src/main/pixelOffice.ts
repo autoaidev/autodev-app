@@ -21,7 +21,8 @@ import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection } from './mcpJsonEdit'
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
-import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, type EnsureLeaderResult, type EnsureLeaderOutcome } from './officeLeader'
+import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
+import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
@@ -496,7 +497,13 @@ function writeScopedMcpTrust(dir: string, server = 'pixel-office'): boolean {
 }
 
 /** Result of one roster sweep (see PixelOfficeClient.listAgentsDetailed). */
-interface SweepResult { agents: OfficeAgent[]; rosters: Map<string, OfficeAgent[]> }
+interface SweepResult {
+  agents: OfficeAgent[]
+  rosters: Map<string, OfficeAgent[]>
+  /** LeaderGuard mark taken when the sweep STARTED (a leader change after it makes
+   *  this sweep's leader flags stale — see setOfficeLeader). */
+  leaderAt?: number
+}
 /** Hard ceiling on a cached sweep's age; callers ask for fresher via maxAgeMs. */
 const SWEEP_TTL_MS = 15_000
 /** Default staleness a caller accepts (renderer list poll / presence poll ≈ 8 s cadence). */
@@ -621,6 +628,9 @@ export class PixelOfficeClient {
    * say how stale a result they accept (maxAgeMs ≤ the TTL).
    */
   private _sweeps = new LookupCache<SweepResult>({ ttlMs: SWEEP_TTL_MS, maxEntries: 4 })
+  /** Leader changes made from this app: a sweep requested before one settled must
+   *  not flip the ★ back (shared/leaderGuard.ts). */
+  private _leaderGuard = new LeaderGuard()
   /** Last SUCCESSFUL roster per office (lower-cased slug): a transient roster failure
    *  reuses it for PRESENCE (never for the hosted reconcile — see listAgentsDetailed). */
   private _lastGoodRoster = new Map<string, { at: number; agents: OfficeAgent[] }>()
@@ -853,6 +863,7 @@ export class PixelOfficeClient {
     this.jar = new Jar()
     this._lookups.invalidate()
     this._sweeps.invalidate()
+    this._leaderGuard.clear()
     this._lastGoodRoster.clear()
     this._hookHeads.clear()
     this._evDelta.reset()
@@ -1183,6 +1194,14 @@ export class PixelOfficeClient {
       onlineAgentsCount?: number | null
       /** Saved "include a team leader" preference (null = never chosen). */
       withLeader?: boolean | null
+      /** The user's role in the office: 'owner' may change the leader, 'member'
+       *  (a shared office) may not. null = an older server that doesn't say. */
+      role?: 'owner' | 'member' | null
+      /** The office's team leader (agent id), null = none. */
+      leaderAgentId?: string | null
+      /** false = the server's office rows have no `leaderAgentId` field at all (an
+       *  older pixel-office without team leaders): hide the leader controls. */
+      leaderSupported?: boolean
     }>
   > {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
@@ -1197,7 +1216,11 @@ export class PixelOfficeClient {
       createdAt: o.createdAt ?? null,
       agentsCount: typeof o.agentsCount === 'number' ? o.agentsCount : null,
       onlineAgentsCount: typeof o.onlineAgentsCount === 'number' ? o.onlineAgentsCount : null,
-      withLeader: typeof o.withLeader === 'boolean' ? o.withLeader : null
+      withLeader: typeof o.withLeader === 'boolean' ? o.withLeader : null,
+      role: o.role === 'owner' || o.role === 'member' ? o.role : null,
+      leaderAgentId: o.leaderAgentId != null && o.leaderAgentId !== '' ? String(o.leaderAgentId) : null,
+      // Missing ≠ null: null is "no leader", a missing key is "no leader feature".
+      leaderSupported: !!o && typeof o === 'object' && 'leaderAgentId' in o
     }))
   }
 
@@ -1257,11 +1280,17 @@ export class PixelOfficeClient {
    */
   async listAgentsDetailed(opts?: { maxAgeMs?: number }): Promise<SweepResult> {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
-    return this._sweeps.get(this._lk('sweep'), () => this._sweep(), opts?.maxAgeMs ?? SWEEP_SHARE_MS)
+    const r = await this._sweeps.get(this._lk('sweep'), () => this._sweep(), opts?.maxAgeMs ?? SWEEP_SHARE_MS)
+    // A leader change made here after this sweep started: show the changed leader,
+    // not the sweep's stale flag. Offices whose roster was carried over (not fetched
+    // this time) only show the pin; a fresh roster may retire it.
+    const agents = pinLeaderRows(this._leaderGuard, r.agents, r.leaderAt ?? -1, (slug) => r.rosters.has(String(slug).toLowerCase()))
+    return agents === r.agents ? r : { ...r, agents }
   }
 
   private async _sweep(): Promise<SweepResult> {
     const ep = this._epoch
+    const leaderAt = this._leaderGuard.mark()
     const rosters = new Map<string, OfficeAgent[]>()
     const offices = await this._cachedOffices(SWEEP_SHARE_MS)
     dbg('listAgents: offices', offices.length)
@@ -1280,7 +1309,7 @@ export class PixelOfficeClient {
     // Never present a silent empty list when every office actually errored —
     // that misleading "No agents" state is the reported bug.
     if (!out.length && errors.length) throw new Error(`Couldn't load agents — ${errors.join('; ')}`)
-    return { agents: out, rosters }
+    return { agents: out, rosters, leaderAt }
   }
 
   /** One office's roster, mapped to OfficeAgent rows (+ whether the shape was recognised). */
@@ -2600,6 +2629,32 @@ export class PixelOfficeClient {
     } catch (e) {
       dbg('ensureOfficeLeader error', e)
       return ensureLeaderError(String((e as Error)?.message ?? e))
+    }
+  }
+
+  /**
+   * Make `agentId` the office's team leader, or clear it (null) —
+   * `PATCH /api/offices/{slug}` { leaderAgentId }. Owner-only on the server (403
+   * otherwise); 422 when the agent isn't in the office. The server tells the old and
+   * new leader's live loops itself, so nothing is restarted here. The change is
+   * pinned at once, so a roster sweep already in flight can't put the old ★ back.
+   * Never throws.
+   */
+  async setOfficeLeader(officeSlug: string, agentId: string | null): Promise<SetLeaderResult> {
+    if (!this._authed) return { error: 'Not connected to a pixel-office.' }
+    const { path, body } = setLeaderRequest(officeSlug, agentId)
+    if (!String(officeSlug ?? '').trim()) return { error: 'Pick an office first.' }
+    // The leader shown before (from the last good roster) is what an error rolls back to.
+    const known = this._lastGoodRoster.get(String(officeSlug).trim().toLowerCase())?.agents
+    const ticket = this._leaderGuard.begin(officeSlug, body.leaderAgentId, known ? leaderIdOf(known) : undefined)
+    try {
+      const out = normalizeSetLeader(await this.patchJson(path, body), body.leaderAgentId)
+      this._leaderGuard.settle(ticket, 'ok' in out ? { ok: true, leaderId: out.leaderAgentId } : { ok: false })
+      return out
+    } catch (e) {
+      this._leaderGuard.settle(ticket, { ok: false })
+      dbg('setOfficeLeader error', e)
+      return setLeaderError(String((e as Error)?.message ?? e))
     }
   }
 

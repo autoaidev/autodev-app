@@ -62,6 +62,12 @@ export interface OfficeGroup {
   /** The office's saved "include a team leader" preference (null = never chosen);
    *  the ⚡ Spawn switch default after an explicit choice, before team size. */
   withLeader?: boolean | null
+  /** The user's role in this office: only the 'owner' may change the team leader
+   *  ('member' = shared with them). null/undefined = the server didn't say. */
+  role?: 'owner' | 'member' | null
+  /** false = the office server has no team leaders (older pixel-office): the
+   *  leader controls are hidden. undefined/true = supported. */
+  leaderSupported?: boolean
 }
 
 /** How the office rail is ordered. `recent` (default) = most-recently-active first. */

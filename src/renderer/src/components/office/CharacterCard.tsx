@@ -69,6 +69,12 @@ export interface CharacterCardProps {
   /** Open the DELETE confirm dialog for this character. Absent → the action is
    *  hidden from the ⋯ "More actions" menu. */
   onDelete?: () => void
+  /** Make this character the team leader (⋯ menu). Absent → hidden (not the
+   *  office owner, or it already leads). */
+  onMakeLeader?: () => void
+  /** Clear the leader — shown for the current leader (⋯ menu, under a
+   *  "Team leader ★" header). Absent → hidden. */
+  onRemoveLeader?: () => void
   /** Reveal the character's working folder (its office loop/operate cwd) in the OS
    *  file manager. Absent → the folder button is hidden. */
   onOpenFolder?: () => void
@@ -171,6 +177,8 @@ function CharacterCardView({
   onSettings,
   onRename,
   onDelete,
+  onMakeLeader,
+  onRemoveLeader,
   onOpenFolder,
   onDiskUsage,
   onResolveDir,
@@ -259,7 +267,10 @@ function CharacterCardView({
   // DELETE/PATCH routes are owner-scoped). Anchored with fixed coords off the
   // button rect so it floats over the (overflow:auto) grid instead of being
   // clipped. Escape closes and focus lands on the first item on open.
-  const showMore = !!(onRename || onDelete)
+  const leaderItem = agent.isLeader
+    ? (onRemoveLeader ? { label: 'Remove as leader', icon: 'star' as const, onClick: () => onRemoveLeader() } : null)
+    : (onMakeLeader ? { label: 'Make team leader', icon: 'star' as const, iconColor: 'var(--leader)', onClick: () => onMakeLeader() } : null)
+  const showMore = !!(onRename || onDelete || leaderItem)
   const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null)
   const menuWrapRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -446,7 +457,9 @@ function CharacterCardView({
           <ContextMenu
             onClose={() => setMenuPos(null)}
             style={{ position: 'fixed', top: menuPos.top, right: menuPos.right, minWidth: 180 }}
+            header={agent.isLeader && leaderItem ? 'Team leader ★' : undefined}
             items={[
+              ...(leaderItem ? [leaderItem, ...(onRename || onDelete ? [{ separator: true as const }] : [])] : []),
               ...(onRename ? [{ label: 'Rename', icon: 'editor' as const, onClick: () => onRename() }] : []),
               ...(onDelete ? [{ label: 'Delete', icon: 'trash' as const, danger: true, onClick: () => onDelete() }] : [])
             ]}

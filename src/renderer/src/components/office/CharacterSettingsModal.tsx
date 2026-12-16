@@ -6,6 +6,7 @@ import { ModelSelect } from '@renderer/components/ModelSelect'
 import { McpEditorModal } from '@renderer/modals/McpEditorModal'
 import * as officeService from '@renderer/services/officeService'
 import { CharacterFolderPicker, shortPath, type FolderChoice } from './CharacterFolderPicker'
+import { CharacterLeaderSection } from './LeaderControls'
 
 type FolderInfo = Awaited<ReturnType<typeof window.api.characterFolderGet>>
 
@@ -279,6 +280,9 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
       <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginBottom: 18 }}>
         Leave empty for the provider's default model.
       </div>
+
+      {/* TEAM LEADER — make this character the leader / remove it (applies at once). */}
+      <CharacterLeaderSection agent={agent} />
 
       {/* FOLDER — where this character works: its own folder, or an existing one
           (e.g. where a Claude Code in VS Code is already working). */}
