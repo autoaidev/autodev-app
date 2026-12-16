@@ -134,13 +134,14 @@ type Api = {
       onlineAgentsCount?: number | null
       withLeader?: boolean | null
       role?: 'owner' | 'member' | null
+      leaderSupported?: boolean
     }>
   >
   officeSetLeader: (
     officeSlug: string,
     agentId: string | null
   ) => Promise<
-    | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean }
+    | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean; withLeader: boolean | null }
     | { error: string; status?: number; unsupported?: boolean }
   >
   officeSteer: (agentId: string, text: string) => Promise<{ ok?: boolean; error?: string }>
@@ -191,6 +192,8 @@ interface OfficeMetaEntry {
   withLeader?: boolean | null
   /** The user's role: 'owner' may change the leader; null = not reported. */
   role?: 'owner' | 'member' | null
+  /** false = the server has no team leaders (its office rows lack leaderAgentId). */
+  leaderSupported?: boolean
 }
 
 interface OfficeState extends OfficeConnection {
@@ -289,6 +292,7 @@ function computeOffices(agents: OfficeAgent[], meta: OfficeMetaEntry[]): OfficeG
         g.createdAt = o.createdAt ?? null
         g.withLeader = typeof o.withLeader === 'boolean' ? o.withLeader : null
         g.role = o.role === 'owner' || o.role === 'member' ? o.role : null
+        g.leaderSupported = o.leaderSupported !== false
       }
     }
   }
@@ -306,7 +310,8 @@ function officeMetaEqual(a: OfficeMetaEntry[], b: OfficeMetaEntry[]): boolean {
       // Recency drives the rail sort — a changed lastActivityAt must re-fold/re-sort.
       (a[i].lastActivityAt ?? null) !== (b[i].lastActivityAt ?? null) ||
       (a[i].withLeader ?? null) !== (b[i].withLeader ?? null) ||
-      (a[i].role ?? null) !== (b[i].role ?? null)
+      (a[i].role ?? null) !== (b[i].role ?? null) ||
+      a[i].leaderSupported !== b[i].leaderSupported
     )
       return false
   }
@@ -383,8 +388,18 @@ async function applyAgents(raw: RawOfficeAgent[], meta?: OfficeMetaEntry[], lead
   const finalAgents = reuseUnchanged(pinned, state.agents)
   // Adopt the authoritative office list when this fetch carried one (a failed
   // /api/offices leaves `meta` undefined → keep the last-known list).
-  const nextMeta = meta ?? state.officeMeta
-  const metaChanged = meta !== undefined && !officeMetaEqual(meta, state.officeMeta)
+  // An office list requested before a leader change here settled still carries
+  // the old "include a team leader" preference — keep the one we already mirrored.
+  const metaIn =
+    meta && leaderGuard.active()
+      ? meta.map((o) => {
+          if (!leaderGuard.stale(o.slug, leaderAt)) return o
+          const cur = state.officeMeta.find((c) => c.slug === o.slug)
+          return cur && cur.withLeader !== o.withLeader ? { ...o, withLeader: cur.withLeader } : o
+        })
+      : meta
+  const nextMeta = metaIn ?? state.officeMeta
+  const metaChanged = metaIn !== undefined && !officeMetaEqual(metaIn, state.officeMeta)
 
   if (agentsEqual(finalAgents, state.agents) && !metaChanged) {
     if (state.listError !== wantError) emit({ listError: wantError })
@@ -788,8 +803,16 @@ function repinLeaders(): void {
 }
 
 export type SetLeaderOutcome =
-  | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean }
+  | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean; withLeader?: boolean | null }
   | { error: string; status?: number; unsupported?: boolean }
+
+/** Listeners told after a leader change succeeded (office slug), e.g. so a view drops
+ *  its local "include a team leader" choice for that office. */
+const leaderListeners = new Set<(officeSlug: string) => void>()
+export function onLeaderChanged(cb: (officeSlug: string) => void): () => void {
+  leaderListeners.add(cb)
+  return () => { leaderListeners.delete(cb) }
+}
 
 /**
  * setLeader(officeSlug, agentId | null) — make a character the office's team
@@ -814,8 +837,20 @@ export async function setLeader(officeSlug: string, agentId: string | null): Pro
   }
   leaderGuard.settle(ticket, 'ok' in r ? { ok: true, leaderId: r.leaderAgentId } : { ok: false })
   repinLeaders()
-  // Reconcile with a list requested AFTER the change (retires the pin).
-  if ('ok' in r) void poll()
+  if ('ok' in r) {
+    // The PATCH also saved the office's "include a team leader" preference (on
+    // when a leader was picked, off when cleared): mirror it now, so the next
+    // ⚡ Spawn doesn't ensure a leader the user just removed.
+    const pref = typeof r.withLeader === 'boolean' ? r.withLeader : want !== null
+    if (state.officeMeta.some((o) => o.slug === slug && o.withLeader !== pref)) {
+      const officeMeta = state.officeMeta.map((o) => (o.slug === slug ? { ...o, withLeader: pref } : o))
+      emit({ officeMeta, offices: computeOffices(state.agents, officeMeta) })
+    }
+    leaderListeners.forEach((cb) => { try { cb(slug) } catch { /* a listener's bug isn't ours */ } })
+  }
+  // Reconcile with a list requested AFTER the change — also after an error, so a
+  // failed change settles on what the server really has.
+  void poll()
   return r
 }
 

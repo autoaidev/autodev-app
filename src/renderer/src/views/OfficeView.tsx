@@ -16,7 +16,7 @@ import { OfficeChat } from '../components/office/OfficeChat'
 import { SignInForm } from '../components/office/SignInForm'
 import { OfficeTargetLine, NewOfficeFolderHint, ChangeFolderLink } from '../components/office/OfficeTargetLine'
 import { isWorkspaceFolderError, localizeHint } from '../lib/workspace'
-import { defaultWithLeader, leaderResultLine, leaderFirst, isLeaderRow, canChangeLeader } from '../lib/leader'
+import { defaultWithLeader, leaderResultLine, leaderFirst, isLeaderRow, leaderControlsState } from '../lib/leader'
 import { LeaderToggle } from '../components/office/LeaderToggle'
 import { OfficeLeaderPicker, useLeaderChange } from '../components/office/LeaderControls'
 import {
@@ -87,6 +87,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const hostedNotes = useHostedNotes()
   // Make any character the team leader / remove it (card ⋯ menu; owner-only).
   const { change: changeLeader } = useLeaderChange()
+  // A leader change (from anywhere) also saved the office's "include a team leader"
+  // preference: drop this view's local switch choice and stale ⚡ note for it, so
+  // the next spawn follows the office (a cleared leader isn't re-added).
+  useEffect(() => officeService.onLeaderChanged((slug) => {
+    const drop = <T,>(prev: Record<string, T>): Record<string, T> => {
+      if (!(slug in prev)) return prev
+      const n = { ...prev }; delete n[slug]; return n
+    }
+    setLeaderChoices(drop)
+    setLeaderNotes(drop)
+  }), [])
 
   // ── login form (local editable fields; seeded from the resolved connection) ──
   const [base, setBase] = useState('')
@@ -767,7 +778,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       // network) is a short note — the team still starts.
       const selection = pending.map((a) => ({ agentId: a.id, provider: a.provider || '' }))
       const hasLeader = g.agents.some((a) => a.isLeader)
-      if (!hasLeader && !leaderUnsupported && defaultWithLeader({ explicit: leaderChoices[g.slug], officePref: g.withLeader, teamSize: g.agents.length })) {
+      if (!hasLeader && !leaderUnsupported && g.leaderSupported !== false && defaultWithLeader({ explicit: leaderChoices[g.slug], officePref: g.withLeader, teamSize: g.agents.length })) {
         const lr = await window.api.officeEnsureLeader(g.slug)
         if ('error' in lr && lr.unsupported) setLeaderUnsupported(true)
         const note = 'error' in lr
@@ -1450,13 +1461,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             {(online < total || leaderNotes[selectedGroup.slug]) && (() => {
               const lead = selectedGroup.agents.find((a) => a.isLeader)
               const raw = leaderNotes[selectedGroup.slug]
-              // Once the leader shows on the roster, "★ X leads — kept" already says it;
+              // Once the leader shows on the roster, "★ X leads the team" already says it;
               // only a freshly added Lead still deserves its own line.
               const note = raw && lead && raw.tone === 'ok'
                 ? (raw.outcome === 'created' ? { ...raw, text: 'A dedicated lead was added to the team.' } : undefined)
                 : raw
               // Older office server without leaders: show only a pending note, no switch.
-              if (leaderUnsupported && !lead) {
+              if ((leaderUnsupported || selectedGroup.leaderSupported === false) && !lead) {
                 return note ? <div role="status" style={{ padding: '8px 18px 0', fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)' }}>{note.text}</div> : null
               }
               return (
@@ -1467,6 +1478,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     onChange={(v) => setLeaderChoices((prev) => ({ ...prev, [selectedGroup.slug]: v }))}
                     disabled={spawningOffice === selectedGroup.slug}
                     keptName={lead?.name}
+                    // Not "kept": the leader may have just been changed by hand.
+                    leadVerb="leads the team"
                     note={note?.text}
                     noteTone={note?.tone}
                   />
@@ -1592,8 +1605,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   onSettings={() => { setFocusedId(a.id); setSettingsCharId(a.id) }}
                   onRename={() => { setFocusedId(a.id); setRenameCharId(a.id) }}
                   onDelete={() => setDeleteCharId(a.id)}
-                  onMakeLeader={canChangeLeader(selectedGroup.role) && !a.isLeader ? () => void changeLeader(a.officeSlug, a.id) : undefined}
-                  onRemoveLeader={canChangeLeader(selectedGroup.role) && a.isLeader ? () => void changeLeader(a.officeSlug, null) : undefined}
+                  onMakeLeader={leaderControlsState(selectedGroup) === 'ok' && !a.isLeader ? () => void changeLeader(a.officeSlug, a.id) : undefined}
+                  onRemoveLeader={leaderControlsState(selectedGroup) === 'ok' && a.isLeader ? () => void changeLeader(a.officeSlug, null) : undefined}
                   onOpenFolder={() => void openCharFolder(a)}
                   onDiskUsage={(opts) => window.api.characterDiskUsage(a.officeSlug, a.slug, a.id, opts)}
                   onResolveDir={() => window.api.characterWorkspaceDir(a.officeSlug, a.slug, a.id)}

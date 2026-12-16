@@ -7,12 +7,15 @@
  * Room default recipient). Pure and import-free so node tests load it directly.
  *
  * Same ordering rules as pixel-office's `useOfficeLeader.ts`, per office:
- *   • a local write PINS its value at once (optimistic) and counts as in flight;
- *   • when it settles, the pin takes the server's answer (or rolls back on an
- *     error) and is stamped;
- *   • a roster snapshot may replace the pin only when it was REQUESTED after the
- *     newest stamp and no write is in flight — an older snapshot just shows the
- *     pinned value (it predates the change, so its leader is stale).
+ *   • a local write shows its value at once (optimistic) and counts as in flight;
+ *   • its reply is the server's answer (kept as the office's CONFIRMED leader); an
+ *     error rolls the display back to the last confirmed leader — never to another
+ *     optimistic value that also failed;
+ *   • every write start and settle stamps the office ("newest touch"). A roster
+ *     snapshot is believed only when it was REQUESTED at or after that stamp and no
+ *     write is in flight; an older one — even one landing long after the change —
+ *     shows the newest known leader instead. The stamp outlives the change, so a
+ *     slow sweep from before it can never put the old ★ back.
  *
  * Usage: `const at = guard.mark()` right before requesting a snapshot; pass `at`
  * to pinLeaderRows when it lands.
@@ -21,21 +24,27 @@
 /** A leader value: an agent id, or null for "no leader". */
 export type LeaderId = string | null
 
-interface Pin {
-  /** What to show while the pin holds. undefined = no opinion (a failed write
-   *  without a known previous value): show whatever the snapshot says. */
-  leaderId: LeaderId | undefined
-  /** Clock stamp of the newest event on this office (a write starting or settling). */
+interface OfficeRecord {
+  /** What to show now. undefined = no opinion (nothing confirmed is known): show
+   *  whatever the snapshot says. */
+  shown: LeaderId | undefined
+  /** The newest leader the SERVER said (a reply or a believed snapshot);
+   *  undefined = not known yet. An error rolls `shown` back to this. */
+  confirmed: LeaderId | undefined
+  /** Write stamp `confirmed` came from (an older write's late reply can't win). */
+  confirmedStamp: number
+  /** Clock stamp of the newest write start/settle on this office. */
   touch: number
-  /** Stamp of the newest write — only that write's reply may set the value. */
+  /** Stamp of the newest write. */
   write: number
+  /** The newest write has not settled yet (its optimistic value shows). */
+  newestPending: boolean
   inFlight: number
 }
 
 export interface LeaderTicket {
   office: string
   stamp: number
-  prev: LeaderId | undefined
 }
 
 export type LeaderSettle = { ok: true; leaderId: LeaderId } | { ok: false }
@@ -44,82 +53,105 @@ const key = (office: string): string => String(office ?? '').trim().toLowerCase(
 
 export class LeaderGuard {
   private clock = 0
-  private pins = new Map<string, Pin>()
+  private offices = new Map<string, OfficeRecord>()
 
   /** Call right before requesting a roster snapshot; hand the value to resolve(). */
   mark(): number {
     return this.clock
   }
 
-  /** True when any office has a pin (lets callers skip work in the common case). */
+  /** True when any office was changed from here (lets callers skip work). */
   active(): boolean {
-    return this.pins.size > 0
+    return this.offices.size > 0
   }
 
-  /** True when this office has a pin (a change in flight or not yet confirmed). */
+  /** True when this office was changed from here (its snapshots are checked). */
   has(office: string): boolean {
-    return this.pins.has(key(office))
+    return this.offices.has(key(office))
   }
 
-  /** The pinned value for an office (undefined = no pin / no opinion). */
+  /** What shows for an office now (undefined = untouched / no opinion). */
   pinned(office: string): LeaderId | undefined {
-    return this.pins.get(key(office))?.leaderId
+    return this.offices.get(key(office))?.shown
+  }
+
+  /** True when a snapshot requested at `at` predates this office's newest change
+   *  (or one is in flight): its leader-related fields must not be trusted. */
+  stale(office: string, at: number): boolean {
+    const r = this.offices.get(key(office))
+    return !!r && (r.inFlight > 0 || r.touch > at)
+  }
+
+  /** True while a change to this office awaits its reply. */
+  pending(office: string): boolean {
+    return (this.offices.get(key(office))?.inFlight ?? 0) > 0
   }
 
   /**
-   * Start a local leader change: pin `leaderId` now (optimistic). `prev` is the
-   * leader shown before the change — what an error rolls back to (omit it when
-   * unknown: an error then defers to the next snapshot).
+   * Start a local leader change: show `leaderId` now (optimistic). `prev` is the
+   * leader shown before — taken as the confirmed value when this office has none
+   * yet (omit it when unknown: an error then defers to the next snapshot).
    */
   begin(office: string, leaderId: LeaderId, prev?: LeaderId): LeaderTicket {
     const k = key(office)
     const stamp = ++this.clock
-    const p = this.pins.get(k) ?? { leaderId, touch: 0, write: 0, inFlight: 0 }
-    p.leaderId = leaderId
-    p.touch = stamp
-    p.write = stamp
-    p.inFlight++
-    this.pins.set(k, p)
-    return { office: k, stamp, prev }
+    let r = this.offices.get(k)
+    if (!r) {
+      r = { shown: leaderId, confirmed: prev, confirmedStamp: 0, touch: 0, write: 0, newestPending: false, inFlight: 0 }
+      this.offices.set(k, r)
+    }
+    r.shown = leaderId
+    r.touch = stamp
+    r.write = stamp
+    r.newestPending = true
+    r.inFlight++
+    return { office: k, stamp }
   }
 
   /**
-   * Finish a change with the server's answer, or `{ ok:false }` on an error (the
-   * pin rolls back to the ticket's `prev`). Only the NEWEST write may set the
-   * value; an older one's reply is dropped. Returns true when this write was
-   * still the newest (its outcome is what shows now).
+   * Finish a change with the server's answer, or `{ ok:false }` on an error. A
+   * reply updates the confirmed leader (unless a newer write's reply already did).
+   * While a newer write is still pending its optimistic value keeps showing;
+   * otherwise the confirmed leader shows — so a failed newest write rolls back to
+   * what the server really has. Returns true when this was the newest write.
    */
-  settle(t: LeaderTicket, r: LeaderSettle): boolean {
-    const p = this.pins.get(t.office)
-    if (!p) return false
-    p.inFlight = Math.max(0, p.inFlight - 1)
-    const newest = p.write === t.stamp
-    if (newest) p.leaderId = r.ok ? r.leaderId : t.prev
+  settle(t: LeaderTicket, res: LeaderSettle): boolean {
+    const r = this.offices.get(t.office)
+    if (!r) return false
+    r.inFlight = Math.max(0, r.inFlight - 1)
+    if (res.ok && t.stamp >= r.confirmedStamp) {
+      r.confirmed = res.leaderId
+      r.confirmedStamp = t.stamp
+    }
+    const newest = r.write === t.stamp
+    if (newest) r.newestPending = false
+    if (!r.newestPending) r.shown = r.confirmed
     // A snapshot requested while this write was in flight can't be trusted either.
-    p.touch = ++this.clock
+    r.touch = ++this.clock
     return newest
   }
 
   /**
    * The leader to show for `office`, given a snapshot requested at `at` that
    * reports `server`. `fresh` = the snapshot really fetched this office (false for
-   * a carried-over or merely re-rendered list): it may then retire the pin. A stale
-   * snapshot (requested before the newest write settled) shows the pin instead.
+   * a carried-over or merely re-rendered list). A fresh snapshot requested at or
+   * after the newest touch, with nothing in flight, is believed (and becomes the
+   * confirmed leader); anything else shows the newest known leader.
    */
   resolve(office: string, at: number, server: LeaderId, fresh = true): LeaderId {
-    const k = key(office)
-    const p = this.pins.get(k)
-    if (!p) return server
-    if (fresh && p.inFlight === 0 && p.touch <= at) {
-      this.pins.delete(k)
+    const r = this.offices.get(key(office))
+    if (!r) return server
+    if (fresh && r.inFlight === 0 && r.touch <= at) {
+      r.shown = server
+      r.confirmed = server
       return server
     }
-    return p.leaderId === undefined ? server : p.leaderId
+    return r.shown === undefined ? server : r.shown
   }
 
   /** Forget everything (sign-out / switching servers). */
   clear(): void {
-    this.pins.clear()
+    this.offices.clear()
   }
 }
 

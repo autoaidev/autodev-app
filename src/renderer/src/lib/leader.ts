@@ -79,6 +79,20 @@ export function canChangeLeader(role: 'owner' | 'member' | null | undefined): bo
   return role !== 'member'
 }
 
+/** Copy for an office server without team leaders (older pixel-office). */
+export const LEADER_UNSUPPORTED = 'This office server doesn’t support team leaders yet — update Pixel Office to use them.'
+
+/**
+ * Which leader controls an office gets: 'ok' (change freely), 'not-owner' (show
+ * the reason, no buttons) or 'unsupported' (the server has no team leaders — the
+ * controls are hidden; the settings section says why). A role or support flag the
+ * server didn't report counts as ok — a 403 / old-server reply then explains.
+ */
+export function leaderControlsState(group: { role?: 'owner' | 'member' | null; leaderSupported?: boolean } | null | undefined): 'ok' | 'not-owner' | 'unsupported' {
+  if (group?.leaderSupported === false) return 'unsupported'
+  return canChangeLeader(group?.role) ? 'ok' : 'not-owner'
+}
+
 /**
  * The confirmation after a leader change. `requested` is what the user picked
  * (null = "No leader"); `result` is the server's answer. `nameOf` resolves an id

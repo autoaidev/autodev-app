@@ -22,7 +22,7 @@ import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection } f
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
-import { LeaderGuard, pinLeaderRows } from '../shared/leaderGuard'
+import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
@@ -1183,8 +1183,11 @@ export class PixelOfficeClient {
       /** The user's role in the office: 'owner' may change the leader, 'member'
        *  (a shared office) may not. null = an older server that doesn't say. */
       role?: 'owner' | 'member' | null
-      /** The office's team leader (agent id), null = none / not reported. */
+      /** The office's team leader (agent id), null = none. */
       leaderAgentId?: string | null
+      /** false = the server's office rows have no `leaderAgentId` field at all (an
+       *  older pixel-office without team leaders): hide the leader controls. */
+      leaderSupported?: boolean
     }>
   > {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
@@ -1201,7 +1204,9 @@ export class PixelOfficeClient {
       onlineAgentsCount: typeof o.onlineAgentsCount === 'number' ? o.onlineAgentsCount : null,
       withLeader: typeof o.withLeader === 'boolean' ? o.withLeader : null,
       role: o.role === 'owner' || o.role === 'member' ? o.role : null,
-      leaderAgentId: o.leaderAgentId != null && o.leaderAgentId !== '' ? String(o.leaderAgentId) : null
+      leaderAgentId: o.leaderAgentId != null && o.leaderAgentId !== '' ? String(o.leaderAgentId) : null,
+      // Missing ≠ null: null is "no leader", a missing key is "no leader feature".
+      leaderSupported: !!o && typeof o === 'object' && 'leaderAgentId' in o
     }))
   }
 
@@ -2617,7 +2622,9 @@ export class PixelOfficeClient {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     const { path, body } = setLeaderRequest(officeSlug, agentId)
     if (!String(officeSlug ?? '').trim()) return { error: 'Pick an office first.' }
-    const ticket = this._leaderGuard.begin(officeSlug, body.leaderAgentId)
+    // The leader shown before (from the last good roster) is what an error rolls back to.
+    const known = this._lastGoodRoster.get(String(officeSlug).trim().toLowerCase())?.agents
+    const ticket = this._leaderGuard.begin(officeSlug, body.leaderAgentId, known ? leaderIdOf(known) : undefined)
     try {
       const out = normalizeSetLeader(await this.patchJson(path, body), body.leaderAgentId)
       this._leaderGuard.settle(ticket, 'ok' in out ? { ok: true, leaderId: out.leaderAgentId } : { ok: false })

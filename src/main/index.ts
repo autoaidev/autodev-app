@@ -6,6 +6,7 @@ import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { SessionManager } from './sessionManager'
 import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
+import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync } from './cli'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
@@ -1113,11 +1114,10 @@ ipcMain.handle('office:ensureLeader', (_e, officeSlug: string) => office.ensureO
 // Make a character the team leader, or clear it (agentId null). Running loops are
 // not restarted (the server tells the old and new leader). On success, refresh
 // presence so the ★ on local agents follows at once.
-ipcMain.handle('office:setLeader', async (_e, officeSlug: string, agentId: string | null) => {
-  const r = await office.setOfficeLeader(String(officeSlug ?? ''), agentId == null ? null : String(agentId))
-  if ('ok' in r) void refreshOfficePresence(0)
-  return r
-})
+ipcMain.handle('office:setLeader', setLeaderIpcHandler({
+  setOfficeLeader: (slug, id) => office.setOfficeLeader(slug, id),
+  refreshPresence: () => { void refreshOfficePresence(0) }
+}))
 ipcMain.handle('office:writeSharedMcp', (_e, folder: string, officeSlug: string, agents: Array<{ id?: string; slug?: string; name?: string }>, fileBrowser?: boolean) => office.writeSharedMcp(folder, officeSlug, agents, !!fileBrowser))
 // Bind an existing workspace to an office character (presence + office-MCP).
 ipcMain.handle('office:bindWorkspace', (_e, cwd: string, officeSlug: string, want: { id?: string; slug?: string; name?: string }, fileBrowser?: boolean) => office.bindWorkspaceToOffice(cwd, officeSlug, want, !!fileBrowser))

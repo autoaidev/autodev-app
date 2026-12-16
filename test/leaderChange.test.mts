@@ -4,57 +4,86 @@
 // Run: `npm test`
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { setLeaderRequest, normalizeSetLeader, setLeaderError } from '../src/main/officeLeader.ts'
+import { setLeaderRequest, normalizeSetLeader, setLeaderError, setLeaderIpcHandler, LEADER_UNSUPPORTED } from '../src/main/officeLeader.ts'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../src/shared/leaderGuard.ts'
-import { canChangeLeader, leaderChangeLine, LEADER_OWNER_ONLY } from '../src/renderer/src/lib/leader.ts'
+import { canChangeLeader, leaderChangeLine, leaderControlsState, LEADER_OWNER_ONLY } from '../src/renderer/src/lib/leader.ts'
 
 // ── request / reply mapping ─────────────────────────────────────────────────────
 
-test('setLeaderRequest: PATCH the office with a string id; null or blank clears', () => {
-  assert.deepEqual(setLeaderRequest('my office', 'a1'), { path: '/api/offices/my%20office', body: { leaderAgentId: 'a1' } })
-  assert.deepEqual(setLeaderRequest('o', 42), { path: '/api/offices/o', body: { leaderAgentId: '42' } })
-  assert.deepEqual(setLeaderRequest('o', null), { path: '/api/offices/o', body: { leaderAgentId: null } })
-  assert.deepEqual(setLeaderRequest('o', '  '), { path: '/api/offices/o', body: { leaderAgentId: null } })
-  assert.deepEqual(setLeaderRequest('o', undefined).body, { leaderAgentId: null })
+test('setLeaderRequest: PATCH with a string id + withLeader on; null or blank clears with withLeader off', () => {
+  assert.deepEqual(setLeaderRequest('my office', 'a1'), { path: '/api/offices/my%20office', body: { leaderAgentId: 'a1', withLeader: true } })
+  assert.deepEqual(setLeaderRequest('o', 42), { path: '/api/offices/o', body: { leaderAgentId: '42', withLeader: true } })
+  assert.deepEqual(setLeaderRequest('o', null), { path: '/api/offices/o', body: { leaderAgentId: null, withLeader: false } })
+  assert.deepEqual(setLeaderRequest('o', '  '), { path: '/api/offices/o', body: { leaderAgentId: null, withLeader: false } })
+  assert.deepEqual(setLeaderRequest('o', undefined).body, { leaderAgentId: null, withLeader: false })
 })
 
-test('normalizeSetLeader: success carries the stored leader', () => {
-  const r = normalizeSetLeader({ success: true, data: { office: { slug: 'o', leaderAgentId: 'a1' }, leaderChanged: true, leaderApplied: true } }, 'a1')
-  assert.deepEqual(r, { ok: true, leaderAgentId: 'a1', changed: true, lostRace: false })
+test('normalizeSetLeader: success carries the stored leader and the saved preference', () => {
+  const r = normalizeSetLeader({ success: true, data: { office: { slug: 'o', leaderAgentId: 'a1', withLeader: true }, leaderChanged: true, leaderApplied: true } }, 'a1')
+  assert.deepEqual(r, { ok: true, leaderAgentId: 'a1', changed: true, lostRace: false, withLeader: true })
 })
 
 test('normalizeSetLeader: clearing returns null; a no-op re-send is applied but not changed', () => {
   assert.deepEqual(
-    normalizeSetLeader({ success: true, data: { office: { leaderAgentId: null }, leaderChanged: true, leaderApplied: true } }, null),
-    { ok: true, leaderAgentId: null, changed: true, lostRace: false }
+    normalizeSetLeader({ success: true, data: { office: { leaderAgentId: null, withLeader: false }, leaderChanged: true, leaderApplied: true } }, null),
+    { ok: true, leaderAgentId: null, changed: true, lostRace: false, withLeader: false }
   )
   assert.deepEqual(
     normalizeSetLeader({ success: true, data: { office: { leaderAgentId: 'a1' }, leaderChanged: false, leaderApplied: true } }, 'a1'),
-    { ok: true, leaderAgentId: 'a1', changed: false, lostRace: false }
+    { ok: true, leaderAgentId: 'a1', changed: false, lostRace: false, withLeader: null }
   )
 })
 
 test('normalizeSetLeader: a lost race keeps the server leader and says so', () => {
   const r = normalizeSetLeader({ success: true, data: { office: { leaderAgentId: 'b2' }, leaderChanged: false, leaderApplied: false } }, 'a1')
-  assert.deepEqual(r, { ok: true, leaderAgentId: 'b2', changed: false, lostRace: true })
+  assert.deepEqual(r, { ok: true, leaderAgentId: 'b2', changed: false, lostRace: true, withLeader: null })
   // Without leaderApplied, a different stored leader is also a lost race.
   assert.equal((normalizeSetLeader({ data: { office: { leaderAgentId: 'b2' } } }, 'a1') as { lostRace: boolean }).lostRace, true)
   // Numeric ids from the wire compare as strings.
   assert.equal((normalizeSetLeader({ data: { office: { leaderAgentId: 7 } } }, '7') as { lostRace: boolean }).lostRace, false)
 })
 
-test('normalizeSetLeader: an older server without the leader fields is taken as applied', () => {
-  assert.deepEqual(normalizeSetLeader({ success: true, data: { office: { slug: 'o' } } }, 'a1'), { ok: true, leaderAgentId: 'a1', changed: true, lostRace: false })
+test('normalizeSetLeader: a server without team leaders is unsupported, never a success', () => {
+  assert.deepEqual(normalizeSetLeader({ success: true, data: { office: { slug: 'o' } } }, 'a1'), { error: LEADER_UNSUPPORTED, unsupported: true })
+  assert.deepEqual(normalizeSetLeader({ success: true, data: {} }, null), { error: LEADER_UNSUPPORTED, unsupported: true })
   assert.deepEqual(normalizeSetLeader({ success: false, error: 'nope' }, 'a1'), { error: 'nope' })
 })
 
-test('setLeaderError: 403 / 422 / 404 / expired / other in plain words', () => {
+test('setLeaderError: 403 / 422 / 404 / 405 / expired / other in plain words', () => {
   assert.deepEqual(setLeaderError('/api/offices/o → 403'), { error: 'Only the office owner can change the team leader.', status: 403 })
   assert.deepEqual(setLeaderError('/api/offices/o → 422'), { error: 'That character isn’t in this office any more. Refresh and pick another.', status: 422 })
-  assert.equal(setLeaderError('/api/offices/o → 404').unsupported, true)
+  // 404 = the office (the PATCH route predates leaders), not "unsupported".
+  const nf = setLeaderError('/api/offices/o → 404')
+  assert.match(nf.error, /gone, or you no longer have access/)
+  assert.equal(nf.unsupported, undefined)
+  assert.deepEqual(setLeaderError('/api/offices/o → 405'), { error: LEADER_UNSUPPORTED, status: 405, unsupported: true })
   assert.deepEqual(setLeaderError('Session expired — reconnect.'), { error: 'Session expired — reconnect.' })
   assert.match(setLeaderError('fetch failed').error, /^Couldn’t change the team leader — fetch failed$/)
   assert.equal(setLeaderError('/api/offices/o → 500').status, 500)
+})
+
+test('office:setLeader IPC handler: coerces args, refreshes presence only on success, never throws', async () => {
+  const calls: Array<[string, string | null]> = []
+  let refreshed = 0
+  let reply: unknown = { ok: true, leaderAgentId: 'a1', changed: true, lostRace: false, withLeader: true }
+  const h = setLeaderIpcHandler({
+    setOfficeLeader: async (slug, id) => { calls.push([slug, id]); if (reply instanceof Error) throw reply; return reply as never },
+    refreshPresence: () => { refreshed++ }
+  })
+  assert.deepEqual(await h({}, 'team', 'a1'), reply)
+  assert.equal(refreshed, 1)
+  await h({}, 'team', null)
+  await h({}, 'team', '')
+  await h({}, 'team', undefined)
+  await h({}, 'team', 42)
+  assert.deepEqual(calls.slice(1), [['team', null], ['team', null], ['team', null], ['team', '42']])
+  refreshed = 0
+  reply = { error: 'Only the office owner can change the team leader.', status: 403 }
+  assert.deepEqual(await h({}, 'team', 'a1'), reply)
+  assert.equal(refreshed, 0)
+  reply = new Error('/api/offices/team → 422')
+  assert.equal(((await h({}, 'team', 'a1')) as { status?: number }).status, 422)
+  assert.equal(refreshed, 0)
 })
 
 // ── the guard: optimistic, rollback, stale-poll ─────────────────────────────────
@@ -82,10 +111,66 @@ test('guard: the change shows at once (optimistic) and a poll requested BEFORE i
   // …and also after the reply, since that poll predates it.
   assert.equal(leadOf(pinLeaderRows(g, roster('a'), stalePollAt)), 'b')
   assert.equal(g.has('o'), true)
-  // A poll requested after the reply is server truth and retires the pin.
+  // A poll requested after the reply is server truth (and also reports b).
   const freshAt = g.mark()
   assert.equal(leadOf(pinLeaderRows(g, roster('b'), freshAt)), 'b')
-  assert.equal(g.has('o'), false)
+  assert.equal(g.stale('o', freshAt), false)
+})
+
+test('guard: a slow snapshot from BEFORE the change cannot flip it back even after a fresh one landed', () => {
+  // Main: sweep S1 starts, the user changes the leader, sweep S2 starts after the
+  // reply and lands first; then S1 lands. Renderer: loadAgents(fresh) vs poll().
+  const g = new LeaderGuard()
+  const s1At = g.mark()
+  g.settle(g.begin('o', 'b', 'a'), { ok: true, leaderId: 'b' })
+  const s2At = g.mark()
+  assert.equal(leadOf(pinLeaderRows(g, roster('b'), s2At)), 'b') // S2: believed
+  assert.equal(leadOf(pinLeaderRows(g, roster('a'), s1At)), 'b') // S1 (late, old): ignored
+  assert.equal(g.stale('o', s1At), true)
+  // A later fresh snapshot with an outside change (the web) is believed.
+  assert.equal(leadOf(pinLeaderRows(g, roster('c'), g.mark())), 'c')
+  // …and then an old one still can't undo it.
+  assert.equal(leadOf(pinLeaderRows(g, roster('a'), s1At)), 'c')
+})
+
+test('guard: two failed changes roll back to the server leader, not the first optimistic one', () => {
+  // Leader X(=a); click b, then c; both fail → a (what the server and main have).
+  const g = new LeaderGuard()
+  const t1 = g.begin('o', 'b', 'a')
+  const t2 = g.begin('o', 'c', 'b')
+  g.settle(t1, { ok: false })
+  assert.equal(g.pinned('o'), 'c') // the newer change is still pending
+  g.settle(t2, { ok: false })
+  assert.equal(g.pinned('o'), 'a')
+  // Same two failures settling in the other order.
+  const h = new LeaderGuard()
+  const u1 = h.begin('o', 'b', 'a')
+  const u2 = h.begin('o', 'c', 'b')
+  h.settle(u2, { ok: false })
+  assert.equal(h.pinned('o'), 'a') // the latest intent failed: show what the server has
+  h.settle(u1, { ok: false })
+  assert.equal(h.pinned('o'), 'a')
+  // …and when the older change then succeeds, its server answer shows.
+  const h2 = new LeaderGuard()
+  const x1 = h2.begin('o', 'b', 'a')
+  const x2 = h2.begin('o', 'c', 'b')
+  h2.settle(x2, { ok: false })
+  h2.settle(x1, { ok: true, leaderId: 'b' })
+  assert.equal(h2.pinned('o'), 'b')
+  // First succeeds, second fails → the first one's server answer shows.
+  const k = new LeaderGuard()
+  const v1 = k.begin('o', 'b', 'a')
+  const v2 = k.begin('o', 'c', 'b')
+  k.settle(v1, { ok: true, leaderId: 'b' })
+  k.settle(v2, { ok: false })
+  assert.equal(k.pinned('o'), 'b')
+  // An older write's late reply can't override a newer write's answer.
+  const m = new LeaderGuard()
+  const w1 = m.begin('o', 'b', 'a')
+  const w2 = m.begin('o', 'c', 'b')
+  m.settle(w2, { ok: true, leaderId: 'c' })
+  m.settle(w1, { ok: true, leaderId: 'b' })
+  assert.equal(m.pinned('o'), 'c')
 })
 
 test('guard: a poll requested during the PATCH is stale even if it lands after the reply', () => {
@@ -94,7 +179,7 @@ test('guard: a poll requested during the PATCH is stale even if it lands after t
   const midAt = g.mark()
   g.settle(t, { ok: true, leaderId: 'c' })
   assert.equal(leadOf(pinLeaderRows(g, roster('a'), midAt)), 'c')
-  assert.equal(g.has('o'), true)
+  assert.equal(g.stale('o', midAt), true)
 })
 
 test('guard: an error rolls back to the previous leader', () => {
@@ -170,6 +255,15 @@ test('canChangeLeader: owner or unknown yes; a shared (member) office no', () =>
   assert.equal(canChangeLeader(undefined), true)
   assert.equal(canChangeLeader('member'), false)
   assert.match(LEADER_OWNER_ONLY, /owner/)
+})
+
+test('leaderControlsState: owner ok, member not-owner, a server without leaders unsupported', () => {
+  assert.equal(leaderControlsState({ role: 'owner', leaderSupported: true }), 'ok')
+  assert.equal(leaderControlsState({ role: null }), 'ok')
+  assert.equal(leaderControlsState(undefined), 'ok')
+  assert.equal(leaderControlsState({ role: 'member', leaderSupported: true }), 'not-owner')
+  assert.equal(leaderControlsState({ role: 'owner', leaderSupported: false }), 'unsupported')
+  assert.equal(leaderControlsState({ role: 'member', leaderSupported: false }), 'unsupported')
 })
 
 test('leaderChangeLine: says who leads now', () => {

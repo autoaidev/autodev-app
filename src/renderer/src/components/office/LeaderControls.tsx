@@ -3,7 +3,7 @@ import { Button } from '@renderer/ui'
 import { NativeSelect } from '@renderer/components/NativeSelect'
 import * as officeService from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
-import { LEADER_HELP, LEADER_OWNER_ONLY, canChangeLeader, leaderChangeLine } from '@renderer/lib/leader'
+import { LEADER_HELP, LEADER_OWNER_ONLY, LEADER_UNSUPPORTED, leaderChangeLine, leaderControlsState } from '@renderer/lib/leader'
 import type { OfficeAgent, OfficeGroup } from './officeTypes'
 
 /**
@@ -48,13 +48,14 @@ export function useLeaderChange(): {
 /**
  * The office-level picker (office header): every character, leader first, plus
  * "No leader". Picking applies immediately. Disabled with the reason for a
- * shared (member) office.
+ * shared (member) office; hidden when the office server has no team leaders.
  */
 export function OfficeLeaderPicker({ group }: { group: OfficeGroup }): React.JSX.Element | null {
   const { busy, change } = useLeaderChange()
-  if (!group.agents.length) return null
+  const controls = leaderControlsState(group)
+  if (!group.agents.length || controls === 'unsupported') return null
   const lead = group.agents.find((a) => a.isLeader)
-  const allowed = canChangeLeader(group.role)
+  const allowed = controls === 'ok'
   return (
     <label
       title={allowed ? LEADER_HELP : LEADER_OWNER_ONLY}
@@ -98,10 +99,19 @@ export function CharacterLeaderSection({ agent }: { agent: OfficeAgent | null })
   const group = office.offices.find((g) => g.slug === agent.officeSlug)
   const live = group?.agents.find((a) => a.id === agent.id) ?? agent
   const current = group?.agents.find((a) => a.isLeader)
-  const allowed = canChangeLeader(group?.role)
+  const controls = leaderControlsState(group)
+  const allowed = controls === 'ok'
   const run = async (id: string | null): Promise<void> => {
     setNote(null)
     setNote(await change(live.officeSlug, id))
+  }
+  if (controls === 'unsupported') {
+    return (
+      <div style={{ borderTop: '1px solid var(--bd-2)', paddingTop: 14, marginBottom: 18 }}>
+        <span style={sectionLabel}>Team leader</span>
+        <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)' }}>{LEADER_UNSUPPORTED}</div>
+      </div>
+    )
   }
   return (
     <div style={{ borderTop: '1px solid var(--bd-2)', paddingTop: 14, marginBottom: 18 }}>

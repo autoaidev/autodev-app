@@ -469,7 +469,7 @@ const api = {
   // Make a character the team leader, or clear it (null). Owner-only; errors (not
   // owner / agent gone / network) come back as { error } — never throws.
   officeSetLeader: (officeSlug: string, agentId: string | null): Promise<
-    { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean }
+    { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean; withLeader: boolean | null }
     | { error: string; status?: number; unsupported?: boolean }
   > => ipcRenderer.invoke('office:setLeader', officeSlug, agentId),
   officeWriteSharedMcp: (folder: string, officeSlug: string, agents: Array<{ id?: string; slug?: string; name?: string }>, fileBrowser?: boolean) => ipcRenderer.invoke('office:writeSharedMcp', folder, officeSlug, agents, fileBrowser),
