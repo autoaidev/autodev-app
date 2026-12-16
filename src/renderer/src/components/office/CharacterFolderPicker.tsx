@@ -170,9 +170,11 @@ export function CharacterFolderPicker({
   }, [mcpTracked, connectSessions, onConnectSessions])
   // Savable only when the folder checked out AND something will run the character.
   const nothingRuns = value.kind === 'folder' && !runLoop && (!connectSessions || mcpTracked)
-  // git tracks a file the office key would go into: refused — unless no loop runs
-  // and the user's own session already holds the key (nothing is written then).
-  const keyBlocked = check?.ok === true && check.privateTracked.length > 0 && (runLoop || !check.sessionReuse)
+  // git tracks — or would still show, even with AutoDev's exclude — a file the
+  // office key would go into: the save refuses exactly this, so the picker does
+  // too — unless no loop runs and the user's own session already holds the key
+  // (nothing is written then).
+  const keyBlocked = check?.ok === true && (check.privateTracked.length > 0 || check.privateVisible.length > 0) && (runLoop || !check.sessionReuse)
   useEffect(() => {
     onValidity?.(value.kind === 'default' || (check?.ok === true && !nothingRuns && !keyBlocked))
   }, [value.kind, check, nothingRuns, keyBlocked, onValidity])
@@ -184,7 +186,9 @@ export function CharacterFolderPicker({
       files.length === 1 ? `Stop tracking ${files[0]} in git?` : `Stop tracking ${files.length} AutoDev files in git?`,
       `AutoDev will run “git rm --cached” on:\n${files.join('\n')}\n\n` +
       'The files stay on disk — git just stops tracking them, and AutoDev’s .git/info/exclude keeps them out from now on. ' +
-      'Commit that change so they leave the repository. Nothing else in your repository is touched.'
+      'Commit that change so they leave the repository. Nothing else in your repository is touched.\n\n' +
+      'Teammates who pull that commit will lose these files from their working copies. ' +
+      'And anything already committed in them — an office key included — stays in your git history, so rotate any key that was ever committed.'
     )
     if (!yes) return
     setUntracking(true); setUntrackMsg(null)
@@ -308,7 +312,17 @@ export function CharacterFolderPicker({
               {check.error}{check.hint ? ` ${check.hint}` : ''}
             </span>
           )}
-          {check?.ok && keyBlocked && (
+          {check?.ok && keyBlocked && check.privateTracked.length === 0 && (
+            <span role="alert" style={{ ...note, color: 'var(--st-error)', display: 'flex', gap: 6 }}>
+              <Icon name="warn" size={12} />
+              <span>
+                Git wouldn’t ignore {fileList(check.privateVisible)} here, even with AutoDev’s own exclude — a rule in your
+                .gitignore brings {check.privateVisible.length === 1 ? 'it' : 'them'} back. AutoDev keeps {who}’s office key there, so it
+                won’t save this folder until that rule is gone.
+              </span>
+            </span>
+          )}
+          {check?.ok && keyBlocked && check.privateTracked.length > 0 && (
             <div role="alert" style={{ ...note, color: 'var(--st-error)', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <span style={{ display: 'flex', gap: 6 }}>
                 <Icon name="warn" size={12} />
@@ -343,7 +357,8 @@ export function CharacterFolderPicker({
             )}
             {!runLoop && check.sessionReuse && (
               <span style={note}>
-                Your session here already connects to the office as {who}, so AutoDev uses that connection and doesn’t store the key in this folder.
+                Your session here already connects to the office as {who}, so AutoDev uses that connection and doesn’t store the key in
+                this folder. That .mcp.json entry stays yours — AutoDev never removes it, even if you remove {who} or sign out.
               </span>
             )}
             {runLoop && sharing.length > 0 && (
@@ -362,7 +377,7 @@ export function CharacterFolderPicker({
                 <span style={{ display: 'block', color: 'var(--tx-5)' }}>
                   {check.mcpTracked
                     ? 'Your .mcp.json is tracked by git, so AutoDev won’t change it — add the connection yourself if you want it.'
-                    : 'Adds a “pixel-office” entry (no key in it) to this folder’s .mcp.json — or reuses the one already there.'}
+                    : 'Adds a “pixel-office” entry (no key in it) to this folder’s .mcp.json — or uses yours if it already connects as this character (AutoDev never removes an entry you made).'}
                 </span>
               </span>
             </label>

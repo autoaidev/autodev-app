@@ -58,6 +58,16 @@ test('private-file list mirrors the CLI (autodev-cli ATTACHED_PRIVATE_FILES) and
   for (const f of ['settings.json', 'office-mcp.json', 'mcp-remote.json', 'claude-mcp.json', 'claude-settings.json', 'copilot-mcp.json', 'opencode/opencode.json', 'opencode-acp.json']) {
     assert.ok(CF.ATTACHED_PRIVATE_FILES.includes(f), f)
   }
+  // Globs / folders / per-session files.
+  for (const p of ['.autodev/hooks-events.jsonl', '.autodev/hooks-events-ses_123.jsonl', '.autodev/opencode/plugins/autodev-hooks.ts',
+    '.autodev/current-turn.json', '.autodev/seen-deliveries.json', '.autodev/harness.lock', '.autodev/harness/tasks.json', '.autodev/warnings.json']) {
+    assert.ok(CF.isAttachedPrivatePath(p), p)
+  }
+  for (const p of ['.autodev/SOUL.md', '.autodev/skills/x/SKILL.md', '.autodev/hooks-events/x.jsonl', '.autodev/opencode/AGENTS.md', 'settings.json']) {
+    assert.ok(!CF.isAttachedPrivatePath(p), p)
+  }
+  assert.ok(!CF.isAttachedPrivatePath('.autodev/Settings.json'))
+  assert.ok(CF.isAttachedPrivatePath('.AutoDev/Settings.JSON', true), 'case-insensitive when git/disk is')
   // Parity with the CLI source when the sibling checkout is there.
   const cli = path.resolve(import.meta.dirname, '..', '..', 'autodev-cli', 'src', 'core', 'projectGitignore.ts')
   if (fs.existsSync(cli)) {
@@ -243,4 +253,67 @@ test('detach never edits or deletes a file git tracks under .autodev/ (a team’
   assert.equal(fs.readFileSync(path.join(repo, '.autodev', 'SKILLS.md'), 'utf8'), '# team skills\n')
   assert.equal(fs.existsSync(path.join(repo, '.autodev', 'office-mcp.json')), false, 'our untracked file is removed')
   assert.equal(git(repo, 'status', '--porcelain').trim(), '')
+})
+
+test('review fix: a case-insensitive repo (core.ignorecase=true) can’t slip a tracked .autodev/Settings.json past the check', () => {
+  const repo = teamRepo()
+  git(repo, 'config', 'core.ignorecase', 'true')
+  write(path.join(repo, '.autodev', 'Settings.json'), '{}')
+  git(repo, '-c', 'core.ignorecase=true', 'add', '-f', '.autodev/Settings.json'); commit(repo)
+  assert.equal(CF.gitIgnoresCase(repo, 'linux'), true)
+  const st = CF.autodevGitStatus(repo) as any
+  assert.deepEqual(st.privateTracked, ['.autodev/Settings.json'])
+  const r = CF.ensureAutodevExcluded(repo)
+  assert.ok('error' in r && r.untrack?.[0] === '.autodev/Settings.json', JSON.stringify(r))
+  assert.deepEqual(CF.untrackAutodevPrivate(repo), { ok: true, untracked: ['.autodev/Settings.json'] })
+  assert.equal(CF.gitExcludeConfirmed(repo), true)
+  assert.equal(CF.gitIgnoresCase(repo, 'darwin'), true)
+  assert.equal(CF.gitIgnoresCase(teamRepo(), 'linux'), false)
+})
+
+test('review fix: tracked per-session hook logs / opencode plugins are private; a .gitignore that un-ignores .autodev/ is predicted (and refused) before saving', () => {
+  const repo = teamRepo()
+  write(path.join(repo, '.autodev', 'hooks-events-ses_1.jsonl'), '{}\n')
+  write(path.join(repo, '.autodev', 'opencode', 'plugins', 'autodev-hooks.ts'), '//')
+  git(repo, 'add', '-f', '.autodev/hooks-events-ses_1.jsonl', '.autodev/opencode/plugins/autodev-hooks.ts'); commit(repo)
+  assert.deepEqual((CF.autodevGitStatus(repo) as any).privateTracked, ['.autodev/hooks-events-ses_1.jsonl', '.autodev/opencode/plugins/autodev-hooks.ts'])
+
+  const fresh = teamRepo()
+  write(path.join(fresh, '.gitignore'), 'node_modules\n')
+  git(fresh, 'add', '.gitignore'); commit(fresh)
+  const before = CF.autodevGitStatus(fresh) as any
+  assert.ok(before.privateVisible.length > 0, 'visible before the exclude')
+  assert.deepEqual(before.privateVisibleAfterExclude, [], 'but our exclude will hide them — the save succeeds')
+  assert.equal(fs.existsSync(path.join(fresh, '.git', 'info', 'exclude')) && /\.autodev/.test(fs.readFileSync(path.join(fresh, '.git', 'info', 'exclude'), 'utf8')), false, 'prediction wrote nothing')
+
+  const neg = teamRepo()
+  write(path.join(neg, '.gitignore'), '!.autodev/\n')
+  git(neg, 'add', '.gitignore'); commit(neg)
+  const st = CF.autodevGitStatus(neg) as any
+  assert.ok(st.privateVisibleAfterExclude.includes('.autodev/settings.json'), JSON.stringify(st))
+  assert.ok('error' in CF.ensureAutodevExcluded(neg), 'save-time refusal matches the prediction')
+})
+
+test('review fix: session reuse strips a stale key from an UNTRACKED settings.json even when git doesn’t ignore it; a TRACKED one is left alone with a rotate note', async () => {
+  const repo = teamRepo()
+  write(path.join(repo, '.gitignore'), 'node_modules\n') // .autodev/ not ignored by the repo
+  git(repo, 'add', '.gitignore'); commit(repo)
+  write(path.join(repo, '.autodev', 'settings.json'), JSON.stringify({ provider: 'claude-cli', serverApiKey: KEY, wsUrl: `wss://x/ws?token=${KEY}` }))
+  write(path.join(repo, '.mcp.json'), JSON.stringify({ mcpServers: { ceo: { type: 'http', url: 'https://x/api/office-mcp', headers: { Authorization: `Bearer ${KEY}` } } } }))
+  CF.setCharacterFolder('microweber-devs', AGENT, repo, { mode: 'session' })
+  const r = await (await client()).bindWorkspaceToOffice(repo, 'microweber-devs', AGENT, false)
+  assert.ok(r.ok && !r.connection.reason, JSON.stringify(r))
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repo, '.autodev', 'settings.json'), 'utf8')), { provider: 'claude-cli' })
+
+  const t = teamRepo()
+  const body = JSON.stringify({ serverApiKey: KEY })
+  write(path.join(t, '.autodev', 'settings.json'), body)
+  git(t, 'add', '-f', '.autodev/settings.json'); commit(t)
+  write(path.join(t, '.mcp.json'), JSON.stringify({ mcpServers: { ceo: { type: 'http', url: 'https://x/api/office-mcp', headers: { Authorization: `Bearer ${KEY}` } } } }))
+  CF.setCharacterFolder('microweber-devs', AGENT, t, { mode: 'session' })
+  const rt = await (await client()).bindWorkspaceToOffice(t, 'microweber-devs', AGENT, false)
+  assert.ok(rt.ok, JSON.stringify(rt))
+  assert.match(rt.connection.reason ?? '', /tracks \.autodev\/settings\.json .*rotate Claude CEO’s key/)
+  assert.ok(!String(rt.connection.reason).includes(KEY), 'the note never carries the key')
+  assert.equal(fs.readFileSync(path.join(t, '.autodev', 'settings.json'), 'utf8'), body, 'tracked file never edited')
 })

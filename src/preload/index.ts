@@ -248,6 +248,9 @@ export type CharacterFolderCheck =
       /** AutoDev's secret / per-machine files under .autodev/ that git tracks here
        *  (saving is refused until they're untracked — unless `sessionReuse`). */
       privateTracked: string[]
+      /** AutoDev's private files git would still NOT ignore after AutoDev adds its
+       *  exclude line (e.g. a .gitignore rule un-ignores them) — refused like tracked ones. */
+      privateVisible: string[]
       /** Other tracked files under .autodev/ (e.g. a team's SOUL.md) — a loop here updates them. */
       loopTracked: string[]
       /** The folder's .mcp.json already carries this character's key, so session

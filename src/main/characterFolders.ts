@@ -31,7 +31,7 @@
  * see workspaceRoot.ts), hence the local path-key mirror (parity-tested).
  */
 import * as nodePath from 'path'
-import { homedir } from 'os'
+import { homedir, tmpdir } from 'os'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, statSync, unlinkSync, copyFileSync } from 'fs'
 import { execFileSync } from 'child_process'
 
@@ -485,13 +485,37 @@ export function ensureGitExclude(root: string, entries: readonly string[] = ATTA
 export const ATTACHED_PRIVATE_FILES: readonly string[] = [
   'settings.json', 'office-mcp.json', 'mcp-remote.json', 'mcp-disabled.json',
   'claude-mcp.json', 'claude-settings.json', 'copilot-mcp.json',
-  'opencode-acp.json', 'opencode/opencode.json',
-  'harness.json', 'session-state.json', 'session-bridge.json', 'leader.json',
-  'hooks-events.jsonl', 'pending-steers.jsonl'
+  'opencode-acp.json', 'opencode/opencode.json', 'opencode/plugins/',
+  'harness.json', 'harness.lock', 'harness/tasks.json',
+  'session-state.json', 'session-bridge.json', 'leader.json',
+  'current-turn.json', 'seen-deliveries.json', 'warnings.json',
+  'hooks-events*.jsonl', 'pending-steers.jsonl'
 ]
+// Entry syntax (same in the CLI): `dir/` = everything under it; `*` = any run of
+// characters except `/` (git's :(glob) meaning); anything else is an exact path.
 
-/** `.autodev/<f>` as a git pathspec (always forward slashes). */
-const privatePaths = (): string[] => ATTACHED_PRIVATE_FILES.map((f) => `.autodev/${f}`)
+const reEscape = (x: string): string => x.replace(/[.+?^$()|[\]{}\\]/g, '\\$&')
+/** `*` = any run of characters except `/` (git's :(glob) meaning). */
+const globRe = (pat: string): RegExp => new RegExp('^' + pat.split('*').map(reEscape).join('[^/]*') + '$')
+
+/** Does `rel` (a root-relative path like `.autodev/settings.json`) name one of
+ *  AutoDev's private files? Case-insensitive when the repo/filesystem is. */
+export function isAttachedPrivatePath(rel: string, icase = false): boolean {
+  const norm = (x: string): string => { const y = x.replace(/\\/g, '/'); return icase ? y.toLowerCase() : y }
+  const r = norm(rel)
+  return ATTACHED_PRIVATE_FILES.some((f) => {
+    const pat = norm(`.autodev/${f}`)
+    if (pat.endsWith('/')) return r.startsWith(pat)
+    if (pat.includes('*')) return globRe(pat).test(r)
+    return r === pat
+  })
+}
+
+/** Concrete paths to ask `git check-ignore` about — one per entry (a glob's
+ *  plain name, a folder's file). */
+export function privateProbePaths(): string[] {
+  return ATTACHED_PRIVATE_FILES.map((f) => `.autodev/${f.endsWith('/') ? `${f}autodev-hooks.ts` : f.replace(/\*/g, '')}`)
+}
 
 export type AutodevGitStatus =
   | { kind: 'none' }
@@ -502,6 +526,10 @@ export type AutodevGitStatus =
       privateTracked: string[]
       /** AutoDev's private files git would NOT ignore (untracked but visible). */
       privateVisible: string[]
+      /** …of those, the ones git would STILL not ignore once AutoDev adds its
+       *  `.git/info/exclude` line (e.g. a `.gitignore` rule un-ignores them) —
+       *  what a save will refuse. Read-only prediction. */
+      privateVisibleAfterExclude: string[]
       /** Other tracked files under .autodev/ (a team's SOUL.md, skills…) — fine,
        *  but a loop in this folder will update them. */
       otherTracked: string[]
@@ -512,6 +540,13 @@ function git(root: string, args: string[]): string {
 }
 const nulList = (out: string): string[] => out.split('\0').map((x) => x.trim()).filter(Boolean)
 
+/** Does git (or the filesystem) treat names case-insensitively here? Then
+ *  `.autodev/Settings.json` IS the file AutoDev writes its key into. */
+export function gitIgnoresCase(root: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === 'win32' || platform === 'darwin') return true
+  try { return git(root, ['config', '--bool', 'core.ignorecase']).trim() === 'true' } catch { return false }
+}
+
 /**
  * What git does with AutoDev's files in `<root>/.autodev/` (read-only). Paths are
  * relative to `root` (git runs there, so a package inside a parent repo works).
@@ -521,23 +556,52 @@ export function autodevGitStatus(root: string): AutodevGitStatus {
   const g = gitRepoOf(root)
   if (g.kind !== 'repo') return g
   try {
-    const priv = new Set(privatePaths())
-    const tracked = nulList(git(root, ['ls-files', '-z', '--', '.autodev']))
-    const isPrivate = (p: string): boolean => priv.has(p)
-    const privateTracked = tracked.filter(isPrivate)
-    const otherTracked = tracked.filter((p) => !isPrivate(p))
+    const icase = gitIgnoresCase(root)
+    // :(icase) so a `.AutoDev/Settings.json` tracked on a case-insensitive disk is seen.
+    const tracked = nulList(git(root, ['ls-files', '-z', '--', icase ? ':(icase).autodev' : '.autodev']))
+    const privateTracked = tracked.filter((p) => isAttachedPrivatePath(p, icase))
+    const otherTracked = tracked.filter((p) => !isAttachedPrivatePath(p, icase))
+    const probes = privateProbePaths()
     // check-ignore prints the paths that ARE ignored (exit 1 = none of them).
     let ignored: string[] = []
     // (no -z: git only allows it with --stdin; these fixed paths never need quoting)
-    try { ignored = git(root, ['check-ignore', '--no-index', '--', ...priv]).split(/\r?\n/).map((x) => x.trim()).filter(Boolean) } catch (e) {
+    try { ignored = git(root, ['check-ignore', '--no-index', '--', ...probes]).split(/\r?\n/).map((x) => x.trim()).filter(Boolean) } catch (e) {
       if ((e as { status?: number | null }).status !== 1) throw e
     }
-    const ign = new Set(ignored)
-    const privateVisible = [...priv].filter((p) => !ign.has(p) && !privateTracked.includes(p))
-    return { kind: 'repo', privateTracked, privateVisible, otherTracked }
+    const low = (x: string): string => x.toLowerCase()
+    const ign = new Set(ignored.map(low))
+    const trackedLow = new Set(privateTracked.map(low))
+    const privateVisible = probes.filter((p) => !ign.has(low(p)) && !trackedLow.has(low(p)))
+    const privateVisibleAfterExclude = privateVisible.length ? visibleWithOurExclude(root, g.prefix, privateVisible) : []
+    return { kind: 'repo', privateTracked, privateVisible, privateVisibleAfterExclude, otherTracked }
   } catch {
     return { kind: 'unknown', why: 'git couldn’t list the files in .autodev' }
   }
+}
+
+/**
+ * Which of `paths` git would still NOT ignore once our anchored `.autodev/` line
+ * is in place — without writing `.git/info/exclude`: the line (plus the user's
+ * own global excludes) goes into a temporary `core.excludesFile`, which, like
+ * info/exclude, ranks below every `.gitignore`. On any doubt, `paths` (fail closed).
+ */
+function visibleWithOurExclude(root: string, prefix: string, paths: string[]): string[] {
+  let tmp = ''
+  try {
+    let global = ''
+    try {
+      const gp = git(root, ['config', '--path', 'core.excludesFile']).trim()
+      global = readFileSync(gp || nodePath.join(process.env.XDG_CONFIG_HOME || nodePath.join(homedir(), '.config'), 'git', 'ignore'), 'utf8')
+    } catch { /* none */ }
+    tmp = nodePath.join(tmpdir(), `autodev-exclude-${process.pid}-${Date.now()}`)
+    writeFileSync(tmp, `${global}\n${excludeLine(prefix, '.autodev/')}\n`, 'utf8')
+    let out = ''
+    try { out = git(root, ['-c', `core.excludesFile=${tmp}`, 'check-ignore', '--no-index', '--', ...paths]) } catch (e) {
+      if ((e as { status?: number | null }).status !== 1) return paths
+    }
+    const ign = new Set(out.split(/\r?\n/).map((x) => x.trim().toLowerCase()).filter(Boolean))
+    return paths.filter((p) => !ign.has(p.toLowerCase()))
+  } catch { return paths } finally { if (tmp) try { unlinkSync(tmp) } catch { /* gone */ } }
 }
 
 /**

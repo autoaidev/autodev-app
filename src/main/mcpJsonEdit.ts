@@ -406,18 +406,41 @@ export function isAutodevKeyedEntry(e: Record<string, unknown>): boolean {
 /** The office binding AutoDev writes into `.autodev/settings.json`. */
 const BINDING_KEYS = ['wsUrl', 'serverBaseUrl', 'serverApiKey', 'webhookSlug', 'autoStartLoop', 'hooksEnabled']
 
+/** A binding that REUSES the user's own `.mcp.json` entry (recorded with
+ *  mcpAdded:false) — that entry, whatever its form, is never removed by AutoDev. */
+export function isReusedConnection(conn: { mcpServer?: string | null; mcpAdded?: boolean }): boolean {
+  return !!conn.mcpServer && conn.mcpAdded === false
+}
+
+/** The note for a `.mcp.json` entry left in place that still carries a
+ *  character's key (never includes the key itself). */
+export function keyStillThereNote(server: string, character: string): string {
+  return `Your .mcp.json entry “${server}” still holds ${character}’s office key. Remove it if you don’t want that session to keep acting as ${character}.`
+}
+
 /**
  * Detach / sign-out for an attached folder: undo what AutoDev set up there —
- * its `.mcp.json` server ONLY when it added it (`mcpAdded`; a pre-existing entry
- * stays), the trust entry it added, the office binding + key + autoStartLoop in
- * `.autodev/settings.json`, the local `.autodev/office-mcp.json`, and AutoDev hook
- * entries in the folder's Claude/Copilot settings. The rest of `.autodev/` (the
- * character's notes/history) is kept, git-excluded; the folder is never deleted.
+ * its `.mcp.json` server ONLY when it added it (`mcpAdded:true`), the trust entry
+ * it added, the office binding + key + autoStartLoop in `.autodev/settings.json`,
+ * the local `.autodev/office-mcp.json`, and AutoDev hook entries in the folder's
+ * Claude/Copilot settings. The rest of `.autodev/` (the character's notes/history)
+ * is kept, git-excluded; the folder is never deleted.
+ *
+ * A REUSED user entry (isReusedConnection — an http `Authorization: Bearer` or
+ * `mcp-operate --key` entry the user had before) is never removed, on detach or
+ * sign-out (`opts.keep` carries every reused entry in the folder, so another
+ * character's sign-out pass can't take it either). Any entry left that still
+ * carries this character's key (by fingerprint) is reported in `manual`
+ * (keyStillThereNote).
  */
 export function releaseOfficeConnection(
   dir: string,
-  conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean; keyHash?: string },
-  opts: { unbind?: boolean; stripAllKeyed?: boolean; isTracked?: (dir: string, rel: string) => boolean | null } = {}
+  conn: { mcpServer?: string; mcpAdded?: boolean; mcpTrustAdded?: boolean; keyHash?: string; name?: string; slug?: string },
+  opts: {
+    unbind?: boolean; stripAllKeyed?: boolean; isTracked?: (dir: string, rel: string) => boolean | null
+    /** Reused entries of ANY character in this folder: never removed. */
+    keep?: { names?: Iterable<string>; keyHashes?: Iterable<string> }
+  } = {}
 ): { removed: boolean; errors: string[]; manual: string[] } {
   const errors: string[] = []
   const manual: string[] = []
@@ -426,17 +449,23 @@ export function releaseOfficeConnection(
   const tracked = existsSync(mf) ? (opts.isTracked ?? isTrackedByGit)(dir, '.mcp.json') : false
   const p = parseMcpText(readOrNull(mf))
   const servers = p.ok ? serversOf(p.root) : {}
-  // What to take out of .mcp.json: the entry WE added for this character, plus any
-  // AutoDev KEYED bridge entry carrying THIS character's key (older versions) —
-  // never a pre-existing entry (mcpAdded:false), never another character's. Only a
-  // sign-out (stripAllKeyed) removes every AutoDev keyed bridge entry.
+  // What to take out of .mcp.json: the entry WE added for this character, plus —
+  // unless this binding REUSES the user's own entry — any AutoDev KEYED bridge
+  // entry carrying THIS character's key (older versions wrote those). Never a
+  // reused entry, never another character's. A sign-out (stripAllKeyed) removes
+  // every AutoDev keyed bridge entry except the reused ones (`keep`).
+  const reuse = isReusedConnection(conn)
+  const keepNames = new Set<string>(opts.keep?.names ?? [])
+  const keepHashes = new Set<string>(opts.keep?.keyHashes ?? [])
+  if (reuse && conn.mcpServer) keepNames.add(conn.mcpServer)
+  if (reuse && conn.keyHash) keepHashes.add(conn.keyHash)
+  const hashOf = (e: Record<string, unknown>): string => { const k = entryKey(e); return k ? keyHash(k) : '' }
   const drop = new Set<string>()
   if (conn.mcpServer && conn.mcpAdded === true && Object.prototype.hasOwnProperty.call(servers, conn.mcpServer)) drop.add(conn.mcpServer)
   for (const [n, e] of Object.entries(servers)) {
     if (!e || typeof e !== 'object' || !isAutodevKeyedEntry(e)) continue
-    // A keyed AutoDev bridge entry carrying THIS character's key was written by
-    // AutoDev (whatever the mapping says) — only key-less user entries are exempt.
-    if (opts.stripAllKeyed || (conn.keyHash && keyHash(entryKey(e) ?? '') === conn.keyHash)) drop.add(n)
+    if (keepNames.has(n) || keepHashes.has(hashOf(e))) continue
+    if (opts.stripAllKeyed || (!reuse && conn.keyHash && hashOf(e) === conn.keyHash)) drop.add(n)
   }
   if (!p.ok && existsSync(mf) && (conn.mcpAdded || opts.stripAllKeyed)) errors.push(`Didn’t change ${mf} — ${p.error}.`)
   if (drop.size && tracked !== false) {
@@ -444,6 +473,16 @@ export function releaseOfficeConnection(
     for (const n of drop) manual.push(`Still connected via your tracked .mcp.json — remove “${n}” from it by hand.`)
   } else {
     for (const n of drop) { const r = removeMcpServer(mf, n); if ('error' in r) errors.push(r.error); else removed = removed || r.removed }
+  }
+  // Entries left in place (reused / tracked / unparseable-free) that still carry
+  // this character's key: tell the user — the session there keeps acting as it.
+  if (conn.keyHash) {
+    const who = conn.name || conn.slug || 'this character'
+    for (const [n, e] of Object.entries(servers)) {
+      if (!e || typeof e !== 'object' || hashOf(e) !== conn.keyHash) continue
+      if (drop.has(n)) continue // removed just now, or already reported as "remove by hand"
+      manual.push(keyStillThereNote(n, who))
+    }
   }
   const name = conn.mcpServer
   if (name && conn.mcpAdded === true && conn.mcpTrustAdded) {

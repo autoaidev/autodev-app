@@ -1273,7 +1273,7 @@ function connectionNote(conn: Awaited<ReturnType<typeof office.ensureAttachedOff
   if (!conn) return undefined
   if ('error' in conn) return { status: 'error', message: conn.error }
   switch (conn.status) {
-    case 'existing': return { status: 'existing', server: conn.server, message: 'Using the existing office connection in this folder.' }
+    case 'existing': return { status: 'existing', server: conn.server, message: `Using the existing office connection in this folder.${conn.reason ? ` ${conn.reason}` : ''}` }
     case 'added': return { status: 'added', server: conn.server, message: 'Added an office connection to .mcp.json.' }
     case 'updated': return { status: 'updated', server: conn.server, message: 'Updated AutoDev’s office connection in .mcp.json.' }
     default: return { status: 'local-only', server: conn.server, message: `${conn.reason ?? ''} The character connects through its own settings in .autodev/ instead.`.trim() }
@@ -1283,10 +1283,11 @@ function connectionNote(conn: Awaited<ReturnType<typeof office.ensureAttachedOff
 /** Read-only check of a folder before attaching (nothing is written).
  *  `privateTracked` = AutoDev's secret/per-machine files git tracks here (saving
  *  is refused until they're untracked, unless the user's session already holds
- *  the key — see `sessionReuse`); `loopTracked` = other tracked files under
+ *  the key — see `sessionReuse`); `privateVisible` = ones git would still show
+ *  even with AutoDev's exclude (refused the same way); `loopTracked` = other tracked files under
  *  .autodev/ (a team's SOUL.md…) that a loop here would update. */
 function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId: string }):
-  { ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean; privateTracked: string[]; loopTracked: string[] } | { ok: false; error: string; hint?: string } {
+  { ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean; privateTracked: string[]; privateVisible: string[]; loopTracked: string[] } | { ok: false; error: string; hint?: string } {
   const v = ws.validateAttachFolder(String(path ?? ''), { knownRoots: autodevOwnedRoots() })
   if (!v.ok) return v
   const g = cf.gitRepoOf(v.path)
@@ -1302,6 +1303,8 @@ function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId
     hasAutodev: existsSync(join(v.path, '.autodev')),
     mcpTracked: isTrackedByGit(v.path, '.mcp.json') === true,
     privateTracked: st.kind === 'repo' ? st.privateTracked : [],
+    // What a save would still refuse after adding AutoDev's exclude line.
+    privateVisible: st.kind === 'repo' ? st.privateVisibleAfterExclude : [],
     loopTracked: st.kind === 'repo' ? st.otherTracked : []
   }
 }
@@ -1310,7 +1313,7 @@ ipcMain.handle('characterFolder:check', async (_e, path: string, officeSlug?: st
   const c = checkCharacterFolder(path, officeSlug && agentId ? { officeSlug, agentId } : undefined)
   // Tracked private files only block a LOOP: in session mode an existing .mcp.json
   // entry carrying this character's key means nothing of the key is written here.
-  const sessionReuse = c.ok && c.privateTracked.length > 0 && !!officeSlug && !!agentId
+  const sessionReuse = c.ok && (c.privateTracked.length > 0 || c.privateVisible.length > 0) && !!officeSlug && !!agentId
     ? !!(await office.keyedSessionEntry(c.path, officeSlug, agentId))
     : false
   return c.ok ? { ...c, sessionReuse } : c

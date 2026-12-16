@@ -278,8 +278,9 @@ test('REGRESSION (round 4 t2 / item 3): detach strips only THIS character\'s key
   const bridge = (k: string): Record<string, unknown> => ({ command: 'autodev', args: ['mcp-operate', '--key', k, '--url', 'https://x'] })
   const servers = { 'pixel-office-alice': bridge(MY_KEY), 'pixel-office-bob': bridge(OTHER_KEY), 'pixel-office-alice-old': bridge(MY_KEY) }
   fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: servers }, null, 2))
-  const r = releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
-  assert.deepEqual(Object.keys(read(d).mcpServers), ['pixel-office-bob'], 'every keyed AutoDev entry with THIS key goes (even mcpAdded:false); bob untouched')
+  // Not a reuse (AutoDev added its own entry): every keyed AutoDev entry with THIS key goes.
+  const r = releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: true, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
+  assert.deepEqual(Object.keys(read(d).mcpServers), ['pixel-office-bob'], 'every keyed AutoDev entry with THIS key goes; bob untouched')
   assert.deepEqual(r.manual, [])
   releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: untracked })
   assert.deepEqual(Object.keys(read(d).mcpServers), [], 'sign-out removes every AutoDev keyed entry')
@@ -323,12 +324,35 @@ test('nit (round 4): removal / insertion / hook stripping keep sibling entries\'
   assert.equal(fs.readFileSync(f, 'utf8'), '{\n  "hooks": {\n    "Stop": [{ "matcher": "", "hooks": [] }]\n  },\n  "model": "x"\n}\n')
 })
 
-test('REGRESSION (round 5 item 1): our own KEYED entry is removed on detach even when the mapping says mcpAdded:false; a key-less user entry of that name stays', () => {
+test('review fix: a REUSED entry (mcpAdded:false) is never removed on detach — mcp-operate --key or http Bearer alike — and the user is told it still holds the key (never the key itself)', () => {
   const d = fresh()
   const bridge = { command: 'autodev', args: ['mcp-operate', '--key', MY_KEY, '--url', 'https://x'] }
-  fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office-alice': bridge, mine: { command: 'm' } } }, null, 2))
-  releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
-  assert.deepEqual(Object.keys(read(d).mcpServers), ['mine'])
+  const http = { type: 'http', url: 'https://x/api/office-mcp', headers: { Authorization: `Bearer ${MY_KEY}` } }
+  fs.writeFileSync(path.join(d, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office-alice': bridge, old: bridge, mine: { command: 'm' } } }, null, 2))
+  const r = releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY), name: 'Alice' }, { isTracked: untracked })
+  assert.deepEqual(Object.keys(read(d).mcpServers), ['pixel-office-alice', 'old', 'mine'], 'a reuse gates the fingerprint removal entirely')
+  assert.deepEqual(r.manual, [
+    'Your .mcp.json entry “pixel-office-alice” still holds Alice’s office key. Remove it if you don’t want that session to keep acting as Alice.',
+    'Your .mcp.json entry “old” still holds Alice’s office key. Remove it if you don’t want that session to keep acting as Alice.'
+  ])
+  assert.ok(!r.manual.join(' ').includes(MY_KEY))
+  const h = fresh()
+  fs.writeFileSync(path.join(h, '.mcp.json'), JSON.stringify({ mcpServers: { ceo: http } }, null, 2))
+  const rh = releaseOfficeConnection(h, { mcpServer: 'ceo', mcpAdded: false, keyHash: keyHash(MY_KEY), slug: 'alice' }, { isTracked: untracked })
+  assert.deepEqual(Object.keys(read(h).mcpServers), ['ceo'])
+  assert.match(rh.manual.join(' '), /“ceo” still holds alice’s office key/)
+  // Sign-out (strip-all) keeps every reused entry too — also against ANOTHER owner's pass.
+  const keep = { names: ['pixel-office-alice'], keyHashes: [keyHash(MY_KEY)] }
+  const so = releaseOfficeConnection(d, {}, { stripAllKeyed: true, isTracked: untracked, keep })
+  assert.deepEqual(Object.keys(read(d).mcpServers), ['pixel-office-alice', 'old', 'mine'])
+  assert.deepEqual(so.manual, [])
+  const so2 = releaseOfficeConnection(d, { mcpServer: 'pixel-office-alice', mcpAdded: false, keyHash: keyHash(MY_KEY), name: 'Alice' }, { stripAllKeyed: true, isTracked: untracked, keep })
+  assert.equal(so2.manual.length, 2, 'sign-out reports each entry still holding the key')
+  // …while an entry AutoDev ADDED (mcpAdded:true) is still removed.
+  const a = fresh()
+  fs.writeFileSync(path.join(a, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office-alice': bridge } }, null, 2))
+  releaseOfficeConnection(a, { mcpServer: 'pixel-office-alice', mcpAdded: true, keyHash: keyHash(MY_KEY) }, { isTracked: untracked })
+  assert.deepEqual(read(a).mcpServers, {})
   const e = fresh()
   const keyless = { command: SHIM, args: ['mcp-operate', e] }
   fs.writeFileSync(path.join(e, '.mcp.json'), JSON.stringify({ mcpServers: { 'pixel-office-alice': keyless } }, null, 2))

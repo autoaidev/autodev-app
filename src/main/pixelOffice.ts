@@ -17,8 +17,8 @@ import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedOperateCommand } from './operateCommand'
 import { isOfficeAgentPresent } from './officePresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, gitExcludeConfirmed, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
-import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn } from './mcpJsonEdit'
+import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection } from './mcpJsonEdit'
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -695,7 +695,12 @@ export class PixelOfficeClient {
       // then the user is told exactly what to remove (takeSignOutNotes).
       const signOut = { stripAllKeyed: true, isTracked: editableUnlessTracked() }
       const owners = listAttached().filter((a) => folderKey(a.entry.path) === folderKey(dir))
-      const results = owners.length ? owners.map((a) => releaseOfficeConnection(dir, a.entry, signOut)) : [releaseOfficeConnection(dir, {}, signOut)]
+      // A user's own entry a character REUSES is never removed — not by its own
+      // pass, nor by another character's strip-all pass in the same folder. Each
+      // owner's pass reports an entry still holding its key (the note never has the key).
+      const reused = owners.filter((a) => isReusedConnection(a.entry))
+      const keep = { names: reused.map((a) => a.entry.mcpServer ?? '').filter(Boolean), keyHashes: reused.map((a) => a.entry.keyHash ?? '').filter(Boolean) }
+      const results = owners.length ? owners.map((a) => releaseOfficeConnection(dir, a.entry, { ...signOut, keep })) : [releaseOfficeConnection(dir, {}, signOut)]
       for (const r of results) for (const m of [...r.manual, ...r.errors]) if (!this._signOutNotes.includes(`${dir}: ${m}`)) this._signOutNotes.push(`${dir}: ${m}`)
       return
     }
@@ -2878,31 +2883,40 @@ export class PixelOfficeClient {
 
   /**
    * Session mode, and the user's own session in `dir` already reaches the office
-   * with THIS character's key (a `.mcp.json` entry carrying it — e.g. an http
-   * `Authorization: Bearer agt_…` entry, matched by key fingerprint). No AutoDev
-   * loop runs here, so nothing needs the key on disk: it is NOT written into
-   * `.autodev/settings.json` (a copy an older bind left there is removed), no
-   * `.autodev/office-mcp.json` is written, and git needn't confirm the exclude for
-   * this to work. The entry is the user's: recorded as not added by AutoDev, so a
-   * detach never removes it.
+   * with THIS character's key (a `.mcp.json` entry carrying it — an http
+   * `Authorization: Bearer agt_…` or an `mcp-operate --key` entry, matched by key
+   * fingerprint). No AutoDev loop runs here, so nothing needs the key on disk: it
+   * is NOT written into `.autodev/settings.json`, no `.autodev/office-mcp.json` is
+   * written, and git needn't confirm the exclude for this to work. A key an older
+   * bind left in an UNTRACKED settings.json is removed (ignored or not); a TRACKED
+   * one is never edited — the result says to rotate that key. The entry is the
+   * user's: recorded as reused (mcpAdded:false), so neither a detach nor a
+   * sign-out ever removes it (they say it still holds the key instead).
    */
   private bindSessionReuse(dir: string, own: { officeSlug: string; agentId: string }, key: string, server: string, chSlug: string, name: string):
-    { ok: true; slug: string; name: string; connection: { ok: true; status: 'existing'; server: string } } {
+    { ok: true; slug: string; name: string; connection: { ok: true; status: 'existing'; server: string; reason?: string } } {
     ensureGitExclude(dir) // best effort — keeps any later .autodev/ file out of git
+    let reason: string | undefined
     const sfile = join(dir, '.autodev', 'settings.json')
-    if (existsSync(sfile) && gitExcludeConfirmed(dir)) {
+    if (existsSync(sfile)) {
       try {
         const s = JSON.parse(readFileSync(sfile, 'utf8')) as Record<string, unknown>
-        if (s && typeof s === 'object' && !Array.isArray(s) && s.serverApiKey === key) {
-          delete s.serverApiKey
-          if (typeof s.wsUrl === 'string' && s.wsUrl.includes(key)) delete s.wsUrl
-          writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
+        if (s && typeof s === 'object' && !Array.isArray(s) && ('serverApiKey' in s || (typeof s.wsUrl === 'string' && /[?&]token=/.test(s.wsUrl)))) {
+          const st = autodevGitStatus(dir)
+          const tracked = st.kind === 'unknown' || (st.kind === 'repo' && st.privateTracked.some((p) => p.toLowerCase() === '.autodev/settings.json'))
+          if (tracked) {
+            reason = `Your git repository tracks .autodev/settings.json and it holds an office key — AutoDev won’t edit a tracked file. Remove the key from it, and rotate ${name}’s key in the office if it was ever committed.`
+          } else {
+            delete s.serverApiKey
+            if (typeof s.wsUrl === 'string' && /[?&]token=/.test(s.wsUrl)) delete s.wsUrl
+            writeFileSync(sfile, JSON.stringify(s, null, 2), { mode: 0o600 })
+          }
         }
       } catch { /* unreadable — leave it alone */ }
     }
     try { recordCharacterConnection(own.officeSlug, own.agentId, { mcpServer: server, mcpAdded: false, mcpTrustAdded: false, keyHash: keyHash(key) }) } catch { /* best effort */ }
     dbg('bindWorkspaceToOffice: session reuses', server, 'in', dir, '(no key written)')
-    return { ok: true, slug: chSlug, name, connection: { ok: true, status: 'existing', server } }
+    return { ok: true, slug: chSlug, name, connection: { ok: true, status: 'existing', server, ...(reason ? { reason } : {}) } }
   }
 
   /**
