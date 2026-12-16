@@ -105,3 +105,12 @@ export const VIEW_MODES: readonly OfficeViewMode[] = ['cards', 'table', 'chat']
 export function parseViewMode(v: unknown): OfficeViewMode {
   return v === 'table' || v === 'chat' ? v : 'cards'
 }
+
+/**
+ * Whether a character offers the provider-aware "Sign in" action: its loop paused
+ * for re-authentication, the provider is grok (others keep the generic NEEDS YOU
+ * line), and a sign-in handler is wired. Card and table use the same rule.
+ */
+export function showsSignIn(needsAuth: boolean, authProvider: string | undefined, provider: string | undefined, hasHandler: boolean): boolean {
+  return needsAuth && hasHandler && /grok/i.test(authProvider || provider || '')
+}

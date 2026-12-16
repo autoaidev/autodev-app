@@ -8,7 +8,7 @@ import type { ContextMenuEntry } from '../../ui/ContextMenu'
  * Groups (an absent handler hides its item; empty groups and their separators
  * drop out):
  *   1. this character — Settings… · Show events · Open folder · Folder size
- *   2. team leader — Make team leader / Remove as leader
+ *   2. standing     — Pin to top / Unpin · Make team leader / Remove as leader
  *   3. manage      — Rename…
  *   4. destructive — Delete… (alone at the bottom, red)
  */
@@ -19,6 +19,10 @@ export interface CharacterMenuActions {
   onOpenFolder?: () => void
   /** Measure the character's folder (the result floats next to the ⋯ button). */
   onFolderSize?: () => void
+  /** Whether the character is pinned (drives Pin to top vs Unpin). */
+  pinned?: boolean
+  /** Toggle the per-viewer pin; absent → no pin item. */
+  onTogglePin?: () => void
   onMakeLeader?: () => void
   onRemoveLeader?: () => void
   onRename?: () => void
@@ -38,9 +42,16 @@ export function characterMenu(isLeader: boolean, h: CharacterMenuActions): Chara
       ...(h.onOpenFolder ? [{ label: 'Open folder', icon: 'folder' as const, onClick: h.onOpenFolder }] : []),
       ...(h.onFolderSize ? [{ label: 'Folder size', icon: 'disk' as const, onClick: h.onFolderSize }] : [])
     ],
-    isLeader
-      ? (h.onRemoveLeader ? [{ label: 'Remove as leader', icon: 'star' as const, onClick: h.onRemoveLeader }] : [])
-      : (h.onMakeLeader ? [{ label: 'Make team leader', icon: 'star' as const, iconColor: 'var(--leader)', onClick: h.onMakeLeader }] : []),
+    [
+      ...(h.onTogglePin
+        ? [h.pinned
+            ? { label: 'Unpin', icon: 'star-fill' as const, iconColor: 'var(--accent)', onClick: h.onTogglePin }
+            : { label: 'Pin to top', icon: 'star' as const, onClick: h.onTogglePin }]
+        : []),
+      ...(isLeader
+        ? (h.onRemoveLeader ? [{ label: 'Remove as leader', icon: 'star' as const, iconColor: 'var(--leader)', onClick: h.onRemoveLeader }] : [])
+        : (h.onMakeLeader ? [{ label: 'Make team leader', icon: 'star' as const, iconColor: 'var(--leader)', onClick: h.onMakeLeader }] : []))
+    ],
     h.onRename ? [{ label: 'Rename…', icon: 'editor' as const, onClick: h.onRename }] : [],
     h.onDelete ? [{ label: 'Delete…', icon: 'trash' as const, danger: true, onClick: h.onDelete }] : []
   ]

@@ -36,6 +36,8 @@ export interface ContextMenuProps extends React.HTMLAttributes<HTMLDivElement> {
   onClose?: () => void
   /** Render the click-away backdrop when `onClose` is set (default true). */
   backdrop?: boolean
+  /** Keep each label on one line (the menu grows to fit). Off by default. */
+  nowrap?: boolean
 }
 
 function isSeparator(e: ContextMenuEntry): e is { separator: true } {
@@ -47,6 +49,7 @@ export function ContextMenu({
   header,
   onClose,
   backdrop = true,
+  nowrap = false,
   className,
   style,
   onKeyDown,
@@ -149,7 +152,7 @@ export function ContextMenu({
                 color={it.iconColor ?? (it.danger ? 'var(--st-error)' : 'var(--tx-4)')}
               />
             )}
-            <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap' }}>{it.label}</span>
+            <span style={{ flex: 1, minWidth: 0, whiteSpace: nowrap ? 'nowrap' : undefined }}>{it.label}</span>
             {it.kbd && (
               <span
                 style={{

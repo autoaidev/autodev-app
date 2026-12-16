@@ -42,9 +42,11 @@ export interface CharacterSettingsModalProps {
   agent: OfficeAgent | null
   open: boolean
   onClose: () => void
+  /** A folder change was saved (so lists showing the character's folder re-read it). */
+  onFolderSaved?: (agentId: string) => void
 }
 
-export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettingsModalProps): React.JSX.Element {
+export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: CharacterSettingsModalProps): React.JSX.Element {
   const [family, setFamily] = useState<ProviderFamily>('claude')
   // grok runs two ways: the per-turn TUI (grok --continue) or the persistent ACP
   // session (grok-acp). The office stores the family for the other engines, but the
@@ -129,6 +131,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
       )
       if ('error' in f) { setBusy(false); setStatus(f.hint ? `${f.error} ${f.hint}` : f.error); return }
       setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, exists: true, connectSessions, mode: runLoop ? 'loop' : 'session' })
+      onFolderSaved?.(agent.id)
       setFolderEdit(false)
       // Plain words for what happened to its office connection in that folder.
       setFolderMsg(f.connection ? (f.connection.status === 'error' ? `Its office connection isn’t set up yet — ${f.connection.message}` : f.connection.message) : '')
@@ -149,7 +152,7 @@ export function CharacterSettingsModal({ agent, open, onClose }: CharacterSettin
       : agent.online
         ? (folderChanged ? 'Saved — the change applies the next time this character’s loop starts.' : 'Saved — reconnect this character to run on the new engine.')
         : 'Saved.')
-  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, connectSessions, runLoop])
+  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, connectSessions, runLoop, onFolderSaved])
 
   const openMcp = useCallback(async (): Promise<void> => {
     if (!agent) return

@@ -2,7 +2,7 @@
 // near the right edge, scrolls when neither side fits; plus arrow-key wrap.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { placeMenu, nextMenuIndex } from '../src/renderer/src/lib/menuPlacement.ts'
+import { placeMenu, nextMenuIndex, anchorOutOfView, anchorMoved } from '../src/renderer/src/lib/menuPlacement.ts'
 
 const view = { viewW: 1000, viewH: 800 }
 const btn = (top: number, left: number, size = 28) => ({ top, left, right: left + size, bottom: top + size })
@@ -63,4 +63,22 @@ test('arrow keys wrap; Home/End jump; nothing focused starts at an end', () => {
   assert.equal(nextMenuIndex(2, 4, 'Home'), 0)
   assert.equal(nextMenuIndex(1, 4, 'End'), 3)
   assert.equal(nextMenuIndex(0, 0, 'ArrowDown'), -1)
+})
+
+test('a trigger fully off any window edge is out of view; partly visible is not', () => {
+  assert.equal(anchorOutOfView(btn(100, 100), 1000, 800), false)
+  assert.equal(anchorOutOfView(btn(-10, 100), 1000, 800), false) // partly above the top
+  assert.equal(anchorOutOfView(btn(-28, 100), 1000, 800), true)
+  assert.equal(anchorOutOfView(btn(800, 100), 1000, 800), true)
+  assert.equal(anchorOutOfView(btn(100, -28), 1000, 800), true)
+  assert.equal(anchorOutOfView(btn(100, 1000), 1000, 800), true)
+})
+
+test('anchorMoved ignores sub-pixel jitter but catches a real move', () => {
+  const a = btn(100, 100)
+  assert.equal(anchorMoved(null, a), true)
+  assert.equal(anchorMoved(a, { ...a }), false)
+  assert.equal(anchorMoved(a, { ...a, top: a.top + 0.2, bottom: a.bottom + 0.2 }), false)
+  assert.equal(anchorMoved(a, { ...a, top: a.top + 12, bottom: a.bottom + 12 }), true)
+  assert.equal(anchorMoved(a, { ...a, right: a.right + 1 }), true)
 })

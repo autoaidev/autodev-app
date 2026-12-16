@@ -7,6 +7,7 @@ import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
 import type { CharacterHandlers } from '../components/office/CharacterActions'
 import { parseViewMode, VIEW_MODES, type OfficeViewMode } from '../components/office/agentTableModel'
+import { characterFolders } from '../components/office/characterFolderCache'
 import { CharacterSettingsModal } from '../components/office/CharacterSettingsModal'
 import { AddCharacterModal } from '../components/office/AddCharacterModal'
 import { RenameCharacterModal, DeleteCharacterModal } from '../components/office/CharacterActionModals'
@@ -129,6 +130,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── per-character SETTINGS editor (provider / model / name) ──
   const [settingsCharId, setSettingsCharId] = useState('')
+  const onCharacterFolderSaved = useCallback((id: string) => { characterFolders.invalidate((r) => r.id === id) }, [])
   // Per-agent EVENTS modal (item 7): the id of the character whose events modal is
   // open (the enriched EventsPanel, agent-locked, with search + paging).
   const [eventsCharId, setEventsCharId] = useState('')
@@ -236,6 +238,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // re-points the panes itself) — carry each log's text over to its new key so the
   // pane keeps its history above the restarted loop's output.
   useEffect(() => onPathRemap((map) => {
+    // Workspace folders moved: the agents table's Folder column re-reads them.
+    characterFolders.invalidate()
     for (const { from, to } of map) {
       const old = logsRef.current.get(from)
       if (old == null) continue
@@ -1021,15 +1025,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       onRename: () => { setFocusedId(a.id); setRenameCharId(a.id) },
       onDelete: () => setDeleteCharId(a.id),
       onMakeLeader: leaderOk && !a.isLeader ? () => void changeLeader(a.officeSlug, a.id) : undefined,
-      onRemoveLeader: leaderOk && a.isLeader ? () => void changeLeader(a.officeSlug, null) : undefined
+      onRemoveLeader: leaderOk && a.isLeader ? () => void changeLeader(a.officeSlug, null) : undefined,
+      onTogglePin: () => togglePin(a.id),
+      onSignIn: () => setSignInAgent(a)
     }
-  }, [selectedGroup, operate, stopCharacter, restartCharacter, openCharFolder, changeLeader])
+  }, [selectedGroup, operate, stopCharacter, restartCharacter, openCharFolder, changeLeader, togglePin])
   const rowInfo = useCallback((a: OfficeAgent): AgentRowInfo => {
     const work = workingFor(a)
     return {
       working: work.working,
       activityText: work.text,
       needsAuth: work.needsAuth,
+      authProvider: work.authProvider,
       running: !!liveOpTermId(a.officeSlug, a.id),
       busy: operatingId === a.officeSlug + a.id,
       elsewhere: liveElsewhere(a),
@@ -1607,7 +1614,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               </Button>
             </div>
 
-            {/* character grid — a Team-view concern (hidden in the Room stream) */}
+            {/* character grid — a Team-view concern (hidden in the Room stream). Not
+                mounted at all in Table mode: cards hold no state of their own (focus,
+                pins and bulk selection live here), so the table never pays for a
+                hidden grid; Room / Chat keep it mounted-but-hidden as before (scroll
+                position survives a Team ↔ Room switch). */}
+            {officeViewMode !== 'table' && (
             <div
               ref={gridRef}
               style={{
@@ -1635,7 +1647,6 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   agent={a}
                   selected={a.id === focusedChar?.id}
                   pinned={isPinned(a.id)}
-                  onTogglePin={() => togglePin(a.id)}
                   busy={operatingId === a.officeSlug + a.id}
                   running={!!liveOpTermId(a.officeSlug, a.id)}
                   liveElsewhere={liveElsewhere(a)}
@@ -1645,7 +1656,6 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   lastActivity={work.lastActivity}
                   needsAuth={work.needsAuth}
                   authProvider={work.authProvider}
-                  onSignIn={() => setSignInAgent(a)}
                   latestEvent={latestByAgent.get(a.id)}
                   // Card ↔ console-tab sync: selecting a card also switches the
                   // active console tab to this character IF one is already open.
@@ -1662,6 +1672,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   engine/model + face), distinct from the "Generate team" wizard. */}
               <NewCharacterTile officeName={selectedGroup.name} onClick={() => setShowAddChar(true)} />
             </div>
+            )}
 
             {/* agents TABLE — the same characters, selection and actions as the cards,
                 as sortable rows. Mounted only in Table mode (it holds no live PTY). */}
@@ -1670,7 +1681,6 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 wrapRef={tableRef}
                 agents={orderedAgents}
                 officeName={selectedGroup.name}
-                visible={visible}
                 focusedId={focusedChar?.id ?? ''}
                 onSelect={selectCharacter}
                 info={rowInfo}
@@ -1680,9 +1690,6 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 selected={bulkSelected}
                 onToggleSelect={toggleBulk}
                 onSelectAll={(all) => setBulkSelected(all ? new Set(selectedGroup.agents.map((a) => a.id)) : new Set())}
-                // Re-read the folder column when a character's Settings closes (its
-                // folder may have changed there).
-                folderKey={settingsCharId ? 'settings-open' : 'settings-closed'}
                 style={{ maxHeight: gridH, flex: 'none', borderBottom: '1px solid var(--bd-2)', paddingBottom: 4 }}
               />
             )}
@@ -1802,6 +1809,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           null
         }
         open={!!settingsCharId}
+        // Re-read just this character's folder (one IPC call) when a folder change
+        // was actually saved — never on open or a plain close.
+        onFolderSaved={onCharacterFolderSaved}
         onClose={() => setSettingsCharId('')}
       />
 

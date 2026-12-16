@@ -72,3 +72,15 @@ export function nextMenuIndex(current: number, count: number, key: 'ArrowDown' |
   if (current < 0) return key === 'ArrowDown' ? 0 : count - 1
   return key === 'ArrowDown' ? (current + 1) % count : (current - 1 + count) % count
 }
+
+/** True when the trigger has left the window (fully off any edge) — an open menu
+ *  attached to it closes instead of floating next to nothing. */
+export function anchorOutOfView(anchor: AnchorRect, viewW: number, viewH: number): boolean {
+  return anchor.bottom <= 0 || anchor.top >= viewH || anchor.right <= 0 || anchor.left >= viewW
+}
+
+/** Whether two trigger rects differ by at least half a pixel (worth re-placing). */
+export function anchorMoved(a: AnchorRect | null, b: AnchorRect): boolean {
+  if (!a) return true
+  return Math.abs(a.top - b.top) >= 0.5 || Math.abs(a.left - b.left) >= 0.5 || Math.abs(a.right - b.right) >= 0.5 || Math.abs(a.bottom - b.bottom) >= 0.5
+}

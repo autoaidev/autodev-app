@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu'
 import { IconButton, type IconButtonProps } from './IconButton'
-import { placeMenu } from '../lib/menuPlacement'
+import { placeMenu, anchorOutOfView, anchorMoved, type AnchorRect } from '../lib/menuPlacement'
 
 /**
  * FloatingMenu — a ContextMenu portalled to <body> and placed with fixed
@@ -11,9 +11,12 @@ import { placeMenu } from '../lib/menuPlacement'
  * the window, shifts left near the right edge, and scrolls when neither side has
  * room (lib/menuPlacement).
  *
- * Closes on an outside click, Escape, Tab, a scroll outside the menu, or a window
- * resize. Escape / Tab / choosing an item put focus back on the trigger; the
- * first item is focused on open and the arrow keys move between items.
+ * It follows its trigger: a scroll, a window resize, the trigger resizing
+ * (ResizeObserver) or a layout shift (a light 250ms check while open) re-places it.
+ * It closes on an outside click, Escape, Tab, the window losing focus, or the
+ * trigger scrolling out of sight. Escape / Tab / choosing an item put focus back on
+ * the trigger; the first item is focused on open and the arrow keys move between
+ * items.
  *
  * Clicks, key presses and mouse-downs inside are stopped so they never reach the
  * row / card the trigger lives in (React bubbles events through portals).
@@ -40,12 +43,14 @@ export function FloatingMenu({ anchorRef, items, header, onClose, align = 'end',
   const closeRef = useRef(onClose)
   closeRef.current = onClose
 
-  // Measure, then place. Runs after every render so a header / item change that
-  // alters the height re-flips; only a real move sets state (no render loop).
-  useLayoutEffect(() => {
+  // Measure, then place. Runs after every render (a header / item change that alters
+  // the height re-flips) and whenever the trigger moves; only a real move sets state.
+  const lastAnchor = useRef<AnchorRect | null>(null)
+  const place = useCallback((): void => {
     const a = anchorRef.current?.getBoundingClientRect()
     const el = menuRef.current
     if (!a || !el) return
+    lastAnchor.current = { top: a.top, left: a.left, right: a.right, bottom: a.bottom }
     const p = placeMenu({
       anchor: a,
       menuW: el.offsetWidth,
@@ -55,7 +60,48 @@ export function FloatingMenu({ anchorRef, items, header, onClose, align = 'end',
       align
     })
     setPos((prev) => (prev && prev.top === p.top && prev.left === p.left && prev.maxHeight === p.maxHeight ? prev : { top: p.top, left: p.left, maxHeight: p.maxHeight }))
-  })
+  }, [anchorRef, align])
+  useLayoutEffect(() => { place() })
+
+  // Follow the trigger. Coalesced to one check per frame; closes if the trigger is
+  // gone, off-screen, or scrolled out of its own scroll box (hit-test at its centre).
+  useEffect(() => {
+    let raf = 0
+    const check = (afterScroll: boolean): void => {
+      const anchor = anchorRef.current
+      if (!anchor || !anchor.isConnected) { closeRef.current(false); return }
+      const r = anchor.getBoundingClientRect()
+      if ((r.width === 0 && r.height === 0) || anchorOutOfView(r, window.innerWidth, window.innerHeight)) { closeRef.current(false); return }
+      if (afterScroll) {
+        const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        if (hit && !anchor.contains(hit) && !menuRef.current?.contains(hit)) { closeRef.current(false); return }
+      }
+      if (anchorMoved(lastAnchor.current, r)) place()
+    }
+    let scrolled = false
+    const schedule = (afterScroll = false): void => {
+      scrolled = scrolled || afterScroll
+      if (raf) return
+      raf = requestAnimationFrame(() => { raf = 0; const s = scrolled; scrolled = false; check(s) })
+    }
+    const onScroll = (e: Event): void => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return
+      schedule(true)
+    }
+    const onResize = (): void => schedule()
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
+    if (anchorRef.current) ro?.observe(anchorRef.current)
+    const tick = setInterval(() => schedule(), 250)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onResize)
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      clearInterval(tick)
+      ro?.disconnect()
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [anchorRef, place])
 
   // Focus the first item once placed (not before: focusing an off-screen element
   // would scroll the page).
@@ -78,22 +124,14 @@ export function FloatingMenu({ anchorRef, items, header, onClose, align = 'end',
         closeRef.current(true)
       }
     }
-    const onScroll = (e: Event): void => {
-      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return
-      closeRef.current(false)
-    }
-    const onResize = (): void => closeRef.current(false)
+    const onBlur = (): void => closeRef.current(false)
     document.addEventListener('mousedown', onDown, true)
     window.addEventListener('keydown', onKey, true)
-    window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', onResize)
-    window.addEventListener('blur', onResize)
+    window.addEventListener('blur', onBlur)
     return () => {
       document.removeEventListener('mousedown', onDown, true)
       window.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', onResize)
-      window.removeEventListener('blur', onResize)
+      window.removeEventListener('blur', onBlur)
     }
   }, [anchorRef])
 
@@ -104,6 +142,7 @@ export function FloatingMenu({ anchorRef, items, header, onClose, align = 'end',
         header={header}
         aria-label={label}
         backdrop={false}
+        nowrap
         onClose={() => closeRef.current(true)}
         style={{ minWidth, maxHeight: pos?.maxHeight, overflowY: 'auto', boxSizing: 'border-box' }}
       />

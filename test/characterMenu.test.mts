@@ -10,12 +10,12 @@ const labels = (items: ReturnType<typeof characterMenu>['items']) =>
 
 const all = {
   onSettings: noop, onOpenEvents: noop, onOpenFolder: noop, onFolderSize: noop,
-  onMakeLeader: noop, onRemoveLeader: noop, onRename: noop, onDelete: noop
+  onTogglePin: noop, onMakeLeader: noop, onRemoveLeader: noop, onRename: noop, onDelete: noop
 }
 
 test('a teammate gets the full list in groups, Delete last and red', () => {
   const m = characterMenu(false, all)
-  assert.deepEqual(labels(m.items), ['Settings…', 'Show events', 'Open folder', 'Folder size', '—', 'Make team leader', '—', 'Rename…', '—', 'Delete…'])
+  assert.deepEqual(labels(m.items), ['Settings…', 'Show events', 'Open folder', 'Folder size', '—', 'Pin to top', 'Make team leader', '—', 'Rename…', '—', 'Delete…'])
   const del = m.items.at(-1) as { danger?: boolean }
   assert.equal(del.danger, true)
   assert.equal(m.header, undefined)
@@ -41,4 +41,16 @@ test('items call their handlers', () => {
   const it = m.items[0] as { onClick?: () => void }
   it.onClick?.()
   assert.equal(hit, 'rename')
+})
+
+test('pin item follows the pinned state and calls the toggle', () => {
+  let n = 0
+  const toggle = (): void => { n++ }
+  const off = characterMenu(false, { onTogglePin: toggle, pinned: false }).items[0] as { label: string; icon: string; onClick: () => void }
+  assert.deepEqual([off.label, off.icon], ['Pin to top', 'star'])
+  const on = characterMenu(false, { onTogglePin: toggle, pinned: true }).items[0] as { label: string; icon: string; onClick: () => void }
+  assert.deepEqual([on.label, on.icon], ['Unpin', 'star-fill'])
+  on.onClick()
+  assert.equal(n, 1)
+  assert.deepEqual(labels(characterMenu(false, { pinned: true }).items), [])
 })

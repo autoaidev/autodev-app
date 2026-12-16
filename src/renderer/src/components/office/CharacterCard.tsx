@@ -8,8 +8,8 @@ import { runModeLabel } from '@renderer/lib/providers'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import type { DiskUsageResult } from '@renderer/lib/workspace'
 import { OfficeAgent, tickFor } from './officeTypes'
-import { characterStatus } from './agentTableModel'
-import { CharacterPrimaryAction, CharacterMoreMenu, ACTION_ICON_SIZE, ACTION_GLYPH_SIZE } from './CharacterActions'
+import { characterStatus, showsSignIn } from './agentTableModel'
+import { CharacterPrimaryAction, CharacterMoreMenu, SignInButton, ACTION_ICON_SIZE, ACTION_GLYPH_SIZE } from './CharacterActions'
 
 /**
  * CharacterCard — one tile in the 4-col character grid (2c).
@@ -206,8 +206,7 @@ function CharacterCardView({
   const elsewhere = liveElsewhere && !running
   // A grok character whose loop paused for re-auth gets a provider-aware "sign in"
   // affordance; other providers keep the generic needs-you attention line.
-  const isGrok = /grok/i.test(authProvider || agent.provider || '')
-  const showSignIn = needsAuth && isGrok && !!onSignIn
+  const showSignIn = showsSignIn(needsAuth, authProvider, agent.provider, !!onSignIn)
   // Basic softens the CTA to a plain "Connect" and hides the online "Open console"
   // (operating a live terminal is an Advanced action). Advanced keeps both.
   const { advanced } = useAdvancedMode()
@@ -460,22 +459,7 @@ function CharacterCardView({
           character whose loop paused for re-auth. Opens the interactive sign-in
           action (device-code login / XAI_API_KEY). Non-grok providers keep the
           generic NEEDS YOU line above. */}
-      {showSignIn && (
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); onSignIn?.() }}
-          aria-label={`Sign in to grok for ${agent.name}`}
-          style={{
-            alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: 5,
-            padding: '2px 8px', borderRadius: 'var(--r-pill)',
-            background: 'var(--st-warn-tint)', border: '1px solid var(--st-warn-ink)',
-            color: 'var(--st-warn-ink)', fontFamily: 'var(--font-sans)',
-            fontSize: 'var(--fs-tiny)', fontWeight: 700, cursor: 'pointer'
-          }}
-        >
-          <span aria-hidden="true">🔑</span> grok — sign in
-        </button>
-      )}
+      {showSignIn && onSignIn && <SignInButton name={agent.name} onSignIn={onSignIn} />}
 
       {/* LATEST EVENT (item 6) — this character's most-recent office event as a hard-
           truncated, dim one-liner. Reuses the Events-panel feed. Shown ONLY while the
@@ -526,8 +510,11 @@ function CharacterCardView({
           {/* PIN — a per-viewer favourite: filled accent when pinned (lifts the card
               to the top of the grid), outline when not. */}
           {onTogglePin && (
+            // A toggle: a fixed name + aria-pressed carries the state (the tooltip
+            // says what a click does now).
             <IconButton
-              label={pinned ? `Unpin ${agent.name}` : `Pin ${agent.name} to the top`}
+              label={`Pin ${agent.name} to the top`}
+              title={pinned ? `Unpin ${agent.name}` : `Pin ${agent.name} to the top`}
               icon={pinned ? 'star-fill' : 'star'}
               size={ACTION_ICON_SIZE}
               iconSize={ACTION_GLYPH_SIZE}
@@ -543,6 +530,8 @@ function CharacterCardView({
           )}
           <CharacterMoreMenu
             agent={agent}
+            pinned={pinned}
+            onTogglePin={onTogglePin}
             onSettings={onSettings}
             onOpenEvents={onOpenEvents}
             onOpenFolder={onOpenFolder}

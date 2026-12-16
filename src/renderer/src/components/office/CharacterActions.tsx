@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Icon, IconButton, MenuButton } from '@renderer/ui'
 import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
 import { useDiskUsage, DiskUsagePopover } from '@renderer/components/DiskUsageButton'
@@ -170,30 +170,51 @@ export interface CharacterMoreMenuProps extends Omit<CharacterMenuActions, 'onFo
 
 /** Everything one character can do — OfficeView builds it once per character and
  *  hands the same object to the card and the table row. */
-export interface CharacterHandlers extends Omit<CharacterMoreMenuProps, 'agent'> {
+export interface CharacterHandlers extends Omit<CharacterMoreMenuProps, 'agent' | 'pinned'> {
   onOperate: () => void
   onStop?: () => void
   onRestart?: () => void
+  /** Provider-aware re-auth (grok → the sign-in modal). */
+  onSignIn?: () => void
 }
 
-const noDiskUsage = async (): Promise<{ error: string }> => ({ error: 'Not available' })
+/**
+ * The folder-size popover, mounted only once "Folder size" is chosen, so a row or
+ * card that never measures holds no disk-usage state. It starts the walk on mount;
+ * closing it (or unmounting) dismisses — and stops — a walk still in flight.
+ */
+function FolderSizePopover({
+  name,
+  anchorRef,
+  onDiskUsage,
+  onResolveDir,
+  onClose
+}: {
+  name: string
+  anchorRef: React.RefObject<HTMLElement | null>
+  onDiskUsage: NonNullable<CharacterMoreMenuProps['onDiskUsage']>
+  onResolveDir?: CharacterMoreMenuProps['onResolveDir']
+  onClose: () => void
+}): React.JSX.Element | null {
+  const disk = useDiskUsage(onDiskUsage, undefined, onResolveDir)
+  const diskRef = useRef(disk)
+  diskRef.current = disk
+  useEffect(() => {
+    diskRef.current.run(false)
+    return () => diskRef.current.dismiss()
+  }, [])
+  if (disk.status === 'idle') return null
+  return <DiskUsagePopover du={disk} anchorRef={anchorRef} title={`${name} — folder size`} onClose={onClose} />
+}
 
 export function CharacterMoreMenu({ agent, onDiskUsage, onResolveDir, ...actions }: CharacterMoreMenuProps): React.JSX.Element | null {
   const anchorRef = useRef<HTMLElement | null>(null)
-  const disk = useDiskUsage(onDiskUsage ?? noDiskUsage, undefined, onResolveDir)
-  const [diskOpen, setDiskOpen] = useState(false)
-  const closeDisk = useCallback(() => {
-    setDiskOpen(false)
-    disk.dismiss()
-  }, [disk])
+  // Bumped per "Folder size" pick so choosing it again re-measures (fresh mount).
+  const [diskRun, setDiskRun] = useState(0)
+  const closeDisk = useCallback(() => setDiskRun(0), [])
   const menu = characterMenu(!!agent.isLeader, {
     ...actions,
-    onFolderSize: onDiskUsage
-      ? () => {
-          if (disk.status !== 'loading') disk.run(false)
-          setDiskOpen(true)
-        }
-      : undefined
+    onFolderSize: onDiskUsage ? () => setDiskRun((n) => n + 1) : undefined
   })
   if (!menu.items.length) return null
   return (
@@ -210,9 +231,38 @@ export function CharacterMoreMenu({ agent, onDiskUsage, onResolveDir, ...actions
         quiet
         minWidth={200}
       />
-      {diskOpen && disk.status !== 'idle' && (
-        <DiskUsagePopover du={disk} anchorRef={anchorRef} title={`${agent.name} — folder size`} onClose={closeDisk} />
+      {diskRun > 0 && onDiskUsage && (
+        <FolderSizePopover
+          key={diskRun}
+          name={agent.name}
+          anchorRef={anchorRef}
+          onDiskUsage={onDiskUsage}
+          onResolveDir={onResolveDir}
+          onClose={closeDisk}
+        />
       )}
     </>
+  )
+}
+
+/** The provider-aware "sign in" affordance for a character whose loop paused for
+ *  re-authentication (grok today) — shared by the card and the table row. */
+export function SignInButton({ name, onSignIn, compact = false }: { name: string; onSignIn: () => void; compact?: boolean }): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      onClick={stopThen(onSignIn)}
+      aria-label={`Sign in to grok for ${name}`}
+      title={`Sign in to grok so ${name} can resume`}
+      style={{
+        alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: 5, flex: 'none',
+        padding: compact ? '3px 8px' : '2px 8px', borderRadius: 'var(--r-pill)',
+        background: 'var(--st-warn-tint)', border: '1px solid var(--st-warn-ink)',
+        color: 'var(--st-warn-ink)', fontFamily: 'var(--font-sans)', whiteSpace: 'nowrap',
+        fontSize: 'var(--fs-tiny)', fontWeight: 700, cursor: 'pointer'
+      }}
+    >
+      <span aria-hidden="true">🔑</span> {compact ? 'Sign in' : 'grok — sign in'}
+    </button>
   )
 }

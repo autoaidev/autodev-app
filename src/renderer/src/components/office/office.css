@@ -142,3 +142,26 @@
   text-align: left;
 }
 .ad-at-link:hover { background: var(--bg-hover); color: var(--tx-hi); }
+
+/* Pin star in the Name cell: always shown when pinned; otherwise it appears on row
+   hover or when it has keyboard focus (so the row stays calm at rest). */
+.ad-at-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-tiny);
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .1s ease, background .1s ease;
+}
+.ad-at-pin[aria-pressed="true"],
+.ad-at-row:hover .ad-at-pin,
+.ad-at-row:focus-within .ad-at-pin,
+.ad-at-pin:focus-visible { opacity: 1; }
+.ad-at-pin:hover { background: var(--bg-hover); }
