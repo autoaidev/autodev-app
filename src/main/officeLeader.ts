@@ -73,3 +73,50 @@ export function normalizeGenerateLeader(data: unknown): { agentId: string | null
   if (!l || !OUTCOMES.includes(l.outcome)) return undefined
   return { agentId: str(l.agentId) ?? null, outcome: l.outcome as EnsureLeaderOutcome }
 }
+
+// ── Change the leader: PATCH /api/offices/{slug} { leaderAgentId } ──────────────
+
+/** What a leader change came back with (main → renderer over `office:setLeader`). */
+export type SetLeaderResult =
+  | {
+      ok: true
+      /** The leader the office holds NOW (the server's answer; null = no leader). */
+      leaderAgentId: string | null
+      /** This request changed the leader (false for a no-op re-send or a lost race). */
+      changed: boolean
+      /** Someone else's change won the race: the office keeps `leaderAgentId`, not
+       *  the one asked for. Show that, not "done". */
+      lostRace: boolean
+    }
+  | { error: string; status?: number; unsupported?: boolean }
+
+/** The request for a leader change. `agentId` null/'' clears the leader. Ids go as
+ *  strings (the server only accepts a string id). */
+export function setLeaderRequest(officeSlug: string, agentId: string | number | null | undefined): { path: string; body: { leaderAgentId: string | null } } {
+  const id = agentId == null || String(agentId).trim() === '' ? null : String(agentId).trim()
+  return { path: `/api/offices/${encodeURIComponent(String(officeSlug ?? '').trim())}`, body: { leaderAgentId: id } }
+}
+
+/** Normalize the PATCH reply (`{success, data:{office, leaderChanged, leaderApplied}}`).
+ *  An older server that leaves the leader fields out is taken to have applied it. */
+export function normalizeSetLeader(json: unknown, requested: string | null): SetLeaderResult {
+  const root = (json && typeof json === 'object' ? json : {}) as Record<string, any>
+  if (root.success === false) return { error: str(root.error) ?? str(root.message) ?? 'The office couldn’t change the team leader.' }
+  const d = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, any>
+  const office = d.office && typeof d.office === 'object' ? (d.office as Record<string, any>) : null
+  const stored = office && 'leaderAgentId' in office ? (str(office.leaderAgentId) ?? null) : requested
+  const applied = typeof d.leaderApplied === 'boolean' ? d.leaderApplied : stored === requested
+  const changed = typeof d.leaderChanged === 'boolean' ? d.leaderChanged : applied
+  return { ok: true, leaderAgentId: stored, changed, lostRace: !applied }
+}
+
+/** Map a thrown leader-change error (`/api/… → 403`) to a plain sentence. */
+export function setLeaderError(message: string): { error: string; status?: number; unsupported?: boolean } {
+  const m = /→\s*(\d{3})\b/.exec(String(message ?? ''))
+  const status = m ? Number(m[1]) : undefined
+  if (status === 403) return { error: 'Only the office owner can change the team leader.', status }
+  if (status === 422) return { error: 'That character isn’t in this office any more. Refresh and pick another.', status }
+  if (status === 404 || status === 405) return { error: 'This office server can’t change the team leader.', status, unsupported: true }
+  if (/expired/i.test(String(message))) return { error: 'Session expired — reconnect.' }
+  return { error: `Couldn’t change the team leader — ${String(message || 'network error')}`, status }
+}

@@ -64,3 +64,38 @@ export function leaderFirst<T>(rows: readonly T[], isLeader: (row: T) => boolean
 
 /** The common case: rows that carry an `isLeader` flag (office agents, AgentState). */
 export const isLeaderRow = (row: { isLeader?: boolean }): boolean => row.isLeader === true
+
+// ── Changing the leader (any character, any time) ───────────────────────────────
+
+/** Why the leader controls are off for a shared office. */
+export const LEADER_OWNER_ONLY = 'Only the office owner can change the team leader.'
+
+/**
+ * May this user change the office's leader? Only the owner (the PATCH is
+ * owner-only). An older server that doesn't report the role (null/undefined) is
+ * given the benefit of the doubt — a 403 then comes back as LEADER_OWNER_ONLY.
+ */
+export function canChangeLeader(role: 'owner' | 'member' | null | undefined): boolean {
+  return role !== 'member'
+}
+
+/**
+ * The confirmation after a leader change. `requested` is what the user picked
+ * (null = "No leader"); `result` is the server's answer. `nameOf` resolves an id
+ * to the character's name; `prevName` is who led before (for "no longer").
+ */
+export function leaderChangeLine(opts: {
+  requested: string | null
+  result: { leaderAgentId: string | null; lostRace: boolean }
+  nameOf: (id: string) => string | undefined
+  prevName?: string
+}): string {
+  const { requested, result, nameOf, prevName } = opts
+  if (result.lostRace) {
+    const now = result.leaderAgentId ? nameOf(result.leaderAgentId) : undefined
+    const lead = !result.leaderAgentId ? 'no one leads now' : now ? `${now} now leads` : 'another character now leads'
+    return `Someone else just changed the leader — ${lead}.`
+  }
+  if (requested === null) return prevName ? `${prevName} is no longer the team leader.` : 'This office has no team leader now.'
+  return `${nameOf(requested) ?? 'That character'} is now the team leader.`
+}

@@ -16,8 +16,9 @@ import { OfficeChat } from '../components/office/OfficeChat'
 import { SignInForm } from '../components/office/SignInForm'
 import { OfficeTargetLine, NewOfficeFolderHint, ChangeFolderLink } from '../components/office/OfficeTargetLine'
 import { isWorkspaceFolderError, localizeHint } from '../lib/workspace'
-import { defaultWithLeader, leaderResultLine, leaderFirst, isLeaderRow } from '../lib/leader'
+import { defaultWithLeader, leaderResultLine, leaderFirst, isLeaderRow, canChangeLeader } from '../lib/leader'
 import { LeaderToggle } from '../components/office/LeaderToggle'
+import { OfficeLeaderPicker, useLeaderChange } from '../components/office/LeaderControls'
 import {
   OfficeAgent,
   OfficeGroup,
@@ -84,6 +85,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const { terms: allTerms, activeId, endedIds, notice } = termRegistry.useTerms()
   // One-line notes from a hosted office following its roster (leader added/removed someone).
   const hostedNotes = useHostedNotes()
+  // Make any character the team leader / remove it (card ⋯ menu; owner-only).
+  const { change: changeLeader } = useLeaderChange()
 
   // ── login form (local editable fields; seeded from the resolved connection) ──
   const [base, setBase] = useState('')
@@ -1371,6 +1374,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 </div>
               )}
               <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <OfficeLeaderPicker group={selectedGroup} />
               {steerToast && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-desc)', color: steerToast === 'delivered' ? 'var(--st-running)' : 'var(--st-error)', whiteSpace: 'nowrap' }}>
                   {steerToast === 'delivered' && <Icon name="bolt" size={11} />}{steerToast}
@@ -1588,6 +1592,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   onSettings={() => { setFocusedId(a.id); setSettingsCharId(a.id) }}
                   onRename={() => { setFocusedId(a.id); setRenameCharId(a.id) }}
                   onDelete={() => setDeleteCharId(a.id)}
+                  onMakeLeader={canChangeLeader(selectedGroup.role) && !a.isLeader ? () => void changeLeader(a.officeSlug, a.id) : undefined}
+                  onRemoveLeader={canChangeLeader(selectedGroup.role) && a.isLeader ? () => void changeLeader(a.officeSlug, null) : undefined}
                   onOpenFolder={() => void openCharFolder(a)}
                   onDiskUsage={(opts) => window.api.characterDiskUsage(a.officeSlug, a.slug, a.id, opts)}
                   onResolveDir={() => window.api.characterWorkspaceDir(a.officeSlug, a.slug, a.id)}

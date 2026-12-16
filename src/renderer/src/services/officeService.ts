@@ -85,6 +85,7 @@ import {
 import * as termRegistry from './termRegistry'
 import { agentEqual, reuseUnchanged } from './officeAgentEqual'
 import { leaderFirst, isLeaderRow } from '../lib/leader'
+import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../../../shared/leaderGuard'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 import { mergeRoom, reconcileEchoes, roomEntries, type RoomRow } from '../components/office/roomMerge'
 
@@ -132,7 +133,15 @@ type Api = {
       agentsCount?: number | null
       onlineAgentsCount?: number | null
       withLeader?: boolean | null
+      role?: 'owner' | 'member' | null
     }>
+  >
+  officeSetLeader: (
+    officeSlug: string,
+    agentId: string | null
+  ) => Promise<
+    | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean }
+    | { error: string; status?: number; unsupported?: boolean }
   >
   officeSteer: (agentId: string, text: string) => Promise<{ ok?: boolean; error?: string }>
   officeUpdateCharacter: (
@@ -180,6 +189,8 @@ interface OfficeMetaEntry {
   onlineAgentsCount?: number | null
   /** Saved "include a team leader" preference (null = never chosen). */
   withLeader?: boolean | null
+  /** The user's role: 'owner' may change the leader; null = not reported. */
+  role?: 'owner' | 'member' | null
 }
 
 interface OfficeState extends OfficeConnection {
@@ -277,6 +288,7 @@ function computeOffices(agents: OfficeAgent[], meta: OfficeMetaEntry[]): OfficeG
         g.lastActivityAt = o.lastActivityAt ?? null
         g.createdAt = o.createdAt ?? null
         g.withLeader = typeof o.withLeader === 'boolean' ? o.withLeader : null
+        g.role = o.role === 'owner' || o.role === 'member' ? o.role : null
       }
     }
   }
@@ -293,7 +305,8 @@ function officeMetaEqual(a: OfficeMetaEntry[], b: OfficeMetaEntry[]): boolean {
       a[i].id !== b[i].id ||
       // Recency drives the rail sort — a changed lastActivityAt must re-fold/re-sort.
       (a[i].lastActivityAt ?? null) !== (b[i].lastActivityAt ?? null) ||
-      (a[i].withLeader ?? null) !== (b[i].withLeader ?? null)
+      (a[i].withLeader ?? null) !== (b[i].withLeader ?? null) ||
+      (a[i].role ?? null) !== (b[i].role ?? null)
     )
       return false
   }
@@ -312,7 +325,7 @@ function agentsEqual(a: OfficeAgent[], b: OfficeAgent[]): boolean {
  * the data is identical so an unchanged poll triggers zero re-renders, then feeds
  * the present office slugs to termRegistry so it can advance its absence counters.
  */
-async function applyAgents(raw: RawOfficeAgent[], meta?: OfficeMetaEntry[]): Promise<void> {
+async function applyAgents(raw: RawOfficeAgent[], meta?: OfficeMetaEntry[], leaderAt = -1): Promise<void> {
   const next = normalizeAgents(Array.isArray(raw) ? raw : [])
   // Reconcile optimistic inserts: any pending character now present in the real
   // list is authoritative — drop its optimistic placeholder so the two never
@@ -363,7 +376,11 @@ async function applyAgents(raw: RawOfficeAgent[], meta?: OfficeMetaEntry[]): Pro
 
   // Fold optimistic (not-yet-polled) characters into the stored list so their
   // pending cards persist across polls until reconciled above.
-  const finalAgents = reuseUnchanged(mergeOptimistic(merged), state.agents)
+  // A leader change made here that this list predates keeps showing (never flips
+  // back to the old ★); a list requested after it settled retires the pin.
+  const nextSlugs = new Set(next.map((a) => a.officeSlug))
+  const pinned = pinLeaderRows(leaderGuard, mergeOptimistic(merged), leaderAt, (slug) => nextSlugs.has(slug))
+  const finalAgents = reuseUnchanged(pinned, state.agents)
   // Adopt the authoritative office list when this fetch carried one (a failed
   // /api/offices leaves `meta` undefined → keep the last-known list).
   const nextMeta = meta ?? state.officeMeta
@@ -419,13 +436,14 @@ async function attachSprites(raw: Array<RawOfficeAgent & { avatarSprite?: number
  *  Both are served from main's SHARED sweep (a recent one is reused) unless `fresh`
  *  (a user-initiated load). */
 async function fetchList(fresh = false): Promise<void> {
+  const leaderAt = leaderGuard.mark()
   const [raw, meta] = await Promise.all([
     api().officeAgents(fresh).then(attachSprites),
     api()
       .officeOffices()
       .catch(() => undefined)
   ])
-  await applyAgents(raw, meta)
+  await applyAgents(raw, meta, leaderAt)
   if (!state.loaded) emit({ loaded: true })
 }
 
@@ -652,6 +670,7 @@ export async function disconnect(): Promise<void> {
     err = `Signing out failed — ${String((e as Error)?.message ?? e)}`
   }
   optimisticChars.clear()
+  leaderGuard.clear()
   spriteCache.clear()
   refAliases.clear()
   // Room rows / cursors / tokens belong to the signed-out session (a different
@@ -757,6 +776,49 @@ export async function deleteCharacter(
   return { ok: true }
 }
 
+/* --------------------------------------------------------------- leader ----- */
+
+/** Leader changes made from this app (see shared/leaderGuard.ts). */
+const leaderGuard = new LeaderGuard()
+
+/** Re-show the store with every pinned leader applied (no pin is retired here). */
+function repinLeaders(): void {
+  const agents = pinLeaderRows(leaderGuard, state.agents, leaderGuard.mark(), () => false)
+  if (agents !== state.agents) emit({ agents, offices: computeOffices(agents, state.officeMeta) })
+}
+
+export type SetLeaderOutcome =
+  | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean }
+  | { error: string; status?: number; unsupported?: boolean }
+
+/**
+ * setLeader(officeSlug, agentId | null) — make a character the office's team
+ * leader, or clear it. The ★ badge, leader-first order and the Room's default
+ * recipient switch AT ONCE (optimistic), roll back if the office refuses, and take
+ * the server's answer when it replies (a lost race shows the winner). A list poll
+ * that was requested before the change settled can't flip it back. Running loops
+ * are left alone — the server tells the old and new leader.
+ */
+export async function setLeader(officeSlug: string, agentId: string | null): Promise<SetLeaderOutcome> {
+  const slug = String(officeSlug ?? '')
+  if (!slug) return { error: 'Pick an office first.' }
+  const want = agentId ? String(agentId) : null
+  const prev = leaderIdOf(state.agents.filter((a) => a.officeSlug === slug))
+  const ticket = leaderGuard.begin(slug, want, prev)
+  repinLeaders()
+  let r: SetLeaderOutcome
+  try {
+    r = await api().officeSetLeader(slug, want)
+  } catch (e) {
+    r = { error: String((e as Error)?.message ?? e) }
+  }
+  leaderGuard.settle(ticket, 'ok' in r ? { ok: true, leaderId: r.leaderAgentId } : { ok: false })
+  repinLeaders()
+  // Reconcile with a list requested AFTER the change (retires the pin).
+  if ('ok' in r) void poll()
+  return r
+}
+
 /**
  * insertOptimisticCharacter(agent) — show a just-created character's card at once,
  * before the office's ~5s WS round-trip surfaces it in `officeAgents()`. The card
@@ -787,7 +849,7 @@ export function getConnection(): OfficeConnection {
 
 /* ------------------------------------------------------------------- hooks -- */
 
-const officeActions = { connect, disconnect, reconnect, refresh, setVisible, updateCharacter, deleteCharacter }
+const officeActions = { connect, disconnect, reconnect, refresh, setVisible, updateCharacter, deleteCharacter, setLeader }
 
 /**
  * useOffice() — the office list + connection state + actions. See the file header
