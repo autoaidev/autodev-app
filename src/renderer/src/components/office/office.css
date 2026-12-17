@@ -41,10 +41,9 @@
 /* ── Agents table ─────────────────────────────────────────────────────────── */
 .ad-at {
   width: 100%;
-  /* Fixed layout so long names / paths / tasks truncate instead of widening their
-     column. Below the min width the wrapper scrolls sideways, never the page. */
+  /* Fixed layout: the column widths are worked out from the content and written to the
+     <col>s (useColumnWidths). Wider than its box → the box scrolls, never the page. */
   table-layout: fixed;
-  min-width: 860px;
   border-collapse: separate;
   border-spacing: 0;
   font-family: var(--font-sans);
@@ -128,7 +127,79 @@
 .ad-at-row:focus-visible > td:first-child { box-shadow: inset 2px 0 0 var(--accent), inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent); }
 .ad-at-row:focus-visible > td:last-child { box-shadow: inset -2px 0 0 var(--accent), inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent); }
 
-.ad-at-trunc { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Name stays at the left edge while the other columns scroll sideways. */
+.ad-at .ad-at-sticky-l { position: sticky; left: 0; z-index: 1; background-color: var(--surface-stage); }
+.ad-at th.ad-at-sticky-l { z-index: 3; }
+.ad-at td.ad-at-sticky-r { z-index: 1; }
+
+/* Two lines, then cut (CutTextTip shows the rest). */
+.ad-at-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.ad-at-path-full { display: none; }
+.ad-at[data-folder="full"] .ad-at-path-full { display: inline; }
+.ad-at[data-folder="full"] .ad-at-path-short { display: none; }
+.ad-at .ad-cta-wrap { max-width: 150px; }
+
+/* One pass to read how wide the content is on one line (never painted). */
+.ad-at.is-measuring { table-layout: auto; width: max-content; }
+.ad-at.is-measuring col { width: auto !important; }
+.ad-at.is-measuring .ad-at-clamp { display: block; white-space: nowrap; }
+.ad-at.is-measuring .ad-at-path-full { display: inline; }
+.ad-at.is-measuring .ad-at-path-short { display: none; }
+
+/* A column's right edge. The line shows on hover, on focus and while dragging. */
+.ad-at-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.ad-at-resize::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  right: 0;
+  width: 1px;
+  background: var(--bd-strong);
+}
+.ad-at-resize:hover::after,
+.ad-at-resize:focus-visible::after,
+.ad-at-resize[data-dragging]::after { top: 0; bottom: 0; width: 2px; background: var(--accent); }
+.ad-at-reset { text-transform: none; letter-spacing: 0; font-family: var(--font-sans); color: var(--accent); margin: 0; }
+
+.ad-at-tip {
+  position: fixed;
+  z-index: 10050;
+  max-width: min(460px, calc(100vw - 16px));
+  padding: 8px 11px;
+  display: grid;
+  gap: 6px;
+  pointer-events: none;
+  background: var(--bg-panel);
+  border: 1px solid var(--bd-strong);
+  border-radius: var(--r-card);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+  color: var(--tx-1);
+  font-size: var(--fs-desc);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ad-at-tip span { display: block; font-size: var(--fs-micro); font-weight: 600; color: var(--tx-4); }
+
 .ad-at-mono { font-family: var(--font-mono); font-size: var(--fs-tiny); }
 .ad-at-muted { color: var(--tx-ghost); }
 
@@ -136,7 +207,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 100%;
+  max-width: calc(100% + 6px); /* its left margin */
   min-width: 0;
   padding: 3px 6px;
   margin-left: -6px;

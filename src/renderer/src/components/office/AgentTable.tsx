@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { memoRow } from '@renderer/lib/stableMemo'
 import { AgentAvatar, Chip, Icon, LeaderBadge, StatusPill } from '@renderer/ui'
 import { stateColor } from '@renderer/services/model'
@@ -6,8 +6,12 @@ import { isLeaderRow } from '@renderer/lib/leader'
 import { OfficeAgent, tickFor } from './officeTypes'
 import { providerLabel } from './CharacterCard'
 import { CharacterPrimaryAction, CharacterMoreMenu, SignInButton, type CharacterHandlers } from './CharacterActions'
-import { characterStatus, sortAgentRows, nextSort, ariaSort, folderLabel, showsSignIn, type AgentSort, type AgentSortKey } from './agentTableModel'
+import { characterStatus, sortAgentRows, nextSort, ariaSort, folderFull, folderLabel, showsSignIn, type AgentSort, type AgentSortKey } from './agentTableModel'
 import { characterFolders } from './characterFolderCache'
+import { COLUMNS, COLUMN_LABEL, MAX_WIDTH, MIN_WIDTH, type ColumnKey } from './agentTableColumns'
+import { useColumnWidths } from './useColumnWidths'
+import { existingSessionLabel } from './ownSession'
+import { CutTextTip } from './CutTextTip'
 import './office.css'
 
 /**
@@ -22,6 +26,10 @@ import './office.css'
  * re-renders only its row. Clicking a row (not its checkbox / buttons / menu)
  * focuses the character in the panel below, exactly like clicking a card. Rows are
  * focusable: Enter selects, ↑/↓ move between rows.
+ *
+ * Columns size to their content (agentTableColumns / useColumnWidths) and can be dragged.
+ * Text that has to give way wraps to two lines; whatever is cut even then is shown in
+ * full on hover, and for the whole row on keyboard focus (CutTextTip).
  */
 
 /** Live per-row state — the same values the card gets. */
@@ -83,6 +91,24 @@ function SortHeader({ k, label, sort, onSort }: { k: AgentSortKey; label: string
   )
 }
 
+/** The right edge of a column heading: drag, double-click to fit, or the arrow keys. */
+function ColumnHandle({ k, ...on }: { k: ColumnKey } & React.HTMLAttributes<HTMLSpanElement>): React.JSX.Element {
+  return (
+    <span
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Resize ${COLUMN_LABEL[k]} column`}
+      aria-valuemin={MIN_WIDTH[k]}
+      aria-valuemax={MAX_WIDTH}
+      tabIndex={0}
+      data-resize={k}
+      className="ad-at-resize"
+      title="Drag to resize. Double-click to fit the content. Keys: ← → to resize, Enter to fit."
+      {...on}
+    />
+  )
+}
+
 /** One row's props: the character, flat live state (compared by value) and
  *  callbacks (proxied to the latest closure by memoRow, so inline handlers are fine). */
 interface AgentTableRowProps extends Omit<AgentRowInfo, never>, CharacterHandlers {
@@ -96,6 +122,16 @@ interface AgentTableRowProps extends Omit<AgentRowInfo, never>, CharacterHandler
   onSelect: () => void
   onToggleSelect: () => void
   onTogglePin?: () => void
+}
+
+/** Text that wraps to two lines and then is cut; `label` names it in the tip. */
+function Cell({ label, full, className = '', style, children }: { label: string; full?: string; className?: string; style?: React.CSSProperties; children: React.ReactNode }): React.JSX.Element {
+  return <span className={`ad-at-clamp ${className}`} data-cell={label} data-full={full} style={style}>{children}</span>
+}
+
+/** A path that may break after each folder. */
+function Path({ path }: { path: string }): React.JSX.Element {
+  return <>{path.split(/(?<=[\\/])/).map((p, i) => <React.Fragment key={i}>{p}<wbr /></React.Fragment>)}</>
 }
 
 function moveFocus(e: React.KeyboardEvent<HTMLTableRowElement>, delta: number): void {
@@ -126,6 +162,12 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
             : (a.status || 'idle')
   const task = p.working ? ((p.activityText && p.activityText.trim()) || 'Working…') : ''
   const role = a.role?.trim() || (leader ? 'Leader' : 'Teammate')
+  const folder = p.folderPath && (
+    <Cell label="Folder" full={p.folderPath}>
+      <span className="ad-at-path-full"><Path path={folderFull(p.folderPath)} /></span>
+      <span className="ad-at-path-short"><Path path={folderLabel(p.folderPath)} /></span>
+    </Cell>
+  )
   const signIn = showsSignIn(p.needsAuth, p.authProvider, a.provider, !!p.onSignIn)
   const cls = ['ad-at-row', leader && 'is-leader', p.selected && 'is-selected', !a.online && 'is-offline'].filter(Boolean).join(' ')
   return (
@@ -161,9 +203,9 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
           />
         </td>
       )}
-      {/* NAME — avatar · name · ★ Leader · pin star (a toggle: always shown when
+      {/* NAME — avatar · name over ★ Leader · pin star (a toggle: always shown when
           pinned, on row hover / keyboard focus when not) */}
-      <td>
+      <td className="ad-at-sticky-l">
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
           <span className="ad-at-dim" style={{ display: 'inline-flex', flex: 'none' }}>
             <AgentAvatar
@@ -178,10 +220,10 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
               online={a.online}
             />
           </span>
-          <span className="ad-at-trunc ad-at-dim" title={a.name} style={{ flex: '0 1 auto', fontWeight: 600, color: 'var(--tx-hi)' }}>
-            {a.name}
+          <span style={{ flex: '0 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
+            <Cell label="Name" className="ad-at-dim" style={{ fontWeight: 600, color: 'var(--tx-hi)' }}>{a.name}</Cell>
+            {leader && <LeaderBadge />}
           </span>
-          {leader && <LeaderBadge />}
           {p.onTogglePin && (
             <button
               type="button"
@@ -198,24 +240,20 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
       </td>
       {/* ROLE */}
       <td>
-        <span className="ad-at-trunc" title={role} style={{ color: leader ? 'var(--leader-ink)' : 'var(--tx-3)', fontWeight: leader ? 600 : 400 }}>
-          {role}
-        </span>
+        <Cell label="Role" style={{ color: leader ? 'var(--leader-ink)' : 'var(--tx-3)', fontWeight: leader ? 600 : 400 }}>{role}</Cell>
       </td>
       {/* PROVIDER + MODEL */}
       <td>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, minWidth: 0 }}>
           {a.provider ? (
-            <Chip variant="provider" provider={a.provider} title={`Driver: ${a.provider.toLowerCase()}`} style={{ maxWidth: '100%' }}>
+            <Chip variant="provider" provider={a.provider} title={`Driver: ${a.provider.toLowerCase()}`} style={{ maxWidth: '100%', overflow: 'hidden' }}>
               {providerLabel(a.provider)}
             </Chip>
           ) : (
             <span className="ad-at-muted">—</span>
           )}
           {p.modelLabel && (
-            <span className="ad-at-trunc" title={`Model: ${p.modelLabel}`} style={{ maxWidth: '100%', fontSize: 'var(--fs-tiny)', color: 'var(--tx-5)' }}>
-              {p.modelLabel}
-            </span>
+            <Cell label="Model" style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-5)' }}>{p.modelLabel}</Cell>
           )}
         </div>
       </td>
@@ -224,13 +262,7 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, minWidth: 0 }}>
           <StatusPill variant={status.variant} label={status.label} size="sm" live={p.working} />
           {statusNote && (
-            <span
-              className="ad-at-trunc"
-              title={statusNote}
-              style={{ maxWidth: '100%', fontSize: 'var(--fs-tiny)', color: needsYou ? stateColor('needs-auth') : 'var(--tx-4)' }}
-            >
-              {statusNote}
-            </span>
+            <Cell label="Status" style={{ fontSize: 'var(--fs-tiny)', color: needsYou ? stateColor('needs-auth') : 'var(--tx-4)' }}>{statusNote}</Cell>
           )}
         </div>
       </td>
@@ -242,15 +274,14 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
               <button
                 type="button"
                 className="ad-at-link ad-at-mono"
-                title={`Open folder — ${p.folderPath}`}
                 aria-label={`Open ${a.name}’s folder (${p.folderPath})`}
                 onClick={(e) => { e.stopPropagation(); p.onOpenFolder?.() }}
               >
                 <Icon name="folder" size={11} color="var(--tx-4)" />
-                <span className="ad-at-trunc">{folderLabel(p.folderPath)}</span>
+                {folder}
               </button>
             ) : (
-              <span className="ad-at-trunc ad-at-mono" title={p.folderPath}>{folderLabel(p.folderPath)}</span>
+              <span className="ad-at-mono">{folder}</span>
             )}
             <span style={{ fontSize: 'var(--fs-micro)', color: p.folderAttached ? 'var(--accent-ink)' : 'var(--tx-ghost)', fontWeight: p.folderAttached ? 600 : 400 }}>
               {p.folderAttached ? 'Your folder' : 'Default folder'}
@@ -263,9 +294,9 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
       {/* CURRENT TASK */}
       <td>
         {task ? (
-          <span className="ad-at-trunc" title={task} style={{ display: 'flex', alignItems: 'center', gap: 7, color: stateColor('working'), fontWeight: 600 }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, color: stateColor('working'), fontWeight: 600 }}>
             <span className="ad-thinking" aria-hidden="true" style={{ flex: 'none' }}><i /><i /><i /></span>
-            <span className="ad-at-trunc">{task}</span>
+            <Cell label="Current task">{task}</Cell>
           </span>
         ) : (
           <span className="ad-at-muted">—</span>
@@ -350,7 +381,7 @@ export function AgentTable({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idsKey, folderVersion])
 
-  const rows = useMemo(() => {
+  const { rows, contentKey, taskEmpty } = useMemo(() => {
     const infoById = new Map(agents.map((a) => [a.id, info(a)]))
     const rank = (a: OfficeAgent): number => {
       const i = infoById.get(a.id)!
@@ -361,30 +392,42 @@ export function AgentTable({
       provider: (a) => (a.provider ? `${providerLabel(a.provider)} ${a.provider}` : ''),
       statusRank: rank
     })
-    return sorted.map((a) => ({ a, i: infoById.get(a.id)! }))
-  }, [agents, info, sort])
+    // Everything that decides how wide a column wants to be (not the task text).
+    const content = agents.map((a) => {
+      const i = infoById.get(a.id)!
+      return [a.name, a.role, a.isLeader, a.provider, i.modelLabel, a.online, a.status, i.needsAuth, i.working, i.running, i.elsewhere, existingSessionLabel(a.ownSession, i.sessionOpen), characterFolders.get({ officeSlug: a.officeSlug, id: a.id, slug: a.slug })?.path]
+    })
+    return {
+      rows: sorted.map((a) => ({ a, i: infoById.get(a.id)! })),
+      contentKey: JSON.stringify([content, selectable, advanced]),
+      taskEmpty: !agents.some((a) => infoById.get(a.id)!.working)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agents, info, sort, selectable, advanced, folderVersion])
+  const widths = useColumnWidths(contentKey, taskEmpty)
+  const boxRef = widths.boxRef
+  const setBox = useCallback((el: HTMLDivElement | null) => {
+    boxRef.current = el
+    if (typeof wrapRef === 'function') wrapRef(el)
+    else if (wrapRef) (wrapRef as React.MutableRefObject<HTMLDivElement | null>).current = el
+  }, [boxRef, wrapRef])
 
   const allSelected = agents.length > 0 && agents.every((a) => selected.has(a.id))
   const someSelected = !allSelected && agents.some((a) => selected.has(a.id))
 
   return (
-    <div ref={wrapRef} style={{ overflow: 'auto', minWidth: 0, ...style }}>
-      <table className="ad-at" aria-label={`Characters in ${officeName}`}>
+    <div ref={setBox} style={{ overflow: 'auto', minWidth: 0, ...style }}>
+      <table ref={widths.tableRef} className="ad-at" aria-label={`Characters in ${officeName}`}>
         <colgroup>
-          {selectable && <col style={{ width: 36 }} />}
-          <col style={{ width: 156 }} />
-          <col style={{ width: 84 }} />
-          <col style={{ width: 104 }} />
-          <col style={{ width: 116 }} />
-          <col style={{ width: 120 }} />
-          <col />
-          {/* Wide enough for “Connect to existing session” on two lines. */}
-          <col style={{ width: 184 }} />
+          {/* Widths are written by useColumnWidths. */}
+          {selectable && <col data-col="select" />}
+          {COLUMNS.map((k) => <col key={k} data-col={k} />)}
+          <col data-col="actions" />
         </colgroup>
         <thead>
           <tr>
             {selectable && (
-              <th scope="col">
+              <th scope="col" data-col="select">
                 <input
                   type="checkbox"
                   checked={allSelected}
@@ -397,19 +440,23 @@ export function AgentTable({
                 />
               </th>
             )}
-            <th scope="col" aria-sort={ariaSort(sort, 'name')}>
-              <SortHeader k="name" label={SORTABLE[0].label} sort={sort} onSort={(k) => setSort((s) => nextSort(s, k))} />
+            {COLUMNS.map((k) => {
+              const sortable = SORTABLE.find((x) => x.key === k)
+              return (
+                <th key={k} scope="col" data-col={k} className={k === 'name' ? 'ad-at-sticky-l' : undefined} aria-sort={sortable && ariaSort(sort, sortable.key)}>
+                  {sortable
+                    ? <SortHeader k={sortable.key} label={sortable.label} sort={sort} onSort={(c) => setSort((s) => nextSort(s, c))} />
+                    : COLUMN_LABEL[k]}
+                  <ColumnHandle k={k} {...widths.handle(k)} />
+                </th>
+              )
+            })}
+            <th scope="col" data-col="actions" className="ad-at-sticky-r" style={{ textAlign: 'right' }}>
+              <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>Actions</span>
+              {widths.custom && (
+                <button type="button" className="ad-at-sort ad-at-reset" onClick={widths.reset} title="Fit every column to its content again">Reset widths</button>
+              )}
             </th>
-            <th scope="col">Role</th>
-            <th scope="col" aria-sort={ariaSort(sort, 'provider')}>
-              <SortHeader k="provider" label={SORTABLE[1].label} sort={sort} onSort={(k) => setSort((s) => nextSort(s, k))} />
-            </th>
-            <th scope="col" aria-sort={ariaSort(sort, 'status')}>
-              <SortHeader k="status" label={SORTABLE[2].label} sort={sort} onSort={(k) => setSort((s) => nextSort(s, k))} />
-            </th>
-            <th scope="col">Folder</th>
-            <th scope="col">Current task</th>
-            <th scope="col" className="ad-at-sticky-r"><span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>Actions</span></th>
           </tr>
         </thead>
         <tbody>
@@ -437,6 +484,7 @@ export function AgentTable({
       {!agents.length && (
         <div style={{ padding: '18px', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>No characters in this office yet.</div>
       )}
+      <CutTextTip boxRef={boxRef} />
     </div>
   )
 }

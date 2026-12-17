@@ -85,16 +85,19 @@ export function sortAgentRows<T>(rows: readonly T[], sort: AgentSort | null, get
  * stays in the tooltip.
  */
 export function folderLabel(path: string): string {
-  const p = String(path ?? '').trim()
-  if (!p) return ''
-  const short = p
-    .replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~')
-    .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~')
+  const short = folderFull(path)
   const sep = short.includes('\\') && !short.includes('/') ? '\\' : '/'
   const parts = short.split(/[\\/]+/).filter(Boolean)
   // "~/a/b" or "/a/b" (≤ 3 parts incl. "~") read fine as they are.
   if (parts.length <= 3) return short
   return `…${sep}${parts.slice(-2).join(sep)}`
+}
+
+/** The whole path, only with the home folder as `~` — where there is room for it. */
+export function folderFull(path: string): string {
+  return String(path ?? '').trim()
+    .replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~')
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~')
 }
 
 /** The Team workspace layouts, in toggle order. */

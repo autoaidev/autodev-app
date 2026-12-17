@@ -156,11 +156,13 @@ const EventItem = memo(function EventItem({
         {agoLabel(e.at, now)}
       </span>
       <div style={{ minWidth: 0, flex: 1 }}>
+        {/* Wraps inside the panel: tool names can be long and have no spaces. */}
         <span
+          title={e.tool || undefined}
           style={{
-            display: 'inline-block', marginRight: 6, padding: '0 6px', borderRadius: 'var(--r-input)',
+            display: 'inline-block', boxSizing: 'border-box', maxWidth: '100%', marginRight: 6, padding: '0 6px', borderRadius: 'var(--r-input)',
             fontSize: 'var(--fs-tiny)', fontWeight: 700, color: evtColor(e.evt),
-            background: 'var(--bg-input)', whiteSpace: 'nowrap'
+            background: 'var(--bg-input)', overflowWrap: 'anywhere'
           }}
         >
           {evtLabel(e.evt)}{e.tool ? ` · ${e.tool}` : ''}
@@ -444,7 +446,7 @@ export function EventsPanel({
       <div
         ref={bodyRef}
         onScroll={onScroll}
-        style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '6px 0' }}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', overflowWrap: 'anywhere', padding: '6px 0' }}
       >
         {!officeSlug ? (
           <div style={{ padding: '18px 14px', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>No office open.</div>

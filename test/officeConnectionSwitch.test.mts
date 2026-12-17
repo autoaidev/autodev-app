@@ -92,6 +92,17 @@ test('switch and switch back: only that entry changes; back is byte for byte wha
   assert.equal(d.saved, undefined)
 })
 
+test('headers AutoDev doesn’t know on the http entry survive there and back', async () => {
+  const text = JSON.stringify({ mcpServers: { [NAME]: { type: 'http', url: OFFICE, headers: { 'X-Office-Listen': 'on', Authorization: `Bearer ${KEY}`, 'X-Team': 'a, b' }, timeout: 9 } } }, null, 2)
+  const dir = folder({ text, repo: true }); const d = deps(dir)
+  assert.equal((await SW.switchToOperate(d)).ok, true)
+  assert.match(d.saved.text, /X-Office-Listen/)
+  d.key = KEY + '_NEW'; d.binding.serverApiKey = d.key
+  fs.writeFileSync(path.join(dir, '.autodev', 'settings.json'), JSON.stringify({ serverApiKey: d.key }))
+  assert.equal((await SW.switchToHttp(d)).ok, true)
+  assert.equal(mcp(dir), text.replace(KEY, d.key))
+})
+
 test('switching back uses the character’s current key', async () => {
   const dir = folder()
   const d = deps(dir)
