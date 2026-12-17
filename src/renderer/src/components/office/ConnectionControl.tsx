@@ -15,7 +15,7 @@ type State = Awaited<ReturnType<typeof window.api.officeConnection>>
 type Manual = { file: string; server: string; entry: string; why: string }
 
 /** Switched in one place (settings / next to the session) → the other shows it too. */
-const SWITCHED = 'autodev:office-connection'
+export const SWITCHED = 'autodev:office-connection'
 
 function useConnection(agent: OfficeAgent | null, enabled: boolean) {
   const [state, setState] = useState<State | null>(null)
@@ -45,7 +45,7 @@ function useConnection(agent: OfficeAgent | null, enabled: boolean) {
       if (ask && !(await window.api.confirmDialog(c.title, c.detail(server)))) return
       setBusy(true)
       const r = await window.api.officeConnectionSwitch(office, id, to)
-      if ('ok' in r) { setState(r.state); setNote({ ok: true, text: C.done(to) + reloadStep(own) }); window.dispatchEvent(new CustomEvent(SWITCHED, { detail: `${office}/${id}` })) }
+      if ('ok' in r) { setState(r.state); setNote({ ok: true, text: C.done(to) + reloadStep(own) + (r.wakeOff ? C.wakeOff : '') }); window.dispatchEvent(new CustomEvent(SWITCHED, { detail: `${office}/${id}` })) }
       else if ('manual' in r) setManual(r.manual)
       else setNote({ ok: false, text: r.hint ? `${r.error} ${r.hint}` : r.error })
     } catch (e) {

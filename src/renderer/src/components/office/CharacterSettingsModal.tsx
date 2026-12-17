@@ -6,6 +6,7 @@ import { ModelSelect } from '@renderer/components/ModelSelect'
 import { McpEditorModal } from '@renderer/modals/McpEditorModal'
 import * as officeService from '@renderer/services/officeService'
 import { ConnectionSection } from './ConnectionControl'
+import { WakeSection } from './WakeControl'
 import { CharacterFolderPicker, shortPath, type FolderChoice } from './CharacterFolderPicker'
 import { CharacterLeaderSection } from './LeaderControls'
 
@@ -357,6 +358,10 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
       {/* OFFICE CONNECTION — how its own .mcp.json entry there reaches the office
           (plain http ↔ autodev mcp-operate); shown when it has one. */}
       <ConnectionSection agent={agent} enabled={open && !!folderInfo?.attached && !folderEdit} labelStyle={label} />
+
+      {/* May office messages start work in the user's own session? Its own decision:
+          nothing above turns it on. */}
+      <WakeSection agent={agent} enabled={open && folderInfo?.mode === 'session' && !folderEdit} labelStyle={label} />
 
       {/* MCP SERVERS (item 4) — view + add/remove/enable-disable the MCP servers for
           THIS character's workspace. Opens the shared McpEditorModal (built-in

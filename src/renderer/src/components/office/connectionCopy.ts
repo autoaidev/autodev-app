@@ -60,6 +60,7 @@ export const CONNECTION_COPY = {
     title: 'Switch back to plain http?',
     detail: (server: string): string => `AutoDev puts the http entry “${server}” back in this folder’s .mcp.json, with the character’s office key in it.`
   },
+  wakeOff: ' Office messages no longer start work in this session; turn that on again if you want it.',
   manual: (why: string, server: string): string => `${why}, so AutoDev doesn’t edit it. In mcpServers, replace the value of “${server}” with:`,
   done: (to: 'http' | 'operate'): string => (to === 'operate' ? 'Connected over the AutoDev CLI.' : 'Switched back to plain http.')
 }

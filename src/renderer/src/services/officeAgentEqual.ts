@@ -25,6 +25,7 @@ export function agentEqual(a: OfficeAgent, b: OfficeAgent): boolean {
     !!a.isLeader === !!b.isLeader &&
     (a.role ?? '') === (b.role ?? '') &&
     a.reach === b.reach &&
+    JSON.stringify(a.wake ?? null) === JSON.stringify(b.wake ?? null) &&
     JSON.stringify(a.ownSession ?? null) === JSON.stringify(b.ownSession ?? null)
   )
 }

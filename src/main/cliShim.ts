@@ -9,7 +9,7 @@
  * Electron-free; no sibling value imports (node --test).
  */
 import * as nodePath from 'path'
-import { homedir } from 'os'
+import { homedir, tmpdir } from 'os'
 import { execFile, spawn } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync } from 'fs'
 
@@ -50,6 +50,31 @@ export function installCliShim(o: { node: string; cliJs: string; electronRunAsNo
  */
 export type WorkerOff = '--no-worker' | '--no-socket'
 
+const asked = new Map<string, Promise<boolean>>()
+/** Does the CLI behind the launcher know the user's wake switch (after 1.9.2)? An older
+ *  one ignores it, so the app must not offer it. */
+export function cliKnowsWake(shim: string, cliJs: string, timeoutMs = 20_000): Promise<boolean> {
+  const key = cliVersionKey(cliJs)
+  const known = asked.get(key)
+  if (known) return known
+  const p = new Promise<boolean>((done) => {
+    const win = process.platform === 'win32'
+    const dir = tmpdir()
+    execFile(win ? `"${shim}"` : shim, ['config', 'get', 'sessionWake', win ? `"${dir}"` : dir], { env: cliEnv(), shell: win, windowsHide: true, timeout: timeoutMs }, (e, out) => {
+      const yes = !e && /^(true|false)\s*$/.test(String(out).trim())
+      // An old CLI says so by failing; a killed or missing one hasn't answered.
+      if (e && typeof e.code !== 'number') asked.delete(key)
+      done(yes)
+    })
+  })
+  asked.set(key, p)
+  return p
+}
+
+function cliVersionKey(cliJs: string): string {
+  try { return cliJs + readFileSync(nodePath.join(nodePath.dirname(cliJs), '..', 'package.json'), 'utf8') } catch { return cliJs }
+}
+
 /** The key-less office MCP entry for an attached folder: the bridge reads the key
  *  from `<dir>/.autodev/settings.json` (git-excluded) at runtime. */
 export function keylessOfficeEntry(shim: string, dir: string, off?: WorkerOff): Record<string, unknown> {
@@ -67,8 +92,7 @@ const noWorker = new Map<string, Promise<boolean>>()
 /** Can the CLI behind the launcher hold the live connection without that Claude? Asks the
  *  CLI itself (an older one refuses the flag). No answer = no, and it is asked again. */
 export function canTurnWorkerOff(shim: string, cliJs: string, timeoutMs = 20_000): Promise<boolean> {
-  let key = cliJs
-  try { key += readFileSync(nodePath.join(nodePath.dirname(cliJs), '..', 'package.json'), 'utf8') } catch { /* the path alone then */ }
+  const key = cliVersionKey(cliJs)
   const known = noWorker.get(key)
   if (known) return known
   const p = new Promise<boolean>((done) => {

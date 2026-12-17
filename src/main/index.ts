@@ -1,5 +1,5 @@
 import { fallsBackToNewest, resolveOperateProvider, toAutodevProvider } from './runnerDefaults'
-import { storedSessionId } from './folderSession'
+import { lastPermissionMode, storedSessionId } from './folderSession'
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
 import { join, isAbsolute, basename } from 'path'
 import { AgentManager } from './agentManager'
@@ -37,6 +37,7 @@ import { OperatePtys } from './operatePtys'
 import { OwnSessionStarter, knownPlace } from './ownSessionStart'
 import { OwnSessionPresence, OwnSessionReporter, type OwnSessionRef } from './ownSessionPresence'
 import { releaseOfficeConnection, isTrackedByGit } from './mcpJsonEdit'
+import { dropAdoptedSessions, forgetWake } from './sessionWake'
 import { removeOfficeFolders, forgetCharacter, removalDecision } from './folderRemoval'
 import { readTodoStatus } from './todoStatus'
 import { installFileLog, fileLogInfo } from './logFile'
@@ -115,6 +116,15 @@ const ownSessions: OwnSessionPresence = new OwnSessionPresence({
   startedHere: (folder) => [...ownSessionPtys.values()].find((p) => ws.samePath(p.folder, folder))?.at,
   scanEveryMs: () => (windowFocused && !windowIdle ? 15_000 : 60_000)
 })
+// Once per attached folder: a session its loop adopted that was the user's.
+for (const a of cf.listAttached()) {
+  if (a.entry.sessionsChecked) continue
+  try {
+    const gone = dropAdoptedSessions(a.entry.path, a.entry.attachedAt)
+    if (gone.length) console.log(`[attached] ${a.entry.path}: the loop starts its own session (${gone.join(', ')})`)
+    cf.patchCharacterFolder(a.officeSlug, a.agentId, { sessionsChecked: true })
+  } catch { /* tried again at the next start */ }
+}
 const ptys = new PtyManager()
 const office = new PixelOfficeClient()
 office.ownSessions = ownSessions
@@ -1229,7 +1239,7 @@ ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
   const removed = res.removed
   // Drop the office's "own folder" mappings (and only the office connections WE
   // added there) — the folders themselves are untouched.
-  try { for (const e of cf.clearOfficeFolders(officeSlug)) releaseOfficeConnection(e.path, e) } catch { /* best effort */ }
+  try { for (const e of cf.clearOfficeFolders(officeSlug)) releaseFolder(e) } catch { /* best effort */ }
   // Nothing but the office marker left → remove the office folder too, so it no
   // longer counts as "On this machine".
   ws.removeOfficeDirIfEmpty(root)
@@ -1330,9 +1340,19 @@ function detachCharacterFolder(officeSlug: string, agentId: string): { entry: cf
   try {
     const gone = cf.clearCharacterFolder(officeSlug, agentId)
     if (!gone) return null
-    const r = releaseOfficeConnection(gone.path, gone)
-    return { entry: gone, manual: [...r.manual, ...r.errors] }
+    const r = releaseFolder(gone)
+    return { entry: gone, manual: r.manual }
   } catch { return null }
+}
+
+/** A character leaves its folder: take back the office connection AutoDev added, and the
+ *  user's "office messages may start turns" there. `wakeOff`: it was on. */
+function releaseFolder(e: cf.CharacterFolderEntry): { manual: string[]; wakeOff: boolean } {
+  let wakeOff = false
+  const errors: string[] = []
+  try { wakeOff = forgetWake(e.path, e) } catch (x) { errors.push(String((x as Error)?.message ?? x)) }
+  const r = releaseOfficeConnection(e.path, e)
+  return { manual: [...r.manual, ...r.errors, ...errors], wakeOff }
 }
 
 /** forgetCharacter's app wiring (deleted / roster-removed attached character). */
@@ -1494,6 +1514,19 @@ ipcMain.handle('characterFolder:switchConnection', officeOp(async (_e: unknown, 
   try { return await office.switchOfficeConnection(String(officeSlug), String(agentId), to === 'http' ? 'http' : 'operate') } finally { switchingConnection.delete(k) }
 }))
 
+/** The user's own switch: may office messages start turns in the session that runs this
+ *  character (sessionWake.ts)? Set only from the switch itself. */
+ipcMain.handle('characterFolder:wake', async (_e, officeSlug: string, agentId: string) => {
+  const s = await office.sessionWake(String(officeSlug), String(agentId))
+  if (!s || 'error' in s) return s
+  const dir = cf.characterFolderFor(String(officeSlug), String(agentId), undefined)?.path
+  // What its conversation was last in counts more than what a new one would start with.
+  const file = dir ? (await sessions.forFolder({ cwd: dir, provider: 'claude', only: true })).session?.file : undefined
+  const mode = file ? await lastPermissionMode(file) : undefined
+  return mode ? { ...s, bypasses: mode === 'bypassPermissions' } : s
+})
+ipcMain.handle('characterFolder:setWake', officeOp((_e: unknown, officeSlug: string, agentId: string, on: boolean) => office.setSessionWake(String(officeSlug), String(agentId), on === true)))
+
 /** Attach a character to a folder (path) or back to its default folder (null).
  *  Applies on the character's next start — a running loop keeps its folder. */
 ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }) => {
@@ -1536,7 +1569,14 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
     }
     // Moving to another folder: take back only what we added in the old one.
     let manual: string[] = []
-    if (moving && prev) { const r = releaseOfficeConnection(prev.path, prev); manual = [...r.manual, ...r.errors] }
+    if (moving && prev) {
+      const r = releaseFolder(prev)
+      manual = r.manual
+      if (r.wakeOff && (opts?.mode ?? 'loop') === 'session') manual.push('Office messages no longer start work in its session: that was allowed for the old folder only. Turn it on again here if you want it.')
+    } else if (prev?.mode === 'session' && opts?.mode === 'loop') {
+      // A loop runs it now; the session there is no longer the character.
+      try { forgetWake(prev.path, prev); cf.patchCharacterFolder(officeSlug, id, { wakeCopy: undefined }) } catch (e) { manual.push(String((e as Error)?.message ?? e)) }
+    }
     cf.setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, c.path, {
       gitExclude: opts?.gitExclude !== false,
       ...(opts?.mode ? { mode: opts.mode } : {}),

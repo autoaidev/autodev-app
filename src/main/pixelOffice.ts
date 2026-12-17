@@ -18,9 +18,10 @@ import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedO
 import { isOfficeAgentPresent } from './officePresence'
 import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type ReportResult, type SessionReport } from './ownSessionPresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { forgetWake, setWake, startsBypassing, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
+import { patchCharacterFolder, characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection } from './mcpJsonEdit'
-import { canTurnWorkerOff, installCliShim, keylessOfficeEntry, tryOfficeBridge, type WorkerOff } from './cliShim'
+import { canTurnWorkerOff, cliKnowsWake, installCliShim, keylessOfficeEntry, tryOfficeBridge, type WorkerOff } from './cliShim'
 import { connectionState, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -90,6 +91,14 @@ export const LOOP_WOULD_JOIN = 'Not started: your own session has, or may have, 
 /** How old the view of the user's own sessions may be when a roster is read. */
 const OWN_SESSION_FRESH_MS = 3000
 
+export interface OfficeWake { state: 'off' | 'on' | 'stopped' | 'blocked'; listening: boolean; heldUntil?: string }
+function wakeOf(w: unknown): OfficeWake | undefined {
+  const x = w as { state?: unknown; listening?: unknown; heldUntil?: unknown } | null | undefined
+  if (!x || typeof x !== 'object' || !['off', 'on', 'stopped', 'blocked'].includes(String(x.state))) return undefined
+  const held = typeof x.heldUntil === 'string' && !Number.isNaN(Date.parse(x.heldUntil)) ? { heldUntil: x.heldUntil } : {}
+  return { state: x.state as OfficeWake['state'], listening: x.listening === true, ...held }
+}
+
 export interface OfficeAgent {
   office: string; officeSlug: string; id: string; name: string; slug: string; status?: string; online: boolean
   /** Agent's configured provider family or -cli/-tui/-sdk variant (Agent::toApiArray 'provider'). */
@@ -115,6 +124,9 @@ export interface OfficeAgent {
    *  its own session is woken, that session sees it at its next check, or it is offline.
    *  Absent from offices that don't say. */
   reach?: 'loop' | 'wake' | 'check' | 'offline'
+  /** May office messages start turns in its session, as the office sees it (Agent::wakeState)?
+   *  Absent from offices without it: then the app shows no switch. */
+  wake?: OfficeWake
   /** Set for a character run by the user's OWN session on this computer (attached
    *  folder): `online` / `status` then come from that session, not from the office.
    *  Also set (setUp: false) while the user's session runs in a character's default
@@ -926,6 +938,7 @@ export class PixelOfficeClient {
     // and any temp copy a crashed atomic write left beside it.
     try { if (existsSync(this._cfg)) unlinkSync(this._cfg) } catch { /* */ }
     removeStaleTemps(this._cfg)
+    this.dropAllWakes()
     // operate()/connectSession() write each agent's live office API key in
     // plaintext into a `.mcp.json` (it must be readable by the spawned claude).
     // connectSession() writes into the caller's REAL project cwd — an arbitrary git
@@ -1402,7 +1415,8 @@ export class PixelOfficeClient {
         avatarUrl: await this.spriteDataUrl(avatarIndex),
         isLeader: a.isLeader === true,
         role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined,
-        reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined
+        reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined,
+        wake: wakeOf(a.wake)
       }, this.ownSessions?.view(o.slug, String(a.id)) ?? null))
     }
     return { agents, wellFormed }
@@ -2298,8 +2312,67 @@ export class PixelOfficeClient {
       remember: (s) => recordConnectionSwitch(officeSlug, agentId, { ...s, keyHash: keyHash(c.key) }),
       keepBinding: !isSessionOperated(c.entry)
     }
+    const before = connectionState(dir, c.key, c.entry.mcpServer).kind
     const r = await (to === 'http' ? switchToHttp(d) : switchToOperate(d))
-    return 'ok' in r ? { ok: true, state: this.connectionShown(r.state, c.entry, off) } : r
+    if (!('ok' in r)) return r
+    // Another type of connection: what was allowed for the old one doesn't carry over, and
+    // a copy in Claude's local scope would go on replacing the new entry.
+    let wakeOff = false
+    if (before !== r.state.kind) {
+      try { wakeOff = this.dropWake(officeSlug, agentId, c.entry) } catch (e) { return { error: `The connection was switched, but Claude still uses the old one here: ${String((e as Error)?.message ?? e)}`, hint: `In the folder, run: claude mcp remove ${r.state.server} -s local` } }
+    }
+    return { ok: true, state: this.connectionShown(r.state, c.entry, off), ...(wakeOff ? { wakeOff: true } : {}) }
+  }
+
+  // ── may office messages start turns in the user's session? (sessionWake.ts) ──
+
+  /** The local switch of a character run by the user's own Claude session; null = none. */
+  async sessionWake(officeSlug: string, agentId: string): Promise<(WakeLocal & { bypasses?: boolean }) | null | { error: string }> {
+    const d = await this.wakeDeps(officeSlug, agentId)
+    if (!d || 'error' in d) return d
+    const s = await wakeLocal(d)
+    return s && { ...s, ...(startsBypassing(d.dir) ? { bypasses: true } : {}) }
+  }
+
+  /** The user's click on that switch. Nothing else calls this. */
+  async setSessionWake(officeSlug: string, agentId: string, on: boolean): Promise<WakeLocal | null | { error: string }> {
+    const d = await this.wakeDeps(officeSlug, agentId)
+    if (!d || 'error' in d) return d
+    try {
+      // On record first: whatever ends this connection takes the copy (it holds the key) away.
+      const { copy } = await setWake(d, on, (server) => patchCharacterFolder(officeSlug, agentId, { wakeCopy: server }))
+      patchCharacterFolder(officeSlug, agentId, { wakeCopy: copy })
+      return await this.sessionWake(officeSlug, agentId)
+    } catch (e) {
+      try { patchCharacterFolder(officeSlug, agentId, { wakeCopy: d.copy }) } catch { /* as it is */ }
+      return { error: String((e as Error)?.message ?? e) }
+    }
+  }
+
+  private async wakeDeps(officeSlug: string, agentId: string): Promise<WakeDeps | null | { error: string }> {
+    const c = await this._connectionOf(officeSlug, agentId)
+    if ('error' in c) return c
+    if (!isSessionOperated(c.entry)) return null
+    return {
+      dir: c.entry.path, key: c.key, knownServer: c.entry.mcpServer, copy: c.entry.wakeCopy,
+      cliKnows: async () => cliKnowsWake((await this.bridgeLauncher()).shim, resolveCliJs() ?? '')
+    }
+  }
+
+  /** Throws when the copy couldn't be taken away. */
+  private dropWake(officeSlug: string, agentId: string, entry: CharacterFolderEntry): boolean {
+    const was = forgetWake(entry.path, entry)
+    if (entry.wakeCopy) patchCharacterFolder(officeSlug, agentId, { wakeCopy: undefined })
+    return was
+  }
+
+  /** Signed out: every character's. */
+  private dropAllWakes(): void {
+    for (const a of listAttached()) {
+      try { this.dropWake(a.officeSlug, a.agentId, a.entry) } catch (e) {
+        this._signOutNotes.push(`${a.entry.path}: ${String((e as Error)?.message ?? e)}${a.entry.wakeCopy ? ` Claude’s private settings still hold an office key; remove it there with: claude mcp remove ${a.entry.wakeCopy} -s local` : ''}`)
+      }
+    }
   }
 
   /**

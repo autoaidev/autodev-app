@@ -273,9 +273,18 @@ export interface OfficeConnectionState {
   worker?: boolean; polling?: boolean; noLive?: 'cli'
 }
 export type OfficeConnectionSwitch =
-  | { ok: true; state: OfficeConnectionState }
+  | { ok: true; state: OfficeConnectionState; wakeOff?: boolean }
   | { manual: { file: string; server: string; entry: string; why: string } }
   | { error: string; hint?: string }
+
+/** The user's own switch for a character's session (main sessionWake.ts WakeLocal). */
+export interface SessionWakeSwitch {
+  via: 'operate' | 'http'; server: string; since?: string
+  blocked?: 'subfolder' | 'project-unknown' | 'old-cli' | 'shared-file' | 'name-taken'
+  stale?: boolean; repo?: boolean
+  /** Its Claude acts without asking for permission. */
+  bypasses?: boolean
+}
 
 export interface CharacterFolderInfo {
   /** The folder the character runs in (attached or default). */
@@ -584,6 +593,9 @@ const api = {
     ipcRenderer.invoke('characterFolder:connection', officeSlug, agentId),
   officeConnectionSwitch: (officeSlug: string, agentId: string, to: 'operate' | 'http'): Promise<OfficeConnectionSwitch> =>
     ipcRenderer.invoke('characterFolder:switchConnection', officeSlug, agentId, to),
+  // May office messages start turns in the session that runs this character? null = it has no such session here.
+  sessionWake: (officeSlug: string, agentId: string): Promise<SessionWakeSwitch | null | { error: string }> => ipcRenderer.invoke('characterFolder:wake', officeSlug, agentId),
+  sessionWakeSet: (officeSlug: string, agentId: string, on: boolean): Promise<SessionWakeSwitch | null | { error: string }> => ipcRenderer.invoke('characterFolder:setWake', officeSlug, agentId, on),
   characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }):
     Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string; untrack?: string[] }> =>
     ipcRenderer.invoke('characterFolder:set', officeSlug, agent, path, opts),

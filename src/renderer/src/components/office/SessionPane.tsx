@@ -8,6 +8,7 @@ import '../sessions/sessions.css'
 import './office.css'
 import { existingSession, sinceLabel } from './ownSession'
 import { ConnectionOffer } from './ConnectionControl'
+import { WakeBar } from './WakeControl'
 import { taskHelp } from './connectionCopy'
 import { characterStatus } from './agentTableModel'
 import { providerLabel } from './CharacterCard'
@@ -101,6 +102,7 @@ export function SessionPane({ agent, folder, active, onSend, onConnect, connecti
       )}
 
       <ConnectionOffer agent={agent} />
+      <WakeBar agent={agent} />
 
       {session ? (
         <TranscriptMessages

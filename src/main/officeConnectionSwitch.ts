@@ -68,7 +68,8 @@ export interface SwitchDeps {
 }
 
 export type SwitchResult =
-  | { ok: true; state: ConnectionState }
+  /** `wakeOff`: office messages could start work in the session before, and no longer can. */
+  | { ok: true; state: ConnectionState; wakeOff?: boolean }
   /** git tracks .mcp.json (or can't tell): what to change by hand. Never holds a key. */
   | { manual: { file: string; server: string; entry: string; why: string } }
   | { error: string; hint?: string }

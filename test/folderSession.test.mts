@@ -2,13 +2,16 @@
 // reader behind the read-only "your session" tab (src/main/folderSession.ts).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, utimesSync, openSync, writeSync, closeSync, statSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, utimesSync, openSync, writeSync, closeSync, statSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FolderSessions, claudeProjectName, pickFolderSession, readLinesBackward, SWITCH_QUIET_MS, type FolderSessionCandidate } from '../src/main/folderSession.ts'
 import { importBundled } from './_bundle.mts'
 
-const tmp = (): string => mkdtempSync(join(tmpdir(), 'folder-session-'))
+// Everything goes again when the file is done: one of them holds a (sparse) 1.2 GB file.
+const made: string[] = []
+const tmp = (name = 'folder-session-'): string => { const d = mkdtempSync(join(tmpdir(), name)); made.push(d); return d }
+process.on('exit', () => { for (const d of made) rmSync(d, { recursive: true, force: true }) })
 const iso = (ms: number): string => new Date(ms).toISOString()
 const T0 = Date.now() - 3600_000
 const msg = (type: string, cwd: string, at: number, text = 'hi', extra: object = {}): string =>
@@ -220,7 +223,7 @@ test('a 1.2 GB transcript opens from its end only, and its tail streams complete
 test('the session a loop stored for itself, per runner', async () => {
   const { storedSessionId } = await import('../src/main/folderSession.ts')
   const { fallsBackToNewest } = await import('../src/main/runnerDefaults.ts')
-  const dir = mkdtempSync(join(tmpdir(), 'stored-'))
+  const dir = tmp('stored-')
   assert.equal(storedSessionId(dir, 'grok-acp'), undefined)
   mkdirSync(join(dir, '.autodev'))
   writeFileSync(join(dir, '.autodev', 'session-state.json'), JSON.stringify({ 'grok-acp': 'abc', 'claude-cli-cleared-at': '1' }))
@@ -229,4 +232,14 @@ test('the session a loop stored for itself, per runner', async () => {
   writeFileSync(join(dir, '.autodev', 'session-state.json'), '{')
   assert.equal(storedSessionId(dir, 'grok-acp'), undefined)
   assert.deepEqual(['grok-tui', 'grok-cli', 'grok-acp', 'opencode-cli', 'opencode-sdk', 'claude-cli', 'claude-tui', 'copilot-cli'].map(fallsBackToNewest), [true, true, true, true, false, false, false, false])
+})
+
+test('the permission mode a conversation was last in', async () => {
+  const { lastPermissionMode } = await import('../src/main/folderSession.ts')
+  const f = join(tmp(), 'a.jsonl')
+  const mode = (m: string): string => JSON.stringify({ type: 'permission-mode', permissionMode: m, sessionId: 'x' })
+  writeFileSync(f, [mode('default'), '{"type":"user"}', mode('bypassPermissions'), '{"type":"assistant"}'].join('\n') + '\n')
+  assert.equal(await lastPermissionMode(f), 'bypassPermissions')
+  writeFileSync(f, '{"type":"user"}\n')
+  assert.equal(await lastPermissionMode(f), undefined)
 })

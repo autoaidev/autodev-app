@@ -35,6 +35,9 @@ export interface OfficeAgent {
   /** What the office says happens to a message for it: a loop takes it, its session is
    *  woken, the session sees it at its next check, or it is offline. Absent = not said. */
   reach?: 'loop' | 'wake' | 'check' | 'offline'
+  /** May office messages start turns in its session, as the office sees it? Absent = the
+   *  office has no such thing (yet), and the app shows no switch. */
+  wake?: { state: 'off' | 'on' | 'stopped' | 'blocked'; listening: boolean; heldUntil?: string }
   /** The user's own agent session that runs this character (`setUp`), or that is
    *  running in the folder it uses. Main reads it from this computer; for a set-up one
    *  `online` / `status` above already come from it. */

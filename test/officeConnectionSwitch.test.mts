@@ -418,6 +418,26 @@ test('end to end: the launcher really starts and signs in before the entry is re
   assert.ok(!JSON.stringify(settings(dir)).includes('agt_'), 'sign-out took the renewed key out')
   liveKey = KEY; c.base = BASE; c._authed = true
   fs.writeFileSync(path.join(dir, '.mcp.json'), text)
+  // The wake switch: connecting or switching never turns it on; switching and signing out
+  // turn it off, and no key stays in Claude's settings.
+  const claudeFile = path.join(process.env.HOME!, '.claude.json')
+  const consent = (): unknown => { try { return JSON.parse(fs.readFileSync(path.join(process.env.HOME!, '.autodev', 'consent.json'), 'utf8')).folders[fs.realpathSync(dir)] } catch { return undefined } }
+  assert.ok(!fs.existsSync(claudeFile) && consent() === undefined, 'nothing so far turned it on')
+  assert.ok((await c.setSessionWake('team', '7', true)).since)
+  assert.equal((await c.sessionWake('team', '7')).via, 'http')
+  assert.equal(CF.characterFolderFor('team', '7', '')!.wakeCopy, NAME)
+  assert.ok(fs.readFileSync(claudeFile, 'utf8').includes(KEY))
+  const sw = await c.switchOfficeConnection('team', '7', 'operate')
+  assert.deepEqual([sw.ok, sw.wakeOff], [true, true])
+  assert.ok(!fs.readFileSync(claudeFile, 'utf8').includes('agt_'))
+  assert.equal(consent(), undefined, 'not carried over to the new connection')
+  assert.equal((await c.switchOfficeConnection('team', '7', 'http')).wakeOff, undefined)
+  await c.setSessionWake('team', '7', true)
+  c.logout()
+  assert.ok(!fs.readFileSync(claudeFile, 'utf8').includes('agt_'))
+  assert.equal(CF.characterFolderFor('team', '7', '')!.wakeCopy, undefined)
+  c.base = BASE; c._authed = true
+  assert.equal((await c.sessionWake('team', '7')).since, undefined, 'signing in again doesn’t turn it on')
   // a launcher that can't start leaves the working entry alone
   process.env.AUTODEV_CLI_JS = path.join(base, 'broken.js')
   fs.writeFileSync(process.env.AUTODEV_CLI_JS, 'if (process.argv.includes("--help")) console.log("  --no-worker  off"); else { console.error("boom"); process.exit(3) }')

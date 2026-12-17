@@ -296,6 +296,18 @@ async function headLines(file: string, bytes: number): Promise<string[]> {
   } finally { await fh.close() }
 }
 
+/** The permission mode a Claude conversation was last in, from its own transcript. */
+export async function lastPermissionMode(file: string): Promise<string | undefined> {
+  let mode: string | undefined
+  try {
+    await readLinesBackward(file, (line) => {
+      mode = /"type":"permission-mode"/.test(line) ? /"permissionMode":"([A-Za-z]+)"/.exec(line)?.[1] : undefined
+      return mode === undefined
+    })
+  } catch { /* unreadable */ }
+  return mode
+}
+
 /** The session AutoDev's loop in `dir` stored for itself and resumes (a full provider id:
  *  autodev-cli keeps one per runner in `.autodev/session-state.json`). */
 export function storedSessionId(dir: string, providerId: string): string | undefined {
