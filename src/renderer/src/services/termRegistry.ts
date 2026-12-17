@@ -84,7 +84,8 @@ type Api = {
     agentId: string,
     agentSlug: string,
     provider?: string,
-    name?: string
+    name?: string,
+    separate?: boolean
   ) => Promise<{ ok?: boolean; cwd?: string; mcpUrl?: string; command?: string; error?: string }>
   officeEnsureWorkspace: (
     officeSlug: string,
@@ -182,7 +183,8 @@ function reactive(next: OpenTerm[], removed: Set<string>): void {
  */
 export async function operate(
   officeSlug: string,
-  agent: OfficeAgent
+  agent: OfficeAgent,
+  opts?: { separate?: boolean }
 ): Promise<{ ok: true; id: string; reused?: boolean } | { error: string }> {
   seenSlugs.add(officeSlug)
   const baseId = `op-${officeSlug}-${agent.id}`
@@ -195,7 +197,7 @@ export async function operate(
   // Pass the character's display name through so the tracked Agents-tab row
   // (registered main-side in the office:operate handler, Change 1) shows the real
   // name ("Project manager") rather than its slug.
-  const r = await api().officeOperate(officeSlug, agent.id, agent.slug, agent.provider, agent.name)
+  const r = await api().officeOperate(officeSlug, agent.id, agent.slug, agent.provider, agent.name, opts?.separate === true)
   if (r?.error || !r?.cwd) return { error: r?.error || 'Could not prepare the operate workspace' }
   if (existing) {
     terms = terms.filter((t) => t.id !== existing.id)
@@ -306,7 +308,7 @@ export function openLogs(
 }
 
 const connecting = new Map<string, Promise<ConnectOwnResult>>()
-export type ConnectOwnResult = { ok: true; id: string; reused?: boolean } | { readOnly: true; open: 'yes' | 'unknown'; reason: string } | { error: string }
+export type ConnectOwnResult = { ask: string } | { ok: true; id: string; reused?: boolean } | { readOnly: true; open: 'yes' | 'unknown'; reason: string } | { error: string }
 
 /**
  * "Connect" on a character run by the user's own session while none is running: main
@@ -314,7 +316,7 @@ export type ConnectOwnResult = { ok: true; id: string; reused?: boolean } | { re
  * carries it on; it runs in an ordinary Operate pane. One at a time per character — a
  * second click joins the first. `readOnly` = nothing was started.
  */
-export function connectOwnSession(officeSlug: string, agent: OfficeAgent): Promise<ConnectOwnResult> {
+export function connectOwnSession(officeSlug: string, agent: OfficeAgent, opts?: { evenIfRecent?: boolean }): Promise<ConnectOwnResult> {
   seenSlugs.add(officeSlug)
   const baseId = `op-${officeSlug}-${agent.id}`
   const pending = connecting.get(baseId)
@@ -323,7 +325,7 @@ export function connectOwnSession(officeSlug: string, agent: OfficeAgent): Promi
   const live = terms.find((t) => isPane(t) && !endedIds.has(t.id))
   if (live) { setActiveTerm(live.id); return Promise.resolve({ ok: true, id: live.id, reused: true }) }
   const run = (async (): Promise<ConnectOwnResult> => {
-    const r = await api().officeConnectOwnSession(officeSlug, agent.id, agent.slug, agent.provider, agent.name)
+    const r = await api().officeConnectOwnSession(officeSlug, agent.id, agent.slug, agent.provider, agent.name, opts?.evenIfRecent === true)
     if (!('ok' in r)) return r
     const ended = terms.filter(isPane).map((t) => t.id)
     const id = `${baseId}#${Date.now()}`

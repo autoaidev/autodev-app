@@ -11,7 +11,7 @@
  * (test/ownSessionStart.test.mts).
  */
 
-export interface AgentProcess { provider: string; cwd: string; host: string; pid?: number; argv?: string[]; oneShot?: boolean; tty?: boolean }
+export interface AgentProcess { provider: string; cwd: string; host: string; pid?: number; argv?: string[]; tty?: boolean; record?: { sessionId: string }; owned?: boolean }
 
 export type OpenVerdict = { open: 'no' } | { open: 'unknown' } | { open: 'yes'; place?: string }
 
@@ -23,23 +23,33 @@ export function knownPlace(p: { host: string; tty?: boolean }): string | undefin
 
 /**
  * Is the conversation `sessionId` (undefined = a new one) of `folder` open in any of
- * `processes`? A process in the folder counts whatever conversation it shows: which one
- * that is can change inside it. One we can't place, unless it plainly shows another
- * conversation, makes the answer unknown. `null` = the processes couldn't be listed.
+ * `processes`? Interactive or a one-off `claude -p`: both write to it.
+ *
+ * Claude says itself what it has open (`record`), so a conversation opened from another
+ * folder is found; a Claude without a trustworthy record could have any open → unknown.
+ * A process in the folder counts whatever it shows: that can change inside it. Other
+ * providers: grok keeps conversations per folder; for the rest one elsewhere is unknown
+ * unless it plainly shows another conversation. `null` = no process list at all.
  */
 export function openVerdict(
-  processes: readonly AgentProcess[] | null, o: { folder: string; provider: string; sessionId?: string; sameFolder: (a: string, b: string) => boolean }
+  processes: readonly AgentProcess[] | null,
+  o: { folder: string; provider: string; sessionId?: string; sameFolder: (a: string, b: string) => boolean; ignoreOwned?: boolean }
 ): OpenVerdict {
   if (!processes) return { open: 'unknown' }
   let unknown = false
   for (const p of processes) {
+    if (o.ignoreOwned && p.owned) continue
     const args = p.argv ?? []
-    if (o.sessionId && args.some((a) => a.includes(o.sessionId as string))) return { open: 'yes', place: knownPlace(p) }
-    if (p.oneShot || p.provider !== o.provider) continue
-    if (p.cwd) { if (o.sameFolder(p.cwd, o.folder)) return { open: 'yes', place: knownPlace(p) }; continue }
+    const yes: OpenVerdict = { open: 'yes', place: knownPlace(p) }
+    if (o.sessionId && (p.record?.sessionId === o.sessionId || args.some((a) => a.includes(o.sessionId as string)))) return yes
+    if (p.provider !== o.provider) continue
+    if (p.cwd && o.sameFolder(p.cwd, o.folder)) return yes
+    if (!o.sessionId || p.record) continue // nothing to collide with / it has another one open
+    if (p.provider === 'grok' && p.cwd) continue
     const i = args.findIndex((a) => /^(--resume|-r|--session|-s|--session-id)(=|$)/.test(a))
-    const other = i >= 0 && (args[i].split('=')[1] || args[i + 1] || '')
-    if (!(o.sessionId && other && /^[0-9a-f-]{16,}$/i.test(other))) unknown = true
+    const other = i >= 0 ? args[i].split('=')[1] || args[i + 1] || '' : ''
+    // Claude can move on to another conversation after it started: only its record counts.
+    if (p.provider === 'claude' || !/^[0-9a-z_-]{16,}$/i.test(other)) unknown = true
   }
   return unknown ? { open: 'unknown' } : { open: 'no' }
 }
@@ -62,12 +72,16 @@ export function resumeCommand(provider: string, sessionId?: string): string | nu
 
 export type StartResult =
   | { ok: true; cwd: string; command: string; provider: string; resumed: boolean }
+  /** Not started yet: it was in use a moment ago and may be coming back. Ask. */
+  | { ask: string }
   /** Not started: it is (or may be) open elsewhere. Show it read-only and say why. */
   | { readOnly: true; open: 'yes' | 'unknown'; reason: string }
   | { error: string }
 
 export interface StartDeps {
-  conversation: (folder: string, provider?: string) => Promise<{ provider: string; id?: string }>
+  conversation: (folder: string, provider?: string, only?: boolean) => Promise<{ provider: string; id?: string; writtenAt?: number }>
+  /** When a session outside this app was last seen running in the folder. */
+  lastSeen?: (folder: string) => number | undefined
   processes: () => Promise<readonly AgentProcess[] | null>
   sameFolder: (a: string, b: string) => boolean
   /** A terminal of this app is running the folder's session. */
@@ -78,6 +92,10 @@ export interface StartDeps {
   sleep?: (ms: number) => Promise<void>
 }
 
+/** A restarting VS Code has no process for a while. Within this long after a session was
+ *  last seen (or wrote its transcript), "nobody has it open" isn't trusted.
+ *  (= ownSessionPresence RESTART_GAP_MS.) */
+export const RESTART_GAP_MS = 75_000
 const PERMIT_MS = 15_000
 /** A terminal of ours that just closed may take a moment to be gone. */
 const JUST_CLOSED_MS = 6000
@@ -90,7 +108,7 @@ export class OwnSessionStarter {
   private readonly now: () => number
   constructor(deps: StartDeps) { this.d = deps; this.now = deps.now ?? Date.now }
 
-  async start(folder: string, provider?: string): Promise<StartResult> {
+  async start(folder: string, provider?: string, o: { evenIfRecent?: boolean } = {}): Promise<StartResult> {
     const taken = (): boolean => this.d.startedHere(folder) || this._permits.some((p) => p.until > this.now() && this.d.sameFolder(p.folder, folder))
     if (this._busy.has(folder) || taken()) return { error: 'Already connecting.' }
     this._busy.add(folder)
@@ -106,10 +124,35 @@ export class OwnSessionStarter {
       while (v.open === 'yes' && this.now() - (this._closed.get(folder) ?? -Infinity) < JUST_CLOSED_MS) { await sleep(500); v = await ask() }
       if (v.open === 'yes') return { readOnly: true, open: 'yes', reason: `This session is already running${v.place ? ` in ${v.place}` : ''}, so AutoDev didn’t start it a second time.` }
       if (v.open === 'unknown') return { readOnly: true, open: 'unknown', reason: 'AutoDev couldn’t tell whether this conversation is already open on this computer, so it didn’t start it.' }
+      if (!o.evenIfRecent && this._usedJustNow(folder, conv.writtenAt)) {
+        return { ask: 'This conversation was in use a moment ago and may be about to open again where it was. Two copies at once lose messages.' }
+      }
       if (taken()) return { error: 'Already connecting.' }
       this._permits.push({ folder, command, until: this.now() + PERMIT_MS })
       return { ok: true, cwd: folder, command, provider: conv.provider, resumed: !!conv.id }
     } finally { this._busy.delete(folder) }
+  }
+
+  /** …by someone else: what our own terminal wrote before it closed doesn't count. */
+  private _usedJustNow(folder: string, writtenAt?: number): boolean {
+    const closed = this._closed.get(folder)
+    const written = writtenAt !== undefined && !(closed !== undefined && writtenAt <= closed + 5000) ? writtenAt : -Infinity
+    return this.now() - Math.max(this.d.lastSeen?.(folder) ?? -Infinity, written) < RESTART_GAP_MS
+  }
+
+  /**
+   * Would an agent of AutoDev's that continues `folder`'s last `provider` conversation
+   * join one the user has open? Asked right before starting it. 'unknown' counts as yes
+   * for the caller. A conversation only AutoDev's own agents have open is fine.
+   */
+  async inUse(folder: string, provider: string): Promise<OpenVerdict> {
+    const conv = await this.d.conversation(folder, provider, true)
+    if (!conv.id) return { open: 'no' } // nothing to continue
+    const ask = async (): Promise<OpenVerdict> => openVerdict(await this.d.processes(), { folder, provider, sessionId: conv.id, sameFolder: this.d.sameFolder, ignoreOwned: true })
+    let v = await ask()
+    if (v.open === 'unknown') v = await ask() // a busy machine: once more before giving up
+    if (v.open === 'no' && this.now() - (this.d.lastSeen?.(folder) ?? -Infinity) < RESTART_GAP_MS) return { open: 'yes' }
+    return v
   }
 
   /** The spawn presents what it was given; each permit is good for one. */

@@ -11,6 +11,7 @@ import { reapGrokLeader } from './leaderStop'
 import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
+import { parseBootTime, parseProcStat } from './runningAgents'
 import { classifyHookActivity, liveLoopActivity, STALE_MS, type Activity } from './hookActivity'
 import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
@@ -1365,9 +1366,29 @@ export class AgentManager extends EventEmitter {
       } else {
         text = readFileSync(file, 'utf8')
       }
-      return classifyHookActivity(text, Date.now(), st.mtimeMs)
+      return classifyHookActivity(text, Date.now(), st.mtimeMs, this._loopStartedAt(path))
     } catch { return null }
   }
+
+  /** When the loop running in `path` started, as far as we know. */
+  private _loopStartedAt(path: string): number | undefined {
+    if (this._procs.has(path)) return this._spawnedAt.get(path)
+    const pid = this._externalPid(path)
+    if (pid === null) return undefined
+    const hit = this._extStart.get(pid)
+    if (hit !== undefined) return hit
+    try {
+      const boot = parseBootTime(readFileSync('/proc/stat', 'utf8'))
+      const st = parseProcStat(readFileSync(`/proc/${pid}/stat`, 'utf8'))
+      if (boot === null || !st) return undefined
+      if (this._extStart.size > 200) this._extStart.clear()
+      // Whole seconds of boot time + clock ticks: allow it to be a second early.
+      const at = boot * 1000 + st.startTicks * 10 - 1000
+      this._extStart.set(pid, at)
+      return at
+    } catch { return undefined }
+  }
+  private _extStart = new Map<number, number>()
 
   /** Local activity of a workspace we KNOW has a live loop (see liveLoopActivity). */
   private _activityFromHooks(path: string): Activity {

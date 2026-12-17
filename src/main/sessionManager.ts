@@ -51,6 +51,9 @@ export interface SessionMsg {
   role: 'user' | 'assistant' | 'tool' | 'system'
   text: string
   ts?: number
+  /** Characters left out of a very long `text`; `id` fetches it whole (fullMessage). */
+  more?: number
+  id?: string
 }
 
 /** The conversation the user is having in one folder (see folderSession.ts). */
@@ -157,22 +160,37 @@ function shortJson(v: unknown): string {
   } catch { return '' }
 }
 
-/** A message as shown: a pasted log of megabytes would stall the window. */
+/** A message as shown: a pasted log of megabytes would stall the window. The rest is a
+ *  click away (fullMessage). Cut between characters, never inside one. */
 const SHOWN_MAX = 20_000
-function shown(text: string): string {
-  return text.length <= SHOWN_MAX ? text : `${text.slice(0, SHOWN_MAX)}\n\n… (${(text.length - SHOWN_MAX).toLocaleString('en-US')} more characters)`
+export function cutForShowing(text: string, max = SHOWN_MAX): { text: string; more?: number } {
+  if (text.length <= max) return { text }
+  // Only the stretch around the cut is segmented; it starts outside any surrogate pair.
+  let from = Math.max(0, max - 200)
+  if (/[\uDC00-\uDFFF]/.test(text[from] ?? '')) from--
+  let end = from
+  for (const s of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text.slice(from, max + 200))) {
+    if (from + s.index + s.segment.length > max) break
+    end = from + s.index + s.segment.length
+  }
+  return { text: text.slice(0, end), more: text.length - end }
 }
 
 /** Parse a transcript line into a renderable message, or null to skip. */
-function parseLine(line: string): SessionMsg | null {
+function parseLine(line: string, whole = false): SessionMsg | null {
   if (!line.trim()) return null
   try {
     const o = JSON.parse(line) as Record<string, any>
     const ts = o.timestamp ? Date.parse(o.timestamp) : undefined
     // Claude stores tool results as `user` entries and tool calls as `assistant` ones;
     // neither is somebody talking, so they render as tool lines (not as "you").
-    if (o.type === 'user') return o.isMeta ? null : { role: onlyBlocks(o.message, 'tool_result') ? 'tool' : 'user', text: shown(extractText(o.message)), ts }
-    if (o.type === 'assistant') return { role: onlyBlocks(o.message, 'tool_use') ? 'tool' : 'assistant', text: shown(extractText(o.message)), ts }
+    const body = (): Pick<SessionMsg, 'text' | 'more' | 'id'> => {
+      const t = extractText(o.message)
+      const c = whole ? { text: t } : cutForShowing(t)
+      return c.more && typeof o.uuid === 'string' ? { ...c, id: o.uuid } : c
+    }
+    if (o.type === 'user') return o.isMeta ? null : { role: onlyBlocks(o.message, 'tool_result') ? 'tool' : 'user', ...body(), ts }
+    if (o.type === 'assistant') return { role: onlyBlocks(o.message, 'tool_use') ? 'tool' : 'assistant', ...body(), ts }
     if (o.type === 'system' && o.content) return { role: 'system', text: String(o.content).slice(0, 200), ts }
     return null
   } catch { return null }
@@ -345,12 +363,12 @@ export class SessionManager extends EventEmitter {
    * The conversation the user is having in `folder`: the newest one started in exactly
    * that folder. Looks in the character's own provider first, then in the other stores
    * we can read cheaply (the folder may well be worked in with another agent).
-   * `currentId` is the one already shown, so the answer stays put while it's going.
+   * (`only`: just the given provider's.) `currentId` is the one already shown, so the answer stays put while it's going.
    */
-  async forFolder(opts: { cwd: string; provider?: string; currentId?: string }): Promise<FolderSession> {
+  async forFolder(opts: { cwd: string; provider?: string; currentId?: string; only?: boolean }): Promise<FolderSession> {
     const family = sessionFamily(opts.provider)
     if (!opts.cwd) return { status: 'none', provider: family }
-    const order = [family, 'claude', 'grok'].filter((p, i, a) => a.indexOf(p) === i)
+    const order = (opts.only ? [family] : [family, 'claude', 'grok']).filter((p, i, a) => a.indexOf(p) === i)
     for (const p of order) {
       const pick = pickFolderSession(await this._candidates(p, opts.cwd), opts.currentId)
       if (!pick) continue
@@ -392,6 +410,21 @@ export class SessionManager extends EventEmitter {
       this._offsets.set(file, end)
     } catch { /* unreadable */ }
     return msgs.reverse()
+  }
+
+  /** The whole text of one message whose `text` was cut, or null when it's gone. */
+  async fullMessage(file: string, id: string): Promise<string | null> {
+    if (!underProjects(file) || !id) return null
+    let text: string | null = null
+    try {
+      await readLinesBackward(file, (line) => {
+        if (!line.includes(id)) return true
+        try { if ((JSON.parse(line) as { uuid?: unknown }).uuid !== id) return true } catch { return true }
+        text = parseLine(line, true)?.text ?? null
+        return false
+      })
+    } catch { /* unreadable */ }
+    return text
   }
 
   /** Start tailing a transcript; emits `data` {file, msgs} as lines are appended. */
@@ -455,7 +488,7 @@ export class SessionManager extends EventEmitter {
         return
       }
       const firstNl = from > known ? buf.indexOf(10) : -1
-      msgs = buf.toString('utf8', firstNl + 1, lastNl + 1).split('\n').map(parseLine).filter((m): m is SessionMsg => !!m && !!m.text)
+      msgs = buf.toString('utf8', firstNl + 1, lastNl + 1).split('\n').map((l) => parseLine(l)).filter((m): m is SessionMsg => !!m && !!m.text)
       if (!this._watchers.has(file)) return // closed meanwhile
       this._offsets.set(file, from + lastNl + 1)
     } finally { await fh.close() }

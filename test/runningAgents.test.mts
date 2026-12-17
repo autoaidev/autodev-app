@@ -267,3 +267,43 @@ test('within: a slow source gives up with the fallback, never rejects', async ()
   assert.deepEqual(await within(Promise.reject(new Error('x')), 20, ['f']), ['f'])
   assert.deepEqual(await within(Promise.resolve([1]), 20, []), [1])
 })
+
+// ── which conversation a Claude process has open ──
+const { claudeSessionRecord, agentStillIn, scanProc: scan2, parseWindowsProcesses: win } = await import('../src/main/runningAgents.ts')
+
+test('claudeSessionRecord: only when the record is certainly this process’s', () => {
+  const rec = (o: object = {}): string => JSON.stringify({ pid: 7, sessionId: 'abc', procStart: '1815', startedAt: 10_500, ...o })
+  assert.deepEqual(claudeSessionRecord(rec(), { pid: 7, startTicks: 1815 }), { sessionId: 'abc' })
+  assert.equal(claudeSessionRecord(rec(), { pid: 7, startTicks: 999 }), null, 'a reused process number')
+  assert.equal(claudeSessionRecord(rec({ pid: 8 }), { pid: 7, startTicks: 1815 }), null)
+  assert.equal(claudeSessionRecord('{half', { pid: 7, startTicks: 1815 }), null)
+  assert.deepEqual(claudeSessionRecord(rec(), { pid: 7, startedAt: 10_000 }), { sessionId: 'abc' }, 'clock time elsewhere')
+  assert.equal(claudeSessionRecord(rec(), { pid: 7, startedAt: 900_000 }), null)
+  assert.equal(claudeSessionRecord(rec(), { pid: 7 }), null)
+})
+
+test('npm’s `claude.exe` program name is seen on Linux', async () => {
+  const files: Record<string, string> = { '/proc/stat': 'btime 1\n', '/proc/10/comm': 'claude.exe\n', '/proc/10/cmdline': 'claude\0', '/proc/10/stat': '10 (claude.exe) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 500 0' }
+  const list = await scan2({ readdir: async () => ['10'], readFile: async (p) => { if (p in files) return files[p]; throw new Error('x') }, readlink: async () => '/code' }, { selfPid: 1, isExcludedCwd: () => false })
+  assert.deepEqual(list.map((x) => x.cwd), ['/code'])
+})
+
+test('macOS: a process number taken over by another program is not the session any more', async () => {
+  const line = (cmd: string, at = 'Thu Dec 17 10:00:00 2026'): string => `  7     1   501 ${at} ${cmd}`
+  const started = Date.parse('Dec 17 10:00:00 2026')
+  const look = (text: string, at?: number) => agentStillIn(7, '/code', at, 'darwin', undefined as any, async () => text)
+  assert.equal(await look(line('claude --resume x'), started), true)
+  assert.equal(await look(line('/usr/bin/vim'), started), false)
+  assert.equal(await look(line('claude', 'Thu Dec 17 11:00:00 2026'), started), false, 'a later one')
+  assert.equal(await look('', started), false)
+})
+
+test('Windows: what AutoDev started is told apart by its parents', () => {
+  const list = win(JSON.stringify([
+    { ProcessId: 5, ParentProcessId: 1, CommandLine: 'AutoDev.exe' },
+    { ProcessId: 6, ParentProcessId: 5, CommandLine: 'node C:\\x\\autodev.js start C:\\o' },
+    { ProcessId: 7, ParentProcessId: 6, CommandLine: 'claude.exe', CreationDate: '/Date(1797501048079)/' },
+    { ProcessId: 8, ParentProcessId: 1, CommandLine: 'claude.exe' }
+  ]), 5)!
+  assert.deepEqual(list.map((x) => [x.pid, !!x.owned, x.startedAt]), [[7, true, 1797501048079], [8, false, undefined]])
+})

@@ -54,9 +54,11 @@ function deps(dir: string, over: Record<string, unknown> = {}): any {
   const d: any = {
     dir, key: KEY, officeUrl: OFFICE, knownServer: NAME, saved: undefined,
     binding: { attachedFolder: true, serverBaseUrl: 'https://office.test', serverApiKey: KEY, webhookSlug: 'ceo', wsUrl: `wss://office.test/ws?token=${KEY}` },
-    operateEntry: { command: '/home/u/.autodev/bin/autodev', args: ['mcp-operate', dir] },
+    operateEntry: { command: '/home/u/.autodev/bin/autodev', args: ['mcp-operate', dir, '--no-worker'] },
+    live: true,
     confirmPrivate: CF.ensureAutodevExcluded,
     tryStart: async () => null,
+    beforeKeyStored: () => {},
     remember: (s: any) => { d.saved = s.saved ?? undefined; d.told = s },
     ...over
   }
@@ -133,18 +135,68 @@ test('failure half way puts everything back', async () => {
   assert.deepEqual(settings(dir), { provider: 'claude-cli' })
 })
 
-test('changed by someone else while the new connection was checked → left alone', async () => {
+test('an edit the user makes while the new connection is checked is kept, success or not', async () => {
+  const mine = COMMENTED.replace('"my-db": {', '"added-just-now": { "command": "x" },\n    "my-db": {')
+  for (const outcome of [null, 'no such file']) {
+    const dir = folder()
+    const r = await SW.switchToOperate(deps(dir, { tryStart: async () => {
+      fs.writeFileSync(path.join(dir, '.mcp.json'), mine)
+      const f = path.join(dir, '.autodev', 'settings.json')
+      fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), theirs: 1 }))
+      return outcome
+    } }))
+    if (outcome) { assert.ok('error' in r); assert.equal(mcp(dir), mine); assert.deepEqual(settings(dir), { theirs: 1 }) }
+    else { assert.ok(r.ok); assert.ok(mcp(dir).includes('added-just-now')); assert.equal(settings(dir).theirs, 1) }
+  }
+})
+
+test('its entry changed by someone else meanwhile → their file stays exactly as they left it', async () => {
   const dir = folder()
   const other = COMMENTED.replace(KEY, 'agt_SOMEONE')
   const r = await SW.switchToOperate(deps(dir, { tryStart: async () => { fs.writeFileSync(path.join(dir, '.mcp.json'), other); return null } }))
   assert.ok('error' in r)
+  assert.equal(mcp(dir), other)
+  assert.equal(fs.existsSync(path.join(dir, '.autodev')), false)
+})
+
+test('going back fails at the end → the entry and the key are put back, nothing else', async () => {
+  const dir = folder()
+  const d = deps(dir)
+  await SW.switchToOperate(d)
+  const text = mcp(dir), s = settings(dir)
+  const r = await SW.switchToHttp({ ...d, remember: () => { throw new Error('disk full') } })
+  assert.match(r.error, /Nothing was changed/)
+  assert.equal(mcp(dir), text)
+  assert.deepEqual(settings(dir), s)
+})
+
+test('the folder is on record before the key is written, also when only the key is renewed', async () => {
+  const dir = folder()
+  const d = deps(dir)
+  const calls: string[] = []
+  d.beforeKeyStored = () => calls.push(String(settings(dir)?.serverApiKey))
+  await SW.switchToOperate(d)
+  await SW.switchToOperate({ ...d, key: 'agt_NEW', binding: { serverApiKey: 'agt_NEW' } })
+  assert.deepEqual(calls, ['undefined', KEY])
+  const no = folder()
+  const r = await SW.switchToOperate(deps(no, { beforeKeyStored: () => { throw new Error('can’t note it') } }))
+  assert.ok('error' in r)
+  assert.equal(fs.existsSync(path.join(no, '.autodev')), false, 'then no key is written')
+})
+
+test('a settings.json others could read is closed when the key goes in', async () => {
+  const dir = folder()
+  fs.mkdirSync(path.join(dir, '.autodev'))
+  fs.writeFileSync(path.join(dir, '.autodev', 'settings.json'), '{"provider":"claude-cli"}', { mode: 0o644 })
+  await SW.switchToOperate(deps(dir))
+  assert.equal(fs.statSync(path.join(dir, '.autodev', 'settings.json')).mode & 0o777, 0o600)
 })
 
 test('tracked .mcp.json → not edited; the exact change is shown, without a key', async () => {
   const dir = folder({ repo: true, trackMcp: true })
   const r = await SW.switchToOperate(deps(dir))
   assert.equal(r.manual.server, NAME)
-  assert.deepEqual(JSON.parse(r.manual.entry), { command: '/home/u/.autodev/bin/autodev', args: ['mcp-operate', dir] })
+  assert.deepEqual(JSON.parse(r.manual.entry), { command: '/home/u/.autodev/bin/autodev', args: ['mcp-operate', dir, '--no-worker'] })
   assert.match(r.manual.why, /git tracks/)
   assert.equal(mcp(dir), COMMENTED)
   noKey(r)
@@ -222,16 +274,17 @@ test('detach / sign-out: the switched entry stays, its key goes, and the user is
 // ── end to end: the real launcher + bundled CLI against a fake office ──
 let BASE = ''
 const asked: string[] = []
+let liveKey = KEY
 const server = http.createServer((req, res) => {
   let body = ''
   req.on('data', (c) => { body += c })
   req.on('end', () => {
     const p = new URL(req.url ?? '/', 'http://x').pathname
     const send = (code: number, o: unknown): void => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)) }
-    if (p.endsWith('/credentials')) return send(200, { data: { apiKey: KEY, slug: 'claude-ceo-f38e3' } })
+    if (p.endsWith('/credentials')) return send(200, { data: { apiKey: liveKey, slug: 'claude-ceo-f38e3' } })
     if (p === '/api/office-mcp') {
       const m = JSON.parse(body)
-      asked.push(`${m.method} ${req.headers.authorization === `Bearer ${KEY}` ? 'as the character' : 'unauthorized'}`)
+      asked.push(`${m.method} ${req.headers.authorization === `Bearer ${liveKey}` ? 'as the character' : 'unauthorized'}`)
       return send(200, { jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'x', version: '1' } } })
     }
     send(404, {})
@@ -240,12 +293,90 @@ const server = http.createServer((req, res) => {
 before(async () => { await new Promise<void>((r) => server.listen(0, '127.0.0.1', r)); BASE = `http://127.0.0.1:${(server.address() as any).port}` })
 after(() => server.close())
 
+const CLI_191 = path.resolve(import.meta.dirname, '..', 'node_modules', 'autodev-cli', 'bin', 'autodev.js')
+/** A CLI that knows --no-worker: a real one when AUTODEV_TEST_NEW_CLI names it, else the
+ *  installed one with the flag added to its help and taken out of its arguments. What the
+ *  flag does inside the bridge is tested in autodev-cli (test/noWorker.smoke.mjs). */
+function newerCli(): string {
+  if (process.env.AUTODEV_TEST_NEW_CLI) return process.env.AUTODEV_TEST_NEW_CLI
+  const f = path.join(base, 'newer-cli.mjs')
+  fs.writeFileSync(f, `import { spawn } from 'node:child_process'
+const a = process.argv.slice(2)
+if (a.includes('--help')) console.log('  --no-worker   off')
+else spawn(process.execPath, [${JSON.stringify(CLI_191)}, ...a.filter((x) => x !== '--no-worker')], { stdio: 'inherit' }).on('exit', (c) => process.exit(c ?? 1))
+`)
+  return f
+}
+
+/** An older CLI: no --no-worker in its help, and the flag refused. */
+function olderCli(): string {
+  const f = path.join(base, 'older-cli.mjs')
+  fs.writeFileSync(f, `console.log('  --no-socket   x')
+if (process.argv.includes('--no-worker')) process.exit(1)`)
+  return f
+}
+
+test('the bridge’s hidden Claude: an entry that starts one is found, and turned off', async () => {
+  const bare = (dir: string, ...flags: string[]): any => JSON.stringify({ mcpServers: { other: { command: 'x' }, [NAME]: { command: 'autodev', args: ['mcp-operate', dir, ...flags] } } }, null, 2)
+  const at = (flags: string[]): string => { const dir = folder({ repo: true }); fs.writeFileSync(path.join(dir, '.mcp.json'), bare(dir, ...flags)); fs.mkdirSync(path.join(dir, '.autodev')); fs.writeFileSync(path.join(dir, '.autodev', 'settings.json'), JSON.stringify({ serverApiKey: KEY })); return dir }
+  const dir = at([])
+  assert.deepEqual(SW.connectionState(dir, KEY, NAME), { kind: 'operate', server: NAME, worker: true })
+  const d = deps(dir, { saved: { server: NAME, text: '"old"' } })
+  assert.deepEqual(await SW.switchToOperate(d), { ok: true, state: { kind: 'operate', server: NAME } })
+  assert.deepEqual(JSON.parse(mcp(dir)).mcpServers, { other: { command: 'x' }, [NAME]: d.operateEntry })
+  assert.deepEqual(d.saved, { server: NAME, text: '"old"' }, 'the way back is kept')
+  // an older CLI: the hidden Claude still goes, together with the live connection
+  const old = at([])
+  const r = await SW.switchToOperate(deps(old, { live: false, operateEntry: { command: 'autodev', args: ['mcp-operate', old, '--no-socket'] } }))
+  assert.deepEqual(r, { ok: true, state: { kind: 'operate', server: NAME, polling: true } })
+  // nothing to do → nothing is touched
+  const same = at(['--no-worker']); const before = mcp(same)
+  assert.deepEqual(await SW.switchToOperate(deps(same, { tryStart: async () => { throw new Error('not needed') } })), { ok: true, state: { kind: 'operate', server: NAME } })
+  assert.equal(mcp(same), before)
+})
+
+test('a CLI that can’t turn the hidden Claude off: no switch, and nothing is written', async () => {
+  const dir = folder({ repo: true }); const before = mcp(dir)
+  const r = await SW.switchToOperate(deps(dir, { live: false }))
+  assert.match(r.error, /second, hidden Claude/)
+  assert.equal(mcp(dir), before)
+  assert.ok(!fs.existsSync(path.join(dir, '.autodev')))
+})
+
+test('through the app: an older CLI gets no switch and no worker; a newer one --no-worker', async () => {
+  const { PixelOfficeClient } = await importBundled('src/main/pixelOffice.ts')
+  const c = new PixelOfficeClient()
+  c.base = BASE; c._authed = true
+  const text = COMMENTED.split('https://office.test').join(BASE)
+  const entryOf = (dir: string, name: string): any => (EDIT.serversOf(EDIT.parseMcpText(mcp(dir)).root)[name] as any)
+  const bound = (id: string, o: { text?: string } = {}): string => {
+    const dir = folder({ repo: true, text: o.text })
+    CF.setCharacterFolder('team', { id, slug: `s${id}`, name: `S${id}` }, dir, { mode: 'session' })
+    return dir
+  }
+  process.env.AUTODEV_CLI_JS = olderCli()
+  const dir = bound('21', { text })
+  CF.recordCharacterConnection('team', '21', { mcpServer: NAME, mcpAdded: false })
+  assert.deepEqual(await c.officeConnection('team', '21'), { kind: 'http', server: NAME, noLive: 'cli' })
+  assert.match((await c.switchOfficeConnection('team', '21', 'operate')).error, /newer AutoDev CLI/)
+  assert.equal(mcp(dir), text)
+  // The entry AutoDev adds by itself when the folder has none is safe with it too.
+  const none = bound('22', { text: '{}' })
+  const added = await c.ensureAttachedOfficeConnection('team', '22', 's22', none, { key: KEY })
+  assert.equal(added.status, 'added')
+  assert.deepEqual(entryOf(none, added.server).args, ['mcp-operate', none, '--no-socket'])
+  // … and gets the live connection once the CLI can do it without the worker.
+  process.env.AUTODEV_CLI_JS = newerCli()
+  assert.equal((await c.ensureAttachedOfficeConnection('team', '22', 's22', none, { key: KEY })).status, 'updated')
+  assert.deepEqual(entryOf(none, added.server).args, ['mcp-operate', none, '--no-worker'])
+})
+
 test('end to end: the launcher really starts and signs in before the entry is replaced', async () => {
   const text = COMMENTED.split('https://office.test').join(BASE)
   const dir = folder({ text, repo: true })
   CF.setCharacterFolder('team', { id: '7', slug: 'claude-ceo-f38e3', name: 'Claude CEO' }, dir, { mode: 'session' })
   CF.recordCharacterConnection('team', '7', { mcpServer: NAME, mcpAdded: false })
-  process.env.AUTODEV_CLI_JS = path.resolve(import.meta.dirname, '..', 'node_modules', 'autodev-cli', 'bin', 'autodev.js')
+  process.env.AUTODEV_CLI_JS = newerCli()
   const { PixelOfficeClient } = await importBundled('src/main/pixelOffice.ts')
   const c = new PixelOfficeClient()
   c.base = BASE; c._authed = true
@@ -254,32 +385,64 @@ test('end to end: the launcher really starts and signs in before the entry is re
   assert.deepEqual(r, { ok: true, state: { kind: 'operate', server: NAME } })
   assert.ok(asked.includes('initialize as the character'), asked.join())
   const e = EDIT.serversOf(EDIT.parseMcpText(mcp(dir)).root)[NAME] as any
-  assert.deepEqual(e, { command: path.join(process.env.HOME!, '.autodev', 'bin', 'autodev'), args: ['mcp-operate', dir] })
+  assert.deepEqual(e, { command: path.join(process.env.HOME!, '.autodev', 'bin', 'autodev'), args: ['mcp-operate', dir, '--no-worker'] })
   const saved = CF.characterFolderFor('team', '7', '')!
   assert.equal(saved.mcpAdded, false, 'still the user’s entry')
   assert.ok(saved.savedEntry)
   assert.ok(!fs.readFileSync(CF.characterFoldersPath(), 'utf8').includes(KEY))
   assert.deepEqual(await c.switchOfficeConnection('team', '7', 'http'), { ok: true, state: { kind: 'http', server: NAME } })
   assert.equal(mcp(dir), text)
+  // sign out → in → "Store the new key" → sign out: the key must be gone again
+  await c.switchOfficeConnection('team', '7', 'operate')
+  c.logout()
+  assert.ok(!JSON.stringify(settings(dir)).includes(KEY))
+  c.base = BASE; c._authed = true
+  assert.equal((await c.officeConnection('team', '7')).keyStale, true)
+  const renewed = KEY + '_RENEWED'
+  liveKey = renewed
+  assert.equal((await c.switchOfficeConnection('team', '7', 'operate')).ok, true)
+  assert.equal(settings(dir).serverApiKey, renewed)
+  assert.equal(CF.characterFolderFor('team', '7', '')!.keyHash, EDIT.keyHash(renewed))
+  c.logout()
+  assert.ok(!JSON.stringify(settings(dir)).includes('agt_'), 'sign-out took the renewed key out')
+  liveKey = KEY; c.base = BASE; c._authed = true
+  fs.writeFileSync(path.join(dir, '.mcp.json'), text)
   // a launcher that can't start leaves the working entry alone
   process.env.AUTODEV_CLI_JS = path.join(base, 'broken.js')
-  fs.writeFileSync(process.env.AUTODEV_CLI_JS, 'console.error("boom"); process.exit(3)')
+  fs.writeFileSync(process.env.AUTODEV_CLI_JS, 'if (process.argv.includes("--help")) console.log("  --no-worker  off"); else { console.error("boom"); process.exit(3) }')
   const bad = await c.switchOfficeConnection('team', '7', 'operate')
   assert.match(bad.error, /didn’t start \(boom\)/)
   assert.equal(mcp(dir), text)
   assert.ok(!JSON.stringify(settings(dir) ?? {}).includes(KEY))
 })
 
-test('the control: which type is in use, the other one to pick, and no promise to wake', async () => {
+test('the control: which type is in use, what it can be switched to, and what is said', async () => {
   ;(globalThis as any).window ??= { api: {}, addEventListener() {}, removeEventListener() {} }
   const ui = await importBundled('test/_office.entry.tsx')
   const h = ui.connection({ kind: 'http', server: NAME })
   assert.match(h, /Now: <strong>Plain http/)
-  assert.match(h, /Switch to a live connection/)
-  assert.match(h, /doesn’t wake an idle session/)
+  assert.match(h, /Switch to the AutoDev CLI/)
+  assert.match(h, /file browser, git and remote desktop.*needs the AutoDev CLI/)
+  assert.match(h, /don’t count on an office message waking an idle session/, 'an office that doesn’t say: cautious')
+  // When a message is read is only said from the office's own answer, for either type.
+  for (const kind of ['http', 'operate']) {
+    assert.match(ui.connection({ kind, server: NAME }, 'wake'), /session is woken for an office message, with either connection/)
+    assert.match(ui.connection({ kind, server: NAME }, 'check'), /next time it checks the office/)
+    assert.match(ui.connection({ kind, server: NAME }, 'offline'), /offline in the office/)
+    assert.match(ui.connection({ kind, server: NAME }, 'loop'), /as they arrive/)
+  }
+  const { taskHelp } = await importBundled('src/renderer/src/components/office/connectionCopy.ts')
+  assert.match(taskHelp({ name: 'A' }, 'VS Code'), /next time A checks its office tasks.*type in VS Code/)
+  assert.match(taskHelp({ name: 'A', reach: 'wake' }), /A’s session is woken to read it/)
   const o = ui.connection({ kind: 'operate', server: NAME })
-  assert.match(o, /Now: <strong>Live connection/)
+  assert.match(o, /Now: <strong>AutoDev CLI/)
   assert.match(o, /Switch back to plain http/)
+  // A CLI that can't do it safely: no button, and the reason.
+  const blocked = ui.connection({ kind: 'http', server: NAME, noLive: 'cli' })
+  assert.doesNotMatch(blocked, /<button/)
+  assert.match(blocked, /second, hidden Claude.*needs a newer AutoDev CLI/)
+  assert.match(ui.connection({ kind: 'operate', server: NAME, worker: true }), /also starts a second, hidden Claude.*Turn the hidden Claude off/s)
+  assert.match(ui.connection({ kind: 'operate', server: NAME, polling: true }), /without a live connection.*Switch to the AutoDev CLI.*Switch back to plain http/s)
   assert.doesNotMatch(ui.connection({ kind: 'operate', server: NAME, ownKey: true }), /<button/)
   assert.match(ui.manual({ file: '/x/.mcp.json', server: NAME, entry: '{"a":1}', why: 'git tracks your .mcp.json' }), /Git tracks your \.mcp\.json, so AutoDev doesn’t edit it/)
   const { reloadStep } = await importBundled('src/renderer/src/components/office/connectionCopy.ts')

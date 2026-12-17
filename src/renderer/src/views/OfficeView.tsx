@@ -737,7 +737,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     setActionErr(''); setOperatingId(rid)
     try {
       // Run by the user's own session, and none is running: carry on its conversation.
-      const r = a.ownSession?.setUp ? await termRegistry.connectOwnSession(a.officeSlug, a) : await termRegistry.operate(a.officeSlug, a)
+      let r = a.ownSession?.setUp ? await termRegistry.connectOwnSession(a.officeSlug, a) : await termRegistry.operate(a.officeSlug, a, { separate: opts?.separate === true })
+      if ('ask' in r) {
+        if (!(await window.api.confirmDialog(`Connect ${a.name} here?`, r.ask))) return
+        r = await termRegistry.connectOwnSession(a.officeSlug, a, { evenIfRecent: true }) // checks again
+        if ('ask' in r) return
+      }
       if ('readOnly' in r) {
         openSessionTab(a, r)
         void officeService.refresh()
@@ -880,6 +885,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         g.name,
         r.agents.map((s) => ({ agentId: s.agentId, name: s.name, path: s.path, provider: s.provider }))
       )
+      const refused = (r.skipped ?? []).filter((s) => s.refused)
+      if (refused.length) setActionErr(`${refused.map((s) => s.name).join(', ')}: ${refused[0].reason}`)
       void officeService.refresh()
     } catch (e) {
       const msg = String((e as Error)?.message ?? e)

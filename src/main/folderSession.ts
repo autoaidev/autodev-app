@@ -24,7 +24,11 @@ export const TAIL_MAX = 24 * 1024 * 1024
 /** A single line longer than this (a pasted file / image) is skipped, not kept. */
 export const LINE_MAX = 4 * 1024 * 1024
 
-export interface TailOpts { step?: number; maxBytes?: number; maxLine?: number }
+export interface TailOpts {
+  step?: number; maxBytes?: number; maxLine?: number
+  /** A line longer than maxLine was passed over. */
+  onSkip?: () => void
+}
 
 /**
  * Visit a file's lines newest-first until `visit` returns false, the start of the
@@ -54,6 +58,7 @@ export async function readLinesBackward(
       const skip = tooLong || head.length + carryLen > maxLine
       const line = skip ? '' : Buffer.concat([head, ...carry.slice().reverse()]).toString('utf8')
       carry = []; carryLen = 0; tooLong = false
+      if (skip) opts.onSkip?.()
       return skip || !line.trim() ? true : visit(line)
     }
     while (pos > 0 && bytesRead < maxBytes) {
@@ -159,7 +164,8 @@ export function entryLeavesTurnOpen(o: Record<string, unknown>): boolean {
   return !/^\s*(\[Request interrupted|<local-command|<command-name>)/.test(text)
 }
 
-/** How much of a transcript's end / start is read to identify it. */
+/** How much of a transcript's end / start is read to identify it — the end further back
+ *  when one long line fills it and no message was seen yet. */
 const FACTS_TAIL = 1024 * 1024
 const FACTS_HEAD = 256 * 1024
 /** Only this many of a folder's most recently written transcripts are looked into. */
@@ -191,7 +197,7 @@ export class FolderSessions {
     files.sort((a, b) => b.mtimeMs - a.mtimeMs)
     const out: FolderSessionCandidate[] = []
     for (const f of files.slice(0, MAX_LOOKED_INTO)) {
-      const facts = await this._claudeFacts(f.file, f.dir, `${f.size}:${f.mtimeMs}`)
+      const facts = await this._claudeFacts(f.file, f.dir, `${f.size}:${f.mtimeMs}`, f.mtimeMs)
       if (!facts || !wanted.some((w) => pathKey(w) === pathKey(facts.cwd))) continue
       out.push({
         id: f.id, provider: 'claude', file: f.file, cwd: facts.cwd, title: facts.title,
@@ -221,7 +227,7 @@ export class FolderSessions {
   }
 
   /** The folder a transcript was started in, its last message's time and its title. */
-  private async _claudeFacts(file: string, projectDir: string, sig: string): Promise<ClaudeFacts | null> {
+  private async _claudeFacts(file: string, projectDir: string, sig: string, mtimeMs: number): Promise<ClaudeFacts | null> {
     const hit = this._facts.get(file)
     if (hit && hit.sig === sig) return hit.facts
     // Claude `cd`s around, so later lines can carry other folders: the one it was
@@ -250,11 +256,22 @@ export class FolderSessions {
     const started = (): string | undefined => [...cwds].find((c) => projectDirMatches(projectDir, c))
     let facts: ClaudeFacts | null = null
     try {
+      let seen = 0
       await readLinesBackward(file, (line) => {
         read(line)
-        return !(custom && lastMessageAt && scripted !== undefined && started())
-      }, { step: 256 * 1024, maxBytes: FACTS_TAIL, maxLine: FACTS_TAIL })
-      if (!started() || !lastMessageAt) for (const line of await headLines(file, FACTS_HEAD)) read(line)
+        seen += line.length
+        return !(lastMessageAt && started() && (seen > FACTS_TAIL || (custom && scripted !== undefined)))
+      }, {
+        step: 256 * 1024,
+        // Too long to look into, and newer than any message seen: it is (about) the last write.
+        onSkip: () => { seen += LINE_MAX; lastMessageAt ||= mtimeMs }
+      })
+      // The start says where it was started, never when it was last used.
+      if (!started()) {
+        const at = lastMessageAt
+        for (const line of await headLines(file, FACTS_HEAD)) read(line)
+        lastMessageAt = at
+      }
       const cwd = started()
       if (cwd && lastMessageAt) facts = { cwd, lastMessageAt, title: custom || ai, scripted: scripted === true, inTurn: inTurn === true }
     } catch { /* unreadable */ }

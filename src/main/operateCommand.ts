@@ -145,7 +145,8 @@ export function buildLoopOperateCommand(
   return opts.electronRunAsNode ? `ELECTRON_RUN_AS_NODE=1 ${core}` : core
 }
 
-export function buildOperateCommand(provider: string, hasResumableGrokSession: boolean): string {
+/** `fresh` = a new conversation: the folder's last one is (or may be) the user's. */
+export function buildOperateCommand(provider: string, hasResumableGrokSession: boolean, fresh = false): string {
   const p = String(provider ?? '').toLowerCase()
   const kick = `'${OPERATE_KICK_PROMPT}'`
   // grok-acp (and any ACP/loop provider) is NOT a TUI — it must NEVER get the grok
@@ -156,12 +157,12 @@ export function buildOperateCommand(provider: string, hasResumableGrokSession: b
   }
   if (p.startsWith('grok')) {
     // POSITIONAL [PROMPT] keeps the TUI interactive (NOT `-p/--single`, which exits).
-    const base = hasResumableGrokSession ? 'grok --continue --always-approve' : 'grok --always-approve'
+    const base = hasResumableGrokSession && !fresh ? 'grok --continue --always-approve' : 'grok --always-approve'
     return `${base} ${kick}`
   }
   if (p.startsWith('claude') || p === '') {
     // POSITIONAL [prompt] keeps the session interactive (NOT `-p/--print`, which exits).
-    return `claude --continue ${kick}`
+    return fresh ? `claude ${kick}` : `claude --continue ${kick}`
   }
   if (p.startsWith('opencode')) {
     // The default TUI command's own --prompt option (NOT `opencode run`, which is headless).
@@ -171,7 +172,7 @@ export function buildOperateCommand(provider: string, hasResumableGrokSession: b
     // `-i/--interactive <prompt>` = interactive + initial prompt (NOT `-p/--prompt`, which exits).
     return `copilot -i ${kick}`
   }
-  return `claude --continue ${kick}`
+  return fresh ? `claude ${kick}` : `claude --continue ${kick}`
 }
 
 /**

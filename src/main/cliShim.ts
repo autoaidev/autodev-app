@@ -10,7 +10,7 @@
  */
 import * as nodePath from 'path'
 import { homedir } from 'os'
-import { spawn } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync } from 'fs'
 
 export function cliShimPath(home: string = homedir(), win = process.platform === 'win32'): string {
@@ -41,10 +41,45 @@ export function installCliShim(o: { node: string; cliJs: string; electronRunAsNo
   return file
 }
 
+/**
+ * What keeps the bridge from starting a Claude of its own. By default `mcp-operate` runs
+ * one for every office task and message, in the folder and with permissions bypassed;
+ * where the user runs their own session that is a second Claude on the same files.
+ *   --no-worker  off, and the live office connection stays (CLIs after 1.9.1)
+ *   --no-socket  no live connection, and without one there is no worker (any CLI)
+ */
+export type WorkerOff = '--no-worker' | '--no-socket'
+
 /** The key-less office MCP entry for an attached folder: the bridge reads the key
  *  from `<dir>/.autodev/settings.json` (git-excluded) at runtime. */
-export function keylessOfficeEntry(shim: string, dir: string): Record<string, unknown> {
-  return { command: shim, args: ['mcp-operate', dir] }
+export function keylessOfficeEntry(shim: string, dir: string, off?: WorkerOff): Record<string, unknown> {
+  return { command: shim, args: ['mcp-operate', dir, ...(off ? [off] : [])] }
+}
+
+function cliEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env }
+  for (const k of Object.keys(env)) if (k.startsWith('AUTODEV_') || k === 'ELECTRON_RUN_AS_NODE') delete env[k]
+  return env
+}
+
+const noWorker = new Map<string, Promise<boolean>>()
+
+/** Can the CLI behind the launcher hold the live connection without that Claude? Asks the
+ *  CLI itself (an older one refuses the flag). No answer = no, and it is asked again. */
+export function canTurnWorkerOff(shim: string, cliJs: string, timeoutMs = 20_000): Promise<boolean> {
+  let key = cliJs
+  try { key += readFileSync(nodePath.join(nodePath.dirname(cliJs), '..', 'package.json'), 'utf8') } catch { /* the path alone then */ }
+  const known = noWorker.get(key)
+  if (known) return known
+  const p = new Promise<boolean>((done) => {
+    const win = process.platform === 'win32'
+    execFile(win ? `"${shim}"` : shim, ['mcp-operate', '--help'], { env: cliEnv(), shell: win, windowsHide: true, timeout: timeoutMs }, (e, out) => {
+      if (e) noWorker.delete(key)
+      done(!e && /^\s+--no-worker\s/m.test(String(out)))
+    })
+  })
+  noWorker.set(key, p)
+  return p
 }
 
 /**
@@ -52,12 +87,11 @@ export function keylessOfficeEntry(shim: string, dir: string): Record<string, un
  * the office's answer to `initialize`. Null = it works; else why not. Runs without the
  * presence socket (it must not look like a session), and is ended right after.
  */
-export function tryOfficeBridge(shim: string, dir: string, timeoutMs = 25_000): Promise<string | null> {
+export function tryOfficeBridge(shim: string, dir: string, off?: WorkerOff, timeoutMs = 25_000): Promise<string | null> {
   return new Promise((done) => {
     const win = process.platform === 'win32'
-    const env = { ...process.env }
-    for (const k of Object.keys(env)) if (k.startsWith('AUTODEV_') || k === 'ELECTRON_RUN_AS_NODE') delete env[k]
-    const child = spawn(win ? `"${shim}"` : shim, ['mcp-operate', win ? `"${dir}"` : dir, '--no-socket'], { cwd: dir, env, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    const flags = [...new Set(['--no-socket', ...(off ? [off] : [])])]
+    const child = spawn(win ? `"${shim}"` : shim, ['mcp-operate', win ? `"${dir}"` : dir, ...flags], { cwd: dir, env: cliEnv(), shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     let out = ''
     let err = ''
     let over = false

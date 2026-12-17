@@ -16,11 +16,11 @@ import { markGrokFolderTrusted } from './grokTrust'
 import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedOperateCommand } from './operateCommand'
 import { isOfficeAgentPresent } from './officePresence'
-import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence } from './ownSessionPresence'
+import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type ReportResult, type SessionReport } from './ownSessionPresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection } from './mcpJsonEdit'
-import { installCliShim, keylessOfficeEntry, tryOfficeBridge } from './cliShim'
+import { canTurnWorkerOff, installCliShim, keylessOfficeEntry, tryOfficeBridge, type WorkerOff } from './cliShim'
 import { connectionState, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -84,6 +84,9 @@ async function fetchRetry(url: string, init: RequestInit = {}, ms = 12_000, trie
  * it's expired the user just logs in again.
  */
 
+/** Why a loop wasn't started in a folder whose conversation the user has (or may have) open. */
+export const LOOP_WOULD_JOIN = 'Not started: your own session is open in this folder, or AutoDev couldn’t rule that out, and this runner would continue the same conversation. Close that session first, or choose an interactive runner (TUI) for a separate one.'
+
 /** How old the view of the user's own sessions may be when a roster is read. */
 const OWN_SESSION_FRESH_MS = 3000
 
@@ -108,6 +111,10 @@ export interface OfficeAgent {
   isLeader?: boolean
   /** The character's role in the team (agents.role, e.g. "Backend engineer"). */
   role?: string
+  /** What happens to a message for it, as the office says (Agent::reach): a loop takes it,
+   *  its own session is woken, that session sees it at its next check, or it is offline.
+   *  Absent from offices that don't say. */
+  reach?: 'loop' | 'wake' | 'check' | 'offline'
   /** Set for a character run by the user's OWN session on this computer (attached
    *  folder): `online` / `status` then come from that session, not from the office.
    *  Also set (setUp: false) while the user's session runs in a character's default
@@ -686,7 +693,8 @@ export class PixelOfficeClient {
   // A sign-out whose workspace half is still owed (persisted: survives quit/crash).
   private readonly _logoutPending = join(app.getPath('userData'), 'logout-pending.json')
 
-  private recordProvisioned(dir: string): void {
+  /** Put a folder that gets an office key on record for sign-out. False = it isn't. */
+  private recordProvisioned(dir: string): boolean {
     try {
       let list: string[] = []
       try { const p = JSON.parse(readFileSync(this._manifest, 'utf8')); if (Array.isArray(p)) list = p.filter((x) => typeof x === 'string') } catch { /* none/invalid */ }
@@ -695,7 +703,8 @@ export class PixelOfficeClient {
         writeFileSync(this._manifest, JSON.stringify(list, null, 2), { mode: 0o600 })
         try { chmodSync(this._manifest, 0o600) } catch { /* best effort */ }
       }
-    } catch { /* best effort */ }
+      return true
+    } catch { return false }
   }
 
   /**
@@ -1392,7 +1401,8 @@ export class PixelOfficeClient {
         // office-bound local agents in main; the renderer IPC swaps it for its index.
         avatarUrl: await this.spriteDataUrl(avatarIndex),
         isLeader: a.isLeader === true,
-        role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined
+        role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined,
+        reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined
       }, this.ownSessions?.view(o.slug, String(a.id)) ?? null))
     }
     return { agents, wellFormed }
@@ -1466,18 +1476,22 @@ export class PixelOfficeClient {
     }
   }
 
-  /** Tell the office whether the user's own session that runs this character is
-   *  running here. Presence only: it delivers, acks and logs nothing (pixel-office
-   *  AgentController::sessionPresence). 'unsupported' = an older office server. */
-  async reportSessionPresence(agentId: string, body: { running: boolean; busy: boolean }): Promise<'ok' | 'unsupported'> {
+  /** Tell the office which of the user's own sessions run here, all in one request.
+   *  Presence only: it delivers, acks and logs nothing (pixel-office
+   *  SessionPresenceController). `app` tells two computers' reports apart. */
+  async reportSessionPresence(app: string, sessions: SessionReport[]): Promise<ReportResult | 'unsupported'> {
     if (!this._authed) throw new Error('Not connected to a pixel-office.')
     try {
-      await this.postJson(`/api/agents/${encodeURIComponent(agentId)}/session-presence`, body)
-      return 'ok'
+      return ((await this.postJson('/api/session-presence', { app, sessions }))?.data?.results ?? {}) as ReportResult
     } catch (e) {
       if (/→ (404|405)$/.test(String((e as Error)?.message ?? e))) return 'unsupported'
       throw e
     }
+  }
+
+  /** Whether the office's last known roster has this character. */
+  onRoster(officeSlug: string, agentId: string): boolean {
+    return !!this._lastGoodRoster.get(String(officeSlug).toLowerCase())?.agents.some((a) => String(a.id) === String(agentId))
   }
 
   /**
@@ -1958,10 +1972,10 @@ export class PixelOfficeClient {
    * treat grok as resumable when a `chat_history.jsonl` exists and is non-empty —
    * a first connect on a fresh scratch dir legitimately has no session → bare.
    */
-  private resolveOperateCommand(dir: string, provider: string): string {
+  private resolveOperateCommand(dir: string, provider: string, fresh = false): string {
     const hasResumableGrokSession =
       String(provider ?? '').toLowerCase().startsWith('grok') && this.newestGrokSession(dir) !== null
-    return buildOperateCommand(provider, hasResumableGrokSession)
+    return buildOperateCommand(provider, hasResumableGrokSession, fresh)
   }
 
   /**
@@ -1994,7 +2008,14 @@ export class PixelOfficeClient {
     return best?.id ?? null
   }
 
-  async operate(officeSlug: string, agentId: string, agentSlug: string, provider = ''): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string } | { error: string }> {
+  /** `separate`: the user chose an agent of its own next to their session → a new
+   *  conversation. `conversationInUse` is asked last, right before the command is handed
+   *  out, for a character in its default folder: true = the folder's conversation is open
+   *  in the user's session, or that can't be ruled out, so it must not be continued. */
+  async operate(
+    officeSlug: string, agentId: string, agentSlug: string, provider = '',
+    opts: { separate?: boolean; conversationInUse?: (dir: string, provider: string) => Promise<boolean> } = {}
+  ): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string } | { error: string }> {
     const refused = sessionOperateRefusal(officeSlug, agentId, agentSlug)
     if (refused) return { error: refused }
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
@@ -2079,6 +2100,8 @@ export class PixelOfficeClient {
         if (!cliJs) return { error: 'The bundled autodev CLI could not be located — reinstall the app or set AUTODEV_CLI_JS.' }
         const { cmd, baseEnv } = nodeRunner()
         const electronRunAsNode = !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE']
+        // A loop always carries on its folder's conversation; it can't be told not to.
+        if (!made.attached && await opts.conversationInUse?.(dir, provider)) return { error: LOOP_WOULD_JOIN }
         const command = buildLoopOperateCommand({ nodeCmd: cmd, cliJs, dir, provider: providerId, electronRunAsNode })
         dbg('operate: ACP loop wired', agentSlug || agentId, '→', url, 'cwd', dir, 'provider', providerId, 'cmd', command)
         return { ok: true, cwd: dir, mcpUrl: url, command }
@@ -2090,7 +2113,7 @@ export class PixelOfficeClient {
       // An attached folder is the user's: never resume THEIR latest claude/grok
       // session there; claude gets the character's office connection from the
       // local-only .autodev/office-mcp.json.
-      const command = made.attached ? attachedOperateCommand(buildOperateCommand(provider, false)) : this.resolveOperateCommand(dir, provider)
+      const command = made.attached ? attachedOperateCommand(buildOperateCommand(provider, false)) : this.resolveOperateCommand(dir, provider, opts.separate === true || await opts.conversationInUse?.(dir, provider) === true)
       // PRE-CHECK the provider binary is resolvable BEFORE handing the command to a
       // PTY — otherwise a missing CLI surfaces only as a cryptic node-pty "File not
       // found" (win32) or a silent shell "command not found". Surface a clear,
@@ -2171,14 +2194,16 @@ export class PixelOfficeClient {
         key = typeof creds.apiKey === 'string' ? creds.apiKey : ''
       }
       if (!key) return { error: 'The office didn’t return a key for this character.' }
-      const { cmd, baseEnv } = nodeRunner()
-      const shim = installCliShim({ node: cmd, cliJs: resolveCliJs() ?? '', electronRunAsNode: !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE'] })
+      const { shim, off } = await this.bridgeLauncher()
       const ours = characterFolderFor(officeSlug, agentId, agentSlug)
       // Synchronous from here on (no await) — the name is picked inside the write.
       const r = ensureCharacterConnection(dir, {
         slug: safeSeg(agentSlug || agentId),
         key,
-        entry: keylessOfficeEntry(shim, dir),
+        // Where the user runs the character themselves, the bridge never starts a Claude of
+        // its own: a CLI without a switch for that gets no live connection instead. With a
+        // loop, an older CLI keeps the plain entry (the loop does the tasks).
+        entry: keylessOfficeEntry(shim, dir, off === '--no-worker' || isSessionOperated(ours) ? off : undefined),
         ours: ours?.mcpAdded ? ours.mcpServer : null,
         writeMcpJson: ours?.connectSessions !== false
       })
@@ -2219,7 +2244,26 @@ export class PixelOfficeClient {
   /** How the character's entry in its folder's .mcp.json reaches the office. */
   async officeConnection(officeSlug: string, agentId: string): Promise<ConnectionState | { error: string }> {
     const c = await this._connectionOf(officeSlug, agentId)
-    return 'error' in c ? c : connectionState(c.entry.path, c.key, c.entry.mcpServer)
+    if ('error' in c) return c
+    return this.connectionShown(connectionState(c.entry.path, c.key, c.entry.mcpServer), c.entry, (await this.bridgeLauncher()).off)
+  }
+
+  /** What the control needs to know on top of the entry itself. */
+  private connectionShown(s: ConnectionState, entry: CharacterFolderEntry, off: WorkerOff): ConnectionState {
+    const { worker, ...rest } = s
+    return {
+      ...rest,
+      ...(worker && isSessionOperated(entry) ? { worker } : {}), // else the loop does the tasks
+      ...((s.kind === 'http' || s.polling) && off !== '--no-worker' ? { noLive: 'cli' as const } : {})
+    }
+  }
+
+  /** The stable launcher, and how ITS CLI is kept from starting a Claude of its own. */
+  private async bridgeLauncher(): Promise<{ shim: string; off: WorkerOff }> {
+    const { cmd, baseEnv } = nodeRunner()
+    const cliJs = resolveCliJs() ?? ''
+    const shim = installCliShim({ node: cmd, cliJs, electronRunAsNode: !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE'] })
+    return { shim, off: cliJs && await canTurnWorkerOff(shim, cliJs) ? '--no-worker' : '--no-socket' }
   }
 
   private readSettings(dir: string): Record<string, unknown> {
@@ -2231,27 +2275,25 @@ export class PixelOfficeClient {
     const c = await this._connectionOf(officeSlug, agentId)
     if ('error' in c) return c
     const dir = c.entry.path
-    const { cmd, baseEnv } = nodeRunner()
-    const cliJs = resolveCliJs()
-    if (to === 'operate' && !cliJs) return { error: 'The bundled autodev CLI could not be located, so nothing was changed.' }
-    const shim = installCliShim({ node: cmd, cliJs: cliJs ?? '', electronRunAsNode: !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE'] })
+    if (to === 'operate' && !resolveCliJs()) return { error: 'The bundled autodev CLI could not be located, so nothing was changed.' }
+    const { shim, off } = await this.bridgeLauncher()
     const d: SwitchDeps = {
       dir, key: c.key, officeUrl: c.url, saved: c.entry.savedEntry, knownServer: c.entry.mcpServer,
       binding: { ...attachedSettingsPatch(this.readSettings(dir), c.entry), ...c.binding },
-      operateEntry: keylessOfficeEntry(shim, dir),
+      operateEntry: keylessOfficeEntry(shim, dir, off),
+      live: off === '--no-worker',
       confirmPrivate: ensureAutodevExcluded,
-      tryStart: () => tryOfficeBridge(shim, dir),
-      remember: (s) => {
-        recordConnectionSwitch(officeSlug, agentId, { ...s, keyHash: keyHash(c.key) })
-        this.recordProvisioned(dir) // sign-out takes the key out of the folder
+      tryStart: () => tryOfficeBridge(shim, dir, off),
+      beforeKeyStored: () => {
+        // Sign-out takes the key out of the folders on record, recognised by its hash.
+        if (!this.recordProvisioned(dir)) throw new Error('AutoDev couldn’t note the folder for sign-out')
+        recordKeyStored(officeSlug, agentId, keyHash(c.key))
       },
+      remember: (s) => recordConnectionSwitch(officeSlug, agentId, { ...s, keyHash: keyHash(c.key) }),
       keepBinding: !isSessionOperated(c.entry)
     }
-    if (to === 'http') return switchToHttp(d)
-    const r = await switchToOperate(d)
-    // Edited by hand from here: the key is stored already, so sign-out must know the folder.
-    if ('manual' in r) this.recordProvisioned(dir)
-    return r
+    const r = await (to === 'http' ? switchToHttp(d) : switchToOperate(d))
+    return 'ok' in r ? { ok: true, state: this.connectionShown(r.state, c.entry, off) } : r
   }
 
   /**

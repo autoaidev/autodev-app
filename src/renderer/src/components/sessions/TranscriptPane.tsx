@@ -13,7 +13,8 @@ function initials(label: string): string {
 }
 
 /** One message. Memoised: a tail append re-renders (and re-parses) only new rows. */
-const Message = memo(function Message({ m, agent }: { m: SessionMsg; agent: string }): JSX.Element {
+const Message = memo(function Message({ m, agent, file }: { m: SessionMsg; agent: string; file: string }): JSX.Element {
+  if (m.more) return <LongMessage m={m} agent={agent} file={file} />
   if (m.role === 'tool') return <div className="sv-toolblock">{m.text}</div>
   const who = m.role === 'user' ? 'user' : m.role === 'system' ? 'sys' : 'asst'
   const author = m.role === 'user' ? 'you' : m.role === 'system' ? 'system' : agent
@@ -35,13 +36,45 @@ const Message = memo(function Message({ m, agent }: { m: SessionMsg; agent: stri
   )
 })
 
+/** A very long message: its start, and the rest on request. Plain text either way —
+ *  megabytes of markdown would stall the window. */
+export function LongMessage({ m, agent, file }: { m: SessionMsg; agent: string; file: string }): JSX.Element {
+  const [whole, setWhole] = useState<string | null>(null)
+  const [state, setState] = useState<'' | 'loading' | 'failed'>('')
+  const load = async (): Promise<void> => {
+    setState('loading')
+    const t = m.id ? await window.api.sessionMessage(file, m.id).catch(() => null) : null
+    if (t === null) { setState('failed'); return }
+    setWhole(t); setState('')
+  }
+  const who = m.role === 'user' ? 'user' : m.role === 'tool' ? 'sys' : 'asst'
+  return (
+    <div className={'sv-msg ' + who}>
+      <div className={'sv-av ' + who}>{m.role === 'user' ? 'YOU' : m.role === 'tool' ? '··' : initials(agent)}</div>
+      <div className="sv-bubble">
+        <div className="sv-msg-author">{m.role === 'user' ? 'you' : m.role === 'tool' ? 'tool' : agent}{m.ts ? ` · ${clock(m.ts)}` : ''}</div>
+        {whole ?? m.text}
+        {whole === null && (
+          <div style={{ marginTop: 8 }}>
+            … {(m.more ?? 0).toLocaleString('en-US')} more characters{' '}
+            {m.id && state !== 'failed' && <Button variant="secondary" size="sm" disabled={state === 'loading'} onClick={() => void load()}>{state === 'loading' ? 'Loading…' : 'Show all'}</Button>}
+            {state === 'failed' && <span role="status">(not in the transcript any more)</span>}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
  * The scrolling conversation, shared by the Sessions tab and an office character's
  * "your session" tab. Follows new messages only while the reader is at the bottom;
  * `resetKey` (the session) jumps back there.
  */
-export function TranscriptMessages({ msgs, agent, typing, resetKey, empty, lead }: {
+export function TranscriptMessages({ msgs, agent, file, typing, resetKey, empty, lead }: {
   msgs: SessionMsg[]
+  /** The transcript they come from ('' for stores without one). */
+  file: string
   /** Who the assistant is, for the author line + avatar. */
   agent: string
   typing?: boolean
@@ -71,7 +104,7 @@ export function TranscriptMessages({ msgs, agent, typing, resetKey, empty, lead 
       }}
     >
       {msgs.length === 0 ? <div className="sv-empty">{empty}</div> : lead}
-      {msgs.map((m) => <Message key={keyFor(m)} m={m} agent={agent} />)}
+      {msgs.map((m) => <Message key={keyFor(m)} m={m} agent={agent} file={file} />)}
       {typing && (
         <div className="sv-msg asst">
           <div className="sv-av asst">{initials(agent)}</div>
@@ -189,7 +222,7 @@ export function TranscriptPane({
 
       {connectSlot}
 
-      <TranscriptMessages msgs={msgs} agent={agent} typing={session.live} resetKey={session.id} empty="(empty transcript)" />
+      <TranscriptMessages msgs={msgs} agent={agent} file={session.file} typing={session.live} resetKey={session.id} empty="(empty transcript)" />
 
       <div className="sv-composer">
         <input

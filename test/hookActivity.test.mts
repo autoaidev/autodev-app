@@ -86,9 +86,17 @@ test('garbage / non-JSON lines are skipped, falling through to the freshness ver
   assert.equal(classifyHookActivity(tail, NOW, NOW), 'working')
 })
 
-test('an empty tail falls back to the freshness verdict (fresh → working, quiet → idle)', () => {
-  assert.equal(classifyHookActivity('', NOW, NOW), 'working')
-  assert.equal(classifyHookActivity('', NOW, NOW - (HOOK_IDLE_MS + 1_000)), 'idle')
+test('an empty hooks file is idle: nothing has run yet', () => {
+  assert.equal(classifyHookActivity('', NOW, NOW), 'idle')
+  assert.equal(classifyHookActivity('\n', NOW, NOW - (HOOK_IDLE_MS + 1_000)), 'idle')
+})
+
+test('what a killed loop left mid-turn says nothing about the one started after it', () => {
+  const at = (ms: number, name: string): string => JSON.stringify({ hook_event_name: name, timestamp: new Date(ms).toISOString() })
+  const left = at(NOW - 20_000, 'PreToolUse')
+  assert.equal(classifyHookActivity(left, NOW, NOW - 20_000), 'working', 'no start known: as before')
+  assert.equal(classifyHookActivity(left, NOW, NOW - 20_000, NOW - 5_000), 'idle')
+  assert.equal(classifyHookActivity(`${left}\n${at(NOW - 1000, 'UserPromptSubmit')}`, NOW, NOW - 1000, NOW - 5_000), 'working', 'its own work shows at once')
 })
 
 test('idle-polling only: newest lines are mcp__ poll hooks (fresh) → idle, NOT working', () => {

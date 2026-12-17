@@ -32,7 +32,8 @@ export class PtyManager extends EventEmitter {
    *  terminal. Returns ok or an error string. */
   spawn(
     id: string,
-    opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean }
+    opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean },
+    extraEnv: Record<string, string> = {}
   ): { ok: true } | { error: string } {
     if (this._ptys.has(id)) return { ok: true }
     // Cross-platform shell + argv (win32 cmd.exe vs unix bash) — see ptyShell.ts.
@@ -43,7 +44,7 @@ export class PtyManager extends EventEmitter {
         cols: opts.cols || 80,
         rows: opts.rows || 24,
         cwd: opts.cwd,
-        env: { ...process.env, TERM: 'xterm-256color', PATH: augmentPath(process.env.PATH) }
+        env: { ...process.env, ...extraEnv, TERM: 'xterm-256color', PATH: augmentPath(process.env.PATH) }
       })
       p.onData((data) => this.emit('data', { id, data }))
       p.onExit(({ exitCode }) => {

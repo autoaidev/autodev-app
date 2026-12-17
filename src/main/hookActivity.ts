@@ -84,7 +84,9 @@ export function eventAgeMs(ev: any, nowMs: number, mtimeMs: number): number {
   return nowMs - mtimeMs
 }
 
-export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: number): Activity {
+/** `sinceMs`: when the running loop started, if known. What an earlier one left in the
+ *  file (it may have been killed mid-turn) says nothing about this one. */
+export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: number, sinceMs?: number): Activity {
   const ageMs = nowMs - mtimeMs
   // Freshness verdict for a given AGE: fresh → working, quiet → idle (turn ended),
   // long-silent with work → stalled (a hang). STALE takes precedence over the idle
@@ -94,11 +96,14 @@ export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: n
   // Track whether we saw a HEARTBEAT: pure idle-POLLING (office-MCP wait/poll) or a
   // SessionStart/SessionStatus ping. These keep the file warm but are not work.
   let sawHeartbeat = false
+  let sawAny = false
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i]
     if (!raw) continue
     let ev: any
     try { ev = JSON.parse(raw) } catch { continue }
+    if (sinceMs !== undefined && nowMs - eventAgeMs(ev, nowMs, mtimeMs) < sinceMs) break
+    sawAny = true
     const name = ev.hook_event_name || ev.hook || ev.payload?.type || ev.type
     const et = ev.event_type || ev.event
     if (name === 'reauth_required' || et === 'reauth_required') return 'needs-auth'
@@ -131,6 +136,8 @@ export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: n
       return freshnessVerdict(evAge)
     }
   }
+  // Nothing happened yet: a new file, or nothing since this loop started.
+  if (!sawAny) return 'idle'
   // No decisive WORK event in the tail. If the only recent activity was heartbeats
   // (office-MCP polling or session pings), the agent is alive-but-idle — decay to
   // idle (stalled if long-silent), never 'working'. With no activity at all, fall

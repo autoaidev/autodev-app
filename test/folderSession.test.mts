@@ -80,6 +80,16 @@ test('the same conversation continued by a new process stays the same session', 
   assert.equal(pickFolderSession(after, before?.id)?.lastMessageAt, T0 + 60_000)
 })
 
+test('a last line of megabytes doesn’t make the conversation look old', async () => {
+  const home = tmp()
+  transcript(home, '/w/code', 'current', msg('user', '/w/code', T0 - 9e6) + msg('assistant', '/w/code', T0 + 60_000, 'x'.repeat(2_500_000)), T0 + 60_000)
+  transcript(home, '/w/code', 'older', msg('user', '/w/code', T0), T0)
+  // …even one too long to look into: then it is as new as the file
+  transcript(home, '/w/huge', 'current', msg('user', '/w/huge', T0 - 9e6) + msg('assistant', '/w/huge', T0 + 60_000, 'x'.repeat(5_000_000)), T0 + 60_000)
+  transcript(home, '/w/huge', 'older', msg('user', '/w/huge', T0), T0)
+  for (const dir of ['/w/code', '/w/huge']) assert.equal(pickFolderSession(await new FolderSessions({ home }).claude(dir), undefined)?.id, 'current', dir)
+})
+
 test('whether a turn is going on comes from the newest entry', async () => {
   const home = tmp()
   const said = (type: string, content: unknown, stop?: string): string => JSON.stringify({ type, cwd: '/w/code', timestamp: iso(T0), message: { content, ...(stop ? { stop_reason: stop } : {}) } }) + '\n'
@@ -162,7 +172,7 @@ test('a 1.2 GB transcript opens from its end only, and its tail streams complete
     mkdirSync(cwd)
     const f = transcript(home, cwd, 'big', msg('user', cwd, T0, 'the very first'))
     const fd = openSync(f, 'r+')
-    const huge = msg('user', cwd, T0 - 1, 'p'.repeat(300_000))
+    const huge = msg('user', cwd, T0 - 1, 'p'.repeat(19_999) + '👩‍👩‍👧'.repeat(1000), { uuid: 'long-one' })
     const tail = huge + Array.from({ length: 298 }, (_, i) => msg(i % 2 ? 'assistant' : 'user', cwd, T0 + i, `m${i}`)).join('')
       + JSON.stringify({ type: 'user', cwd, timestamp: iso(T0 + 600), message: { content: [{ type: 'tool_result', content: 'out' }] } }) + '\n'
       + JSON.stringify({ type: 'user', isMeta: true, cwd, timestamp: iso(T0 + 601), message: { content: 'injected' } }) + '\n'
@@ -181,7 +191,10 @@ test('a 1.2 GB transcript opens from its end only, and its tail streams complete
     const took = Date.now() - started
     assert.equal(msgs.length, 300)
     assert.deepEqual([msgs.at(-1).role, msgs.at(-2).text], ['tool', 'm297'], 'tool output is not shown as the user talking; injected text is left out')
-    assert.ok(msgs[0].text.length < 21_000 && /more characters/.test(msgs[0].text), 'a huge paste is cut for showing')
+    assert.equal(msgs[0].text, 'p'.repeat(19_999), 'cut between characters, never inside one')
+    assert.equal(msgs[0].more, 8000)
+    assert.equal(await sm.fullMessage(f, msgs[0].id), 'p'.repeat(19_999) + '👩‍👩‍👧'.repeat(1000), 'and whole on request')
+    assert.equal(await sm.fullMessage('/etc/passwd', 'x'), null)
     assert.ok(took < 3000, `took ${took} ms`)
     assert.ok(process.memoryUsage().rss - before < 200 * 1024 * 1024, 'never loads the file')
 

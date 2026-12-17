@@ -1,26 +1,35 @@
 // "Connect" on a character run by the user's own session while none is running.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { OwnSessionStarter, openVerdict, resumeCommand, knownPlace, type AgentProcess } from '../src/main/ownSessionStart.ts'
+import { RESTART_GAP_MS, OwnSessionStarter, openVerdict, resumeCommand, knownPlace, type AgentProcess } from '../src/main/ownSessionStart.ts'
 import { parseWindowsProcesses, scanProc, classifyAgentArgv } from '../src/main/runningAgents.ts'
 
 const ID = '0305b849-5bc3-46cb-968a-e30a8d15e8b1'
 const sameFolder = (a: string, b: string): boolean => a === b
-const proc = (o: Partial<AgentProcess> = {}): AgentProcess => ({ provider: 'claude', cwd: '/elsewhere', host: 'VS Code', argv: ['claude'], ...o })
+const proc = (o: Partial<AgentProcess> = {}): AgentProcess => ({ provider: 'claude', cwd: '/elsewhere', host: 'VS Code', argv: ['claude'], record: { sessionId: 'another' }, ...o })
 const verdict = (ps: AgentProcess[] | null, sessionId: string | undefined = ID) => openVerdict(ps, { folder: '/code', provider: 'claude', sessionId, sameFolder })
 
 test('is the conversation open anywhere?', () => {
   assert.deepEqual(verdict([]), { open: 'no' })
-  assert.deepEqual(verdict([proc(), proc({ provider: 'grok', cwd: '/code' })]), { open: 'no' }, 'other folders, other agents')
+  assert.deepEqual(verdict([proc(), proc({ provider: 'grok', cwd: '/code' })]), { open: 'no' }, 'it says it has another one open; another agent')
   assert.deepEqual(verdict([proc({ cwd: '/code' })]), { open: 'yes', place: 'VS Code' })
   assert.deepEqual(verdict([proc({ argv: ['claude', `--resume=${ID}`] })]), { open: 'yes', place: 'VS Code' }, 'by id, wherever it runs')
-  assert.deepEqual(verdict([proc({ cwd: '/code', oneShot: true, argv: ['claude', '-p', 'x'] })]), { open: 'no' })
+})
+
+test('opened from another folder (a worktree, a picker): found by Claude’s own record', () => {
+  assert.deepEqual(verdict([proc({ cwd: '/code-worktree', record: { sessionId: ID } })]), { open: 'yes', place: 'VS Code' })
+})
+
+test('a one-off `claude -p --continue` in the folder has it open too', () => {
+  assert.equal(verdict([proc({ cwd: '/code', argv: ['claude', '-p', '--continue', 'x'], oneShot: true } as any)]).open, 'yes')
 })
 
 test('can’t be told → unknown, never “no”', () => {
   assert.deepEqual(verdict(null), { open: 'unknown' })
-  assert.deepEqual(verdict([proc({ cwd: '' })]), { open: 'unknown' }, 'a session whose folder we can’t see')
-  assert.deepEqual(verdict([proc({ cwd: '', argv: ['claude', '--resume', 'adee2a32-138d-439f-851d-70fff30f8020'] })]), { open: 'no' }, 'it shows another conversation')
+  assert.deepEqual(verdict([proc({ record: undefined })]), { open: 'unknown' }, 'a Claude elsewhere without a trustworthy record')
+  assert.deepEqual(verdict([proc({ record: undefined, argv: ['claude', '--resume', 'adee2a32-138d-439f-851d-70fff30f8020'] })]), { open: 'unknown' }, 'it can have moved on since')
+  assert.deepEqual(openVerdict([proc({ provider: 'opencode' , record: undefined })], { folder: '/code', provider: 'opencode', sessionId: 'ses_1234567890abcdef', sameFolder }), { open: 'unknown' })
+  assert.deepEqual(openVerdict([proc({ record: undefined })], { folder: '/code', provider: 'claude', sameFolder }), { open: 'no' }, 'a new conversation collides with nothing')
 })
 
 test('a place is named only when known', () => {
@@ -39,9 +48,9 @@ test('the command: the last conversation, the user’s own settings, no extra fl
 })
 
 function rig(over: Record<string, any> = {}) {
-  const s: any = { now: 1e12, procs: [], checks: 0, here: false, id: ID, missing: null, ...over }
+  const s: any = { now: 1e12, writtenAt: undefined, lastSeen: undefined, procs: [], checks: 0, here: false, id: ID, missing: null, ...over }
   const starter = new OwnSessionStarter({
-    conversation: async () => ({ provider: 'claude', id: s.id }),
+    conversation: async () => ({ provider: 'claude', id: s.id, writtenAt: s.writtenAt }), lastSeen: () => s.lastSeen,
     processes: async () => { s.checks++; return typeof s.procs === 'function' ? s.procs() : s.procs },
     sameFolder, startedHere: () => s.here, missing: () => s.missing, now: () => s.now, sleep: async (ms) => { s.now += ms }
   })
@@ -124,4 +133,33 @@ test('Windows: command lines, or null when there is no list', () => {
   ]))!
   assert.deepEqual(list.map((p) => [p.pid, p.provider, p.host, p.argv?.[1]]), [[2, 'claude', 'VS Code', `--resume=${ID}`]])
   assert.equal(verdict(list as any).open, 'yes')
+})
+
+test('a moment after it was in use (VS Code restarting) → asks, and checks again after the yes', async () => {
+  for (const over of [{ lastSeen: 1e12 - 20_000 }, { writtenAt: 1e12 - 20_000 }]) {
+    const { s, starter } = rig(over)
+    const r: any = await starter.start('/code')
+    assert.match(r.ask, /in use a moment ago/)
+    assert.doesNotMatch(r.ask, /VS Code/)
+    assert.equal(starter.take('/code', `claude --resume ${ID}`), false, 'nothing may start yet')
+    s.procs = [proc({ cwd: '/code' })]
+    assert.equal((await starter.start('/code', undefined, { evenIfRecent: true }) as any).readOnly, true, 'it did come back')
+    s.procs = []
+    assert.equal((await starter.start('/code', undefined, { evenIfRecent: true }) as any).ok, true)
+  }
+  assert.equal((await rig({ lastSeen: 1e12 - RESTART_GAP_MS - 1, writtenAt: 1e12 - RESTART_GAP_MS - 1 }).starter.start('/code') as any).ok, true)
+  const own = rig({ writtenAt: 1e12 })
+  own.starter.closed('/code')
+  assert.equal((await own.starter.start('/code') as any).ok, true, 'what our own terminal just wrote is no reason to ask')
+})
+
+test('may an agent of ours continue a default folder’s conversation?', async () => {
+  const ask = async (over: object): Promise<string> => (await rig(over).starter.inUse('/code', 'claude')).open
+  assert.equal(await ask({}), 'no')
+  assert.equal(await ask({ procs: [proc({ cwd: '/code' })] }), 'yes')
+  assert.equal(await ask({ procs: [proc({ cwd: '/code', owned: true })] }), 'no', 'AutoDev’s own agent there is not the user')
+  assert.equal(await ask({ procs: [proc({ record: { sessionId: ID } })] }), 'yes', 'from another folder')
+  assert.equal(await ask({ procs: null }), 'unknown')
+  assert.equal(await ask({ procs: null, id: undefined }), 'no', 'there is nothing to continue')
+  assert.equal(await ask({ lastSeen: 1e12 - 1000 }), 'yes', 'in the gap of a restart')
 })

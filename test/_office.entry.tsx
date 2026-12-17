@@ -6,6 +6,7 @@ import { CharacterCard } from '../src/renderer/src/components/office/CharacterCa
 import { AgentTable } from '../src/renderer/src/components/office/AgentTable'
 import { ExistingSessionPanel, SessionPane } from '../src/renderer/src/components/office/SessionPane'
 import { ConnectionView, ManualSteps } from '../src/renderer/src/components/office/ConnectionControl'
+import { LongMessage } from '../src/renderer/src/components/sessions/TranscriptPane'
 import type { OfficeAgent } from '../src/renderer/src/components/office/officeTypes'
 
 const noop = (): void => {}
@@ -32,5 +33,6 @@ export const panel = (agent: OfficeAgent): string => html(<ExistingSessionPanel 
 export const pane = (agent: OfficeAgent, notice?: { open: 'yes' | 'unknown'; reason: string }): string => html(
   <SessionPane agent={agent} folder="/code" active={false} onSend={async () => ({ ok: true })} onConnect={noop} connecting={false} notice={notice} />
 )
-export const connection = (state: Parameters<typeof ConnectionView>[0]['state']): string => html(<ConnectionView name="Claude CEO" state={state} busy={false} onChange={noop} />)
+export const longMessage = (): string => html(<LongMessage m={{ role: 'user', text: 'start', more: 1234, id: 'u1' }} agent="Claude CEO" file="/x.jsonl" />)
+export const connection = (state: Parameters<typeof ConnectionView>[0]['state'], reach?: OfficeAgent['reach']): string => html(<ConnectionView agent={{ name: 'Claude CEO', reach }} state={state} busy={false} onChange={noop} />)
 export const manual = (m: Parameters<typeof ManualSteps>[0]['manual']): string => html(<ManualSteps manual={m} />)

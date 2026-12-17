@@ -112,6 +112,32 @@ test('main refuses the ordinary operate for it (by id), and only it', async () =
   } finally { process.env.HOME = prev }
 })
 
+test('Operate in a default folder: a new conversation when it is separate or in use, else the last one; a loop is refused', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'own-session-op-'))
+  const prev = process.env.HOME
+  process.env.HOME = home
+  try {
+    const { PixelOfficeClient, LOOP_WOULD_JOIN } = await importBundled('src/main/pixelOffice.ts')
+    const c = new PixelOfficeClient() as any
+    c.base = 'http://127.0.0.1:1'; c._authed = true
+    c.getJson = async () => ({ data: { apiKey: 'agt_x', slug: 'dev', roster: [] } })
+    c.bindWorkspaceToOffice = async () => ({ ok: true })
+    const asked: string[] = []
+    const inUse = (v: boolean) => async (dir: string, p: string): Promise<boolean> => { asked.push(p); return v }
+    const bin = join(home, 'bin'); mkdirSync(bin)
+    const { writeFileSync } = await import('node:fs')
+    for (const b of ['claude', 'grok']) writeFileSync(join(bin, b), '#!/bin/sh\n', { mode: 0o755 })
+    process.env.PATH = `${bin}:${process.env.PATH}`
+    const cmd = async (provider: string, o: object): Promise<any> => c.operate('team', '9', 'dev', provider, o)
+    assert.match((await cmd('claude', { conversationInUse: inUse(false) })).command, /^claude --continue /)
+    assert.doesNotMatch((await cmd('claude', { conversationInUse: inUse(true) })).command, /--continue/)
+    assert.doesNotMatch((await cmd('claude', { separate: true, conversationInUse: inUse(false) })).command, /--continue/)
+    assert.doesNotMatch((await cmd('grok-tui', { separate: true })).command, /--continue/)
+    assert.equal((await cmd('grok-acp', { conversationInUse: inUse(true) })).error, LOOP_WOULD_JOIN)
+    assert.ok((await cmd('grok-acp', { conversationInUse: inUse(false) })).ok, 'nobody there: as always')
+  } finally { process.env.HOME = prev }
+})
+
 async function registry(api: Record<string, unknown>): Promise<{ reg: any; calls: string[] }> {
   const calls: string[] = []
   g.window.api = new Proxy(api, { get: (t: any, k) => t[k] ?? ((...a: unknown[]) => { calls.push(`${String(k)}(${a.join(',')})`); return Promise.resolve({}) }) })
@@ -147,6 +173,14 @@ test('Connect opens one terminal, however often it is clicked, in place of the r
   assert.deepEqual(reg.listForOffice('team').map((t: any) => [t.kind, t.command, t.ownSession]), [['pty', 'claude --resume abc', true]])
 })
 
+test('“Start a separate agent” asks main for a separate one; an ordinary start doesn’t', async () => {
+  const got: unknown[][] = []
+  const { reg } = await registry({ officeOperate: async (...a: unknown[]) => { got.push(a); return { cwd: '/d', command: 'claude' } } })
+  await reg.operate('team', { ...ceo, id: 'a' }, { separate: true })
+  await reg.operate('team', { ...ceo, id: 'b' })
+  assert.deepEqual(got.map((a) => a[5]), [true, false])
+})
+
 test('refused by main → no terminal', async () => {
   const { reg } = await registry({ officeConnectOwnSession: async () => ({ readOnly: true, open: 'yes', reason: 'already running' }) })
   assert.deepEqual(await reg.connectOwnSession('team', ceo), { readOnly: true, open: 'yes', reason: 'already running' })
@@ -166,6 +200,11 @@ test('TerminalTabs: a session tab is no terminal, and with no tab active every t
   assert.match(none, /Waiting for the loop/, 'the log pane')
   assert.match(none, /width:100%;height:100%/, 'the terminal pane (lazy fallback here)')
   assert.match(ui.tabs([pty], pty.id, { noteFor: () => 'TWO COPIES' }), /TWO COPIES/)
+})
+
+test('a cut message offers the rest', () => {
+  assert.match(ui.longMessage(), /1,234 more characters/)
+  assert.match(ui.longMessage(), />Show all</)
 })
 
 // ── WORKING badge / dots while the status says idle ──────────────────────────

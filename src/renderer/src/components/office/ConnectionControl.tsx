@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Icon } from '@renderer/ui'
 import type { OfficeAgent } from './officeTypes'
-import { CONNECTION_COPY as C, reloadStep } from './connectionCopy'
+import { CONNECTION_COPY as C, reachCopy, reloadStep } from './connectionCopy'
 
 /**
  * How a character's own `.mcp.json` entry reaches the office, and switching it. Nothing
@@ -41,7 +41,7 @@ function useConnection(agent: OfficeAgent | null, enabled: boolean) {
     inFlight.current = true
     setNote(null); setManual(null)
     try {
-      const c = to === 'operate' ? C.confirmOperate : C.confirmHttp
+      const c = to === 'http' ? C.confirmHttp : state && 'worker' in state && state.worker ? C.confirmWorkerOff : C.confirmOperate
       if (ask && !(await window.api.confirmDialog(c.title, c.detail(server)))) return
       setBusy(true)
       const r = await window.api.officeConnectionSwitch(office, id, to)
@@ -51,7 +51,7 @@ function useConnection(agent: OfficeAgent | null, enabled: boolean) {
     } catch (e) {
       setNote({ ok: false, text: String((e as Error)?.message ?? e) })
     } finally { inFlight.current = false; setBusy(false) }
-  }, [office, id, own])
+  }, [office, id, own, state])
   return { state, busy, note, manual, change }
 }
 
@@ -72,27 +72,32 @@ export function ManualSteps({ manual }: { manual: Manual }): React.JSX.Element {
 }
 
 /** The settings section's body for a known state (separate so tests can render it). */
-export function ConnectionView({ name, state, busy, onChange }: {
-  name: string
-  state: { kind: 'http' | 'operate' | 'none'; server?: string; keyStale?: boolean; ownKey?: boolean }
+export function ConnectionView({ agent, state, busy, onChange }: {
+  agent: Pick<OfficeAgent, 'name' | 'reach'>
+  state: Exclude<State, { error: string }>
   busy: boolean
   onChange: (to: 'http' | 'operate', ask?: boolean) => void
 }): React.JSX.Element {
   const operate = state.kind === 'operate'
+  const line = (text: string, error = false): React.JSX.Element => (
+    <div style={{ fontSize: 'var(--fs-meta)', color: error ? 'var(--st-error)' : 'var(--tx-5)', lineHeight: 1.5, marginTop: 4 }}>{text}</div>
+  )
+  // http, or a bridge without the live connection → what the CLI connection adds.
+  const canLive = (!operate || !!state.polling) && !state.noLive
   return (
     <>
       <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', lineHeight: 1.45 }}>
-        Now: <strong>{operate ? C.operate : C.http}</strong> <span style={{ color: 'var(--tx-5)' }}>· “{state.server}” in .mcp.json</span>
+        Now: <strong>{!operate ? C.http : state.polling ? C.polling : C.operate}</strong> <span style={{ color: 'var(--tx-5)' }}>· “{state.server}” in .mcp.json</span>
       </div>
-      <div style={{ fontSize: 'var(--fs-meta)', color: state.keyStale ? 'var(--st-error)' : 'var(--tx-5)', lineHeight: 1.5, margin: '4px 0 8px' }}>
-        {state.keyStale ? C.keyStale : state.ownKey ? C.ownKey : C.benefit(name)}
-      </div>
+      {state.keyStale && line(C.keyStale, true)}
+      {state.worker && line(state.ownKey ? `${C.worker} ${C.workerOwn}` : C.worker, true)}
+      {state.ownKey ? line(C.ownKey) : !state.keyStale && !state.worker && line(`${state.noLive ? C.noLive : C.benefit(agent.name)} ${reachCopy(agent)}`)}
       {!state.ownKey && (
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {state.keyStale && <Button variant="primary" size="sm" disabled={busy} onClick={() => onChange('operate', false)}>{busy ? 'Checking…' : C.renewKey}</Button>}
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => onChange(operate ? 'http' : 'operate')}>
-            {busy ? (operate ? 'Switching…' : 'Checking the new connection…') : operate ? C.toHttp : C.toOperate}
-          </Button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+          {state.worker && <Button variant="primary" size="sm" disabled={busy} onClick={() => onChange('operate')}>{busy ? 'Checking…' : C.workerOff}</Button>}
+          {state.keyStale && !state.worker && <Button variant="primary" size="sm" disabled={busy} onClick={() => onChange('operate', false)}>{busy ? 'Checking…' : C.renewKey}</Button>}
+          {canLive && <Button variant="secondary" size="sm" disabled={busy} onClick={() => onChange('operate')}>{busy ? 'Checking the new connection…' : C.toOperate}</Button>}
+          {operate && <Button variant="secondary" size="sm" disabled={busy} onClick={() => onChange('http')}>{busy ? 'Switching…' : C.toHttp}</Button>}
         </div>
       )}
     </>
@@ -106,7 +111,7 @@ export function ConnectionSection({ agent, enabled, labelStyle }: { agent: Offic
   return (
     <div style={{ borderTop: '1px solid var(--bd-2)', paddingTop: 14, marginBottom: 18 }}>
       <span style={labelStyle}>{C.label}</span>
-      <ConnectionView name={agent.name} state={s} busy={c.busy} onChange={(to, ask) => void c.change(to, s.server ?? '', ask)} />
+      <ConnectionView agent={agent} state={s} busy={c.busy} onChange={(to, ask) => void c.change(to, s.server ?? '', ask)} />
       <Outcome note={c.note} manual={c.manual} />
     </div>
   )
@@ -121,13 +126,20 @@ export function ConnectionOffer({ agent }: { agent: OfficeAgent }): React.JSX.El
   const c = useConnection(agent, !hidden && agent.ownSession?.setUp === true)
   if (hidden || !c.state || 'error' in c.state) return null
   const s = c.state
+  const offer = s.kind === 'http' && !s.noLive
   // Once switched, only what happened stays, until the pane is left.
-  if (s.kind !== 'http' && !c.note) return null
+  if (!offer && !s.worker && !c.note && !c.manual) return null
   return (
     <div style={{ padding: '8px 14px', borderBottom: '1px solid var(--bd-2)', fontSize: 'var(--fs-desc)', lineHeight: 1.5, color: 'var(--tx-3)' }}>
-      {s.kind === 'http' && (
+      {s.worker && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ flex: '1 1 280px', minWidth: 0 }}><span style={{ color: 'var(--tx-2)' }}>{C.offer(agent.name)}</span> {C.benefit(agent.name)}</span>
+          <span style={{ flex: '1 1 280px', minWidth: 0, color: 'var(--st-error)' }}>{s.ownKey ? `${C.worker} ${C.workerOwn}` : C.worker}</span>
+          {!s.ownKey && <Button variant="secondary" size="sm" disabled={c.busy} onClick={() => void c.change('operate', s.server ?? '')}>{c.busy ? 'Checking…' : C.workerOff}</Button>}
+        </div>
+      )}
+      {offer && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ flex: '1 1 280px', minWidth: 0 }}><span style={{ color: 'var(--tx-2)' }}>{C.offer(agent.name)}</span> {C.benefit(agent.name)} {reachCopy(agent)}</span>
           <Button variant="secondary" size="sm" disabled={c.busy} onClick={() => void c.change('operate', s.server ?? '')}>
             <Icon name="bolt" size={11} /> {c.busy ? 'Checking the new connection…' : C.toOperate}
           </Button>

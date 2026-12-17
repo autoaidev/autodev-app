@@ -267,7 +267,11 @@ export type CharacterFolderCheck =
     }
   | { ok: false; error: string; hint?: string }
 /** How a character's own .mcp.json entry reaches the office (main officeConnectionSwitch.ts). */
-export interface OfficeConnectionState { kind: 'http' | 'operate' | 'none'; server?: string; keyStale?: boolean; ownKey?: boolean }
+export interface OfficeConnectionState {
+  kind: 'http' | 'operate' | 'none'; server?: string; keyStale?: boolean; ownKey?: boolean
+  /** It starts a hidden Claude of its own / has no live connection / why there can't be one. */
+  worker?: boolean; polling?: boolean; noLive?: 'cli'
+}
 export type OfficeConnectionSwitch =
   | { ok: true; state: OfficeConnectionState }
   | { manual: { file: string; server: string; entry: string; why: string } }
@@ -412,6 +416,8 @@ const api = {
   sessionBacklog: (opts: { file?: string; provider?: string; id?: string; cwd?: string }) => ipcRenderer.invoke('sessions:backlog', opts),
   // The conversation the user is having in a folder (a character run by their own session).
   sessionForFolder: (opts: { cwd: string; provider?: string; currentId?: string }): Promise<FolderSession> => ipcRenderer.invoke('sessions:forFolder', opts),
+  // The whole text of one message that was cut for showing (SessionMsg.more / .id).
+  sessionMessage: (file: string, id: string): Promise<string | null> => ipcRenderer.invoke('sessions:message', file, id),
   sessionOpen: (file: string) => ipcRenderer.invoke('sessions:open', file),
   sessionClose: (file: string) => ipcRenderer.invoke('sessions:close', file),
   onSessionData: (cb: (d: { file: string; msgs: any[] }) => void) => sub('session:data', cb),
@@ -440,10 +446,11 @@ const api = {
   officeSprites: (indices: number[]): Promise<Record<number, string>> => ipcRenderer.invoke('office:sprites', indices),
   // Carry on a session-mode character's last conversation in a terminal here. `readOnly`
   // = not started, it is (or may be) open elsewhere: show it and say `reason`.
-  officeConnectOwnSession: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string):
-    Promise<{ ok: true; cwd: string; command: string; provider: string; resumed: boolean } | { readOnly: true; open: 'yes' | 'unknown'; reason: string } | { error: string }> =>
-    ipcRenderer.invoke('office:connectOwnSession', officeSlug, agentId, agentSlug, provider, name),
-  officeOperate: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => ipcRenderer.invoke('office:operate', officeSlug, agentId, agentSlug, provider, name),
+  officeConnectOwnSession: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string, evenIfRecent?: boolean):
+    Promise<{ ask: string } | { ok: true; cwd: string; command: string; provider: string; resumed: boolean } | { readOnly: true; open: 'yes' | 'unknown'; reason: string } | { error: string }> =>
+    ipcRenderer.invoke('office:connectOwnSession', officeSlug, agentId, agentSlug, provider, name, evenIfRecent),
+  // `separate` = a new conversation, next to the user's own session in that folder.
+  officeOperate: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string, separate?: boolean) => ipcRenderer.invoke('office:operate', officeSlug, agentId, agentSlug, provider, name, separate),
   // Open a character's working folder (its office loop/operate cwd) in the OS file
   // manager. Creates the scratch dir if it doesn't exist yet, so it never dead-ends.
   officeOpenFolder: (officeSlug: string, agentSlug: string, agentId: string): Promise<{ ok: true; dir: string; created: boolean } | { error: string }> =>
@@ -455,7 +462,9 @@ const api = {
     officeSlug: string,
     overrides?: Array<{ agentId: string; provider?: string }>
   ): Promise<
-    { ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }> }
+    { ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>
+      /** `refused` = not started because the user has that folder's conversation open. */
+      skipped?: Array<{ agentId: string; name: string; reason: string; refused?: true }> }
     | { error: string; online?: string[] }
   > => ipcRenderer.invoke('office:spawnOffice', officeSlug, overrides),
   officeStopOffice: (officeSlug: string): Promise<{ ok: true; stopped: number } | { error: string }> =>

@@ -288,6 +288,17 @@ export function recordConnectionSwitch(officeSlug: string, agentId: string, s: {
   writeCharacterFolders(data, file)
 }
 
+/** The character's key as it is about to be stored in its folder: what recognises it at
+ *  detach / sign-out. Throws when not attached or not writable. */
+export function recordKeyStored(officeSlug: string, agentId: string, keyHash: string, file: string = characterFoldersPath()): void {
+  const data = readCharacterFolders(file)
+  const e = data.offices[officeKey(officeSlug)]?.[String(agentId ?? '').trim()]
+  if (!e) throw new Error('the character isn’t attached to this folder any more')
+  if (e.keyHash === keyHash) return
+  e.keyHash = keyHash
+  writeCharacterFolders(data, file)
+}
+
 /** Drop ONE character's mapping (the folder itself is never touched). Returns the
  *  removed entry, or null when there was none. */
 export function clearCharacterFolder(officeSlug: string, agentId: string, file: string = characterFoldersPath()): CharacterFolderEntry | null {

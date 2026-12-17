@@ -1,7 +1,8 @@
 // Is the user's own session really there? (src/main/ownSessionPresence.ts)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { OwnSessionPresence, OwnSessionReporter, applyOwnSession, RECENT_MS, REPORT_EVERY_MS } from '../src/main/ownSessionPresence.ts'
+import { RESTART_GAP_MS as GAP } from '../src/main/ownSessionStart.ts'
+import { RESTART_GAP_MS, RETRY_MS, REJECTED_MS, OwnSessionPresence, OwnSessionReporter, applyOwnSession, RECENT_MS, REPORT_EVERY_MS } from '../src/main/ownSessionPresence.ts'
 
 function rig(over: Record<string, any> = {}) {
   const s = { now: 1e12, procs: [] as any, alive: new Set<number>(), conv: {} as any, here: undefined as number | undefined, scans: 0, refs: [{ officeSlug: 'Team', agentId: 'ceo', folder: '/code' }], ...over }
@@ -36,7 +37,7 @@ test('offline when none runs, even inside the office’s 45 seconds', async () =
   const { s, look } = rig({ procs: [{ pid: 7, cwd: '/code' }], alive: new Set([7]) })
   assert.equal((await look()).running, true)
   s.alive.clear(); s.procs = [{ pid: 9, cwd: '/elsewhere' }]
-  const v = await look()
+  const v = await look(RESTART_GAP_MS + 1)
   assert.equal(v.running, false)
   const r = applyOwnSession({ ...row, online: true, status: 'working' }, v)
   assert.deepEqual([r.online, r.status, r.ownSession?.running], [false, 'offline', false])
@@ -97,7 +98,7 @@ test('a session in the default folder of a character not set up for it is pointe
   assert.deepEqual(r.ownSession, { folder: '/offices/dev', running: true, setUp: false })
   assert.equal(p.view('team', 'qa'), null)
   s.alive.clear(); s.procs = []
-  await look(61_000)
+  await look(RESTART_GAP_MS + 1)
   assert.equal(p.view('team', 'dev'), null)
 })
 
@@ -114,48 +115,101 @@ test('a look that failed is not “no session”', async () => {
   assert.equal((await look(10 * 60_000)).running, true, 'the process it knows is still there')
 })
 
+test('VS Code restarting: held through the gap, then let go', async () => {
+  assert.equal(RESTART_GAP_MS, GAP, 'Connect waits exactly as long')
+  const { s, p, look } = rig({ procs: [{ pid: 7, cwd: '/code', place: 'VS Code' }], alive: new Set([7]), conv: { inTurn: true, lastMessageAt: 1e12 + 20_000 } })
+  assert.equal((await look()).busy, true)
+  s.alive.clear(); s.procs = []
+  let v = await look(30_000)
+  assert.deepEqual([v.running, v.busy, v.place], [true, false, 'VS Code'])
+  assert.equal(applyOwnSession({ ...row }, v).online, true)
+  assert.equal(p.lastSeen('/code'), s.now - 30_000)
+  s.alive = new Set([8]); s.procs = [{ pid: 8, cwd: '/code' }]
+  assert.equal((await look(20_000)).running, true, 'back')
+  s.alive.clear(); s.procs = []
+  await look(1000)
+  v = await look(RESTART_GAP_MS)
+  assert.equal(v.running, false)
+  // our own terminal took over: the old one isn't a second copy
+  s.procs = [{ pid: 9, cwd: '/code' }]; s.alive = new Set([9]); await look()
+  s.procs = []; s.alive.clear(); s.here = s.now
+  assert.deepEqual([(await look(1000)).here, p.view('team', 'ceo')!.running], [true, false])
+})
+
+test('a complete list without the session ends it, whatever the single look says (macOS)', async () => {
+  const { s, look } = rig({ procs: [{ pid: 7, cwd: '/code' }], alive: new Set([7]) })
+  await look()
+  s.procs = [] // the number lives on as something else: stillIn keeps saying yes
+  await look(6 * 60_000)
+  assert.equal((await look(RESTART_GAP_MS + 1)).running, false)
+})
+
 test('other characters’ rows pass through untouched', () => {
   assert.equal(applyOwnSession(row, null), row)
 })
 
 // ── telling the office ──
-function reporter(view: any) {
-  const sent: any[] = []
-  const s = { now: 1e12, view, answer: 'ok' as any }
-  const r = new OwnSessionReporter({ refs: () => [{ officeSlug: 't', agentId: 'ceo', folder: '/code' }], view: () => s.view, now: () => s.now, send: async (id, body) => { sent.push([id, body]); if (s.answer instanceof Error) throw s.answer; return s.answer } })
-  return { r, s, sent }
-}
 const v = (o: object = {}): any => ({ folder: '/code', setUp: true, running: true, here: false, certain: true, busy: false, ...o })
+function reporter(views: Record<string, any>, roster = (_id: string): boolean => true) {
+  const s = { now: 1e12, views, answer: {} as any, sent: [] as any[][] }
+  const r = new OwnSessionReporter({
+    refs: () => Object.keys(s.views).map((agentId) => ({ officeSlug: 't', agentId, folder: '/' + agentId })),
+    view: (_o, id) => s.views[id], onRoster: (_o, id) => roster(id), now: () => s.now,
+    send: async (list) => { s.sent.push(list); if (s.answer instanceof Error) throw s.answer; return s.answer }
+  })
+  return { r, s }
+}
+const ids = (list: any[]): string[] => list.map((x) => `${x.agentId}:${x.running ? (x.busy ? 'busy' : 'on') : 'off'}`)
 
-test('reports while it can see the session, says once when it ends, then nothing', async () => {
-  const { r, s, sent } = reporter(v())
+test('one request for all; repeats while running, says once when one ends', async () => {
+  const { r, s } = reporter({ a: v(), b: v({ busy: true }) })
   await r.tick(); await r.tick()
-  assert.equal(sent.length, 1, 'not on every tick')
+  assert.deepEqual(s.sent.map(ids), [['a:on', 'b:busy']], 'one request, not on every tick')
   s.now += REPORT_EVERY_MS; await r.tick()
-  s.view = v({ busy: true }); await r.tick()
-  assert.deepEqual(sent.at(-1), ['ceo', { running: true, busy: true }])
-  s.view = v({ running: false }); await r.tick()
-  assert.deepEqual(sent.at(-1), ['ceo', { running: false, busy: false }])
-  const n = sent.length
+  s.views.b = v({ running: false }); await r.tick()
+  assert.deepEqual(ids(s.sent.at(-1)!), ['a:on', 'b:off'])
+  s.views.a = v({ running: false }); await r.tick()
+  const n = s.sent.length
   s.now += 1e6; await r.tick(); await r.tick()
-  assert.equal(sent.length, n)
+  assert.equal(s.sent.length, n)
 })
 
-test('never reports what it can’t see: uncertain, or a character not set up for it', async () => {
-  for (const view of [v({ certain: false }), v({ setUp: false }), null]) {
-    const { r, sent } = reporter(view)
+test('an agent the office turns down doesn’t silence the others', async () => {
+  for (const said of ['not-found', 'forbidden']) {
+    const { r, s } = reporter({ gone: v(), fine: v() })
+    s.answer = { gone: said, fine: 'ok' }
     await r.tick()
-    assert.deepEqual(sent, [])
+    for (let i = 0; i < 3; i++) { s.now += REPORT_EVERY_MS; await r.tick() }
+    assert.deepEqual(s.sent.slice(1).map(ids), [['fine:on'], ['fine:on'], ['fine:on']])
+    s.now += REJECTED_MS; await r.tick()
+    assert.deepEqual(ids(s.sent.at(-1)!), ['gone:on', 'fine:on'], 'tried again later')
   }
 })
 
-test('quitting ends it; an older office server is left alone; errors back off', async () => {
-  const a = reporter(v())
-  await a.r.tick(); a.r.stop()
-  assert.deepEqual(a.sent.at(-1), ['ceo', { running: false, busy: false }])
-  for (const answer of ['unsupported', new Error('500')]) {
-    const b = reporter(v()); b.s.answer = answer
-    await b.r.tick(); b.s.now += 30_000; await b.r.tick()
-    assert.equal(b.sent.length, 1)
+test('a failed request, or an older office server, never pauses longer than the office remembers', async () => {
+  assert.ok(REPORT_EVERY_MS + RETRY_MS < 45_000)
+  for (const answer of ['unsupported', new Error('429')]) {
+    const { r, s } = reporter({ a: v() })
+    await r.tick()
+    s.answer = answer; s.now += REPORT_EVERY_MS; await r.tick(); await r.tick()
+    assert.equal(s.sent.length, 2, 'it does pause')
+    s.answer = {}; s.now += RETRY_MS; await r.tick()
+    assert.equal(s.sent.length, 3)
   }
+})
+
+test('never reports what it can’t see, isn’t set up, or isn’t on the roster', async () => {
+  for (const view of [v({ certain: false }), v({ setUp: false }), null]) {
+    const { r, s } = reporter({ a: view }); await r.tick()
+    assert.deepEqual(s.sent, [])
+  }
+  const { r, s } = reporter({ a: v(), old: v() }, (id) => id !== 'old')
+  await r.tick()
+  assert.deepEqual(s.sent.map(ids), [['a:on']])
+})
+
+test('quitting ends it', async () => {
+  const { r, s } = reporter({ a: v() })
+  await r.tick(); r.stop()
+  assert.deepEqual(ids(s.sent.at(-1)!), ['a:off'])
 })

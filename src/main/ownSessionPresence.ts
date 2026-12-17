@@ -56,7 +56,7 @@ export interface OwnSessionDeps {
   /** Every agent session process on this machine; null when this OS can't tell; rejects
    *  when it just didn't work out this time (a busy machine). */
   processes: () => Promise<Proc[] | null>
-  stillIn: (pid: number, folder: string) => Promise<boolean>
+  stillIn: (pid: number, folder: string, startedAt?: number) => Promise<boolean>
   conversation: (folder: string, currentId: string | undefined) => Promise<Conversation>
   sameFolder: (a: string, b: string) => boolean
   /** When this app's own terminal for the folder's session started (undefined = none). */
@@ -72,6 +72,9 @@ export const RECENT_MS = 5 * 60_000
 export const TURN_MAX_QUIET_MS = 30 * 60_000
 /** Stores that don't record turns (grok): writing this recently = working. */
 export const WRITE_BUSY_MS = 45_000
+/** A restarting VS Code has no process for a while: a session seen this recently still
+ *  counts as running, so its character doesn't blink offline (= ownSessionStart's). */
+export const RESTART_GAP_MS = 75_000
 /** Full rescan even while the known process lives (it may not be the only one). */
 const FULL_SCAN_MS = 5 * 60_000
 /** …and at this pace when only default folders are being looked at. */
@@ -82,6 +85,8 @@ const keyOf = (officeSlug: string, agentId: string): string => `${String(officeS
 export class OwnSessionPresence {
   private _views = new Map<string, OwnSessionView>()
   private _procs = new Map<string, { pids: number[]; startedAt?: number; place?: string }>()
+  /** When a session outside this app was last seen per folder, and where. */
+  private _seen = new Map<string, { at: number; place?: string }>()
   private _conv = new Map<string, string | undefined>()
   private _scannedAt = -Infinity
   /** Whether a process list was ever read (or this OS can't give one). */
@@ -114,6 +119,12 @@ export class OwnSessionPresence {
     else this._others.delete(officeSlug.toLowerCase())
   }
 
+  /** When a session outside this app was last seen in `folder`. */
+  lastSeen(folder: string): number | undefined {
+    for (const [f, s] of this._seen) if (this.d.sameFolder(f, folder)) return s.at
+    return undefined
+  }
+
   /** Something changed (our terminal opened / closed): the next refresh looks again. */
   invalidate(): void { this._at = -Infinity; this._scannedAt = -Infinity }
 
@@ -136,7 +147,7 @@ export class OwnSessionPresence {
     for (const folder of folders) byFolder.set(folder, await this._look(folder))
     const views = new Map(refs.map((r) => [keyOf(r.officeSlug, r.agentId), { ...(byFolder.get(r.folder) as OwnSessionView), setUp: true }]))
     // The others only matter while a session is seen running there.
-    for (const r of others) if (this._procs.has(r.folder)) views.set(keyOf(r.officeSlug, r.agentId), { ...(byFolder.get(r.folder) ?? await this._look(r.folder)), setUp: false })
+    for (const r of others) if (this._procs.has(r.folder) || this._held(r.folder)) views.set(keyOf(r.officeSlug, r.agentId), { ...(byFolder.get(r.folder) ?? await this._look(r.folder)), setUp: false })
     this._views = views
   }
 
@@ -145,8 +156,8 @@ export class OwnSessionPresence {
     for (const f of new Set([...folders, ...others])) {
       const known = this._procs.get(f)
       const alive: number[] = []
-      for (const pid of known?.pids ?? []) if (await this.d.stillIn(pid, f)) alive.push(pid)
-      if (known && alive.length) this._procs.set(f, { ...known, pids: alive })
+      for (const pid of known?.pids ?? []) if (await this.d.stillIn(pid, f, known?.startedAt)) alive.push(pid)
+      if (known && alive.length) { this._procs.set(f, { ...known, pids: alive }); this._seen.set(f, { at: this.now(), place: known.place }) }
       else { this._procs.delete(f); missing ||= folders.includes(f) }
     }
     const since = this.now() - this._scannedAt
@@ -159,10 +170,18 @@ export class OwnSessionPresence {
     for (const f of new Set([...folders, ...others])) {
       const here = (all ?? []).filter((p) => this.d.sameFolder(p.cwd, f))
       const pids = [...new Set(here.flatMap((p) => p.pids ?? (p.pid != null ? [p.pid] : [])))]
-      if (!pids.length) continue
+      // A complete list is the last word, also about what was known before.
+      if (!pids.length) { this._procs.delete(f); continue }
       const starts = here.map((p) => p.startedAt).filter((x): x is number => typeof x === 'number')
       this._procs.set(f, { pids, ...(starts.length ? { startedAt: Math.min(...starts) } : {}), ...(here.find((p) => p.place) ? { place: here.find((p) => p.place)?.place } : {}) })
+      this._seen.set(f, { at: this.now(), place: here.find((p) => p.place)?.place })
     }
+  }
+
+  /** No process right now, but there was one a moment ago. */
+  private _held(folder: string): { at: number; place?: string } | undefined {
+    const s = this._seen.get(folder)
+    return s && !this._procs.has(folder) && this.now() - s.at < RESTART_GAP_MS ? s : undefined
   }
 
   private async _look(folder: string): Promise<OwnSessionView> {
@@ -174,12 +193,15 @@ export class OwnSessionPresence {
     const hereSince = this.d.startedHere?.(folder)
     const here = hereSince !== undefined
     // Without process information our own terminal's messages can't be told from another's.
-    const running = this._certain ? !!proc : !here && quiet < RECENT_MS
+    // (Once our own terminal has taken over, the one that was there isn't coming back.)
+    const held = here ? undefined : this._held(folder)
+    const running = this._certain ? !!proc || !!held : !here && quiet < RECENT_MS
     // A turn the running process can't be in: cut off when an earlier one ended.
     const since = proc ? proc.startedAt : hereSince
     const fromBefore = since !== undefined && c.lastMessageAt !== undefined && c.lastMessageAt < since - 1000
-    const busy = (running || here) && !fromBefore && (c.inTurn === undefined ? quiet < WRITE_BUSY_MS : c.inTurn && quiet < TURN_MAX_QUIET_MS)
-    return { folder, setUp: true, running, here, ...(proc?.place ? { place: proc.place } : {}), certain: this._certain, busy, ...(c.lastMessageAt ? { lastMessageAt: c.lastMessageAt } : {}) }
+    const place = proc?.place ?? held?.place
+    const busy = (running || here) && !held && !fromBefore && (c.inTurn === undefined ? quiet < WRITE_BUSY_MS : c.inTurn && quiet < TURN_MAX_QUIET_MS)
+    return { folder, setUp: true, running, here, ...(place ? { place } : {}), certain: this._certain, busy, ...(c.lastMessageAt ? { lastMessageAt: c.lastMessageAt } : {}) }
   }
 }
 
@@ -206,60 +228,75 @@ export function applyOwnSession<T extends { online: boolean; status?: string }>(
 
 // ── telling the office ───────────────────────────────────────────────────────
 
+export interface SessionReport { agentId: string; running: boolean; busy: boolean }
+/** Per agent: taken, or why not (the office doesn't have it, it isn't ours to report). */
+export type ReportResult = Record<string, 'ok' | 'not-found' | 'forbidden'>
+
 export interface ReportDeps {
   refs: () => OwnSessionRef[]
   view: (officeSlug: string, agentId: string) => OwnSessionView | null
-  /** Resolves 'unsupported' when the office server has no such endpoint. */
-  send: (agentId: string, body: { running: boolean; busy: boolean }) => Promise<'ok' | 'unsupported'>
+  /** The character is on the office's current roster (as far as known). */
+  onRoster: (officeSlug: string, agentId: string) => boolean
+  /** One request for all of them. 'unsupported' = the office server has no such route. */
+  send: (sessions: SessionReport[]) => Promise<ReportResult | 'unsupported'>
   now?: () => number
 }
 
 /** Repeat while running. The office forgets a report after 45 s. */
 export const REPORT_EVERY_MS = 15_000
-const RETRY_UNSUPPORTED_MS = 60 * 60_000
-const RETRY_ERROR_MS = 60_000
+/** After a failed request. Repeat + pause stay below the office's 45 s, so one failure
+ *  never makes a running session disappear. */
+export const RETRY_MS = 15_000
+/** An agent the office turned down is left out for this long; the others go on. */
+export const REJECTED_MS = 5 * 60_000
 
 /**
- * Reports each running session to the office and says so once when it stops. Never
- * reports anything it can't see: no certain process, no report. Nothing is sent once
- * the app is gone, so the office's own expiry ends it.
+ * Reports the running sessions to the office, all in one request, and says so once when
+ * one stops. Never reports anything it can't see: no certain process, no report. Nothing
+ * is sent once the app is gone, so the office's own expiry ends it.
  */
 export class OwnSessionReporter {
-  private _told = new Map<string, { at: number; busy: boolean }>()
+  private _told = new Map<string, boolean>()
+  private _rejected = new Map<string, number>()
+  private _sentAt = -Infinity
   private _pauseUntil = -Infinity
+  private _sending = false
   private readonly d: ReportDeps
   constructor(deps: ReportDeps) { this.d = deps }
 
   async tick(): Promise<void> {
     const now = (this.d.now ?? Date.now)()
-    if (now < this._pauseUntil) return
-    const running = new Set<string>()
+    if (this._sending || now < this._pauseUntil) return
+    const list: SessionReport[] = []
+    let news = false
     for (const r of this.d.refs()) {
+      if ((this._rejected.get(r.agentId) ?? -Infinity) > now || !this.d.onRoster(r.officeSlug, r.agentId)) continue
       const v = this.d.view(r.officeSlug, r.agentId)
       if (!v || !v.setUp || !(v.here || (v.certain && v.running))) continue
-      running.add(r.agentId)
-      const last = this._told.get(r.agentId)
-      if (last && last.busy === v.busy && now - last.at < REPORT_EVERY_MS - 1000) continue
-      if (!(await this._send(r.agentId, { running: true, busy: v.busy }, now))) return
-      this._told.set(r.agentId, { at: now, busy: v.busy })
+      list.push({ agentId: r.agentId, running: true, busy: v.busy })
+      news ||= this._told.get(r.agentId) !== v.busy
     }
-    for (const id of [...this._told.keys()]) if (!running.has(id)) {
-      if (!(await this._send(id, { running: false, busy: false }, now))) return
-      this._told.delete(id)
-    }
+    const on = new Set(list.map((x) => x.agentId))
+    for (const id of this._told.keys()) if (!on.has(id)) { list.push({ agentId: id, running: false, busy: false }); news = true }
+    if (!list.length || (!news && now - this._sentAt < REPORT_EVERY_MS - 1000)) return
+    this._sending = true
+    try {
+      const r = await this.d.send(list)
+      if (r === 'unsupported') { this._pauseUntil = now + RETRY_MS; return }
+      this._sentAt = now
+      for (const x of list) {
+        const said = r[x.agentId] ?? 'ok'
+        if (said === 'ok' && x.running) this._told.set(x.agentId, x.busy)
+        else this._told.delete(x.agentId)
+        if (said !== 'ok') this._rejected.set(x.agentId, now + REJECTED_MS)
+      }
+    } catch { this._pauseUntil = now + RETRY_MS } finally { this._sending = false }
   }
 
   /** The app is quitting or signing out: best effort, the office expires it anyway. */
   stop(): void {
-    for (const id of this._told.keys()) void this.d.send(id, { running: false, busy: false }).catch(() => { /* expires */ })
-    this._told.clear()
-  }
-
-  private async _send(id: string, body: { running: boolean; busy: boolean }, now: number): Promise<boolean> {
-    try {
-      if (await this.d.send(id, body) === 'ok') return true
-      this._pauseUntil = now + RETRY_UNSUPPORTED_MS
-    } catch { this._pauseUntil = now + RETRY_ERROR_MS }
-    return false
+    const list = [...this._told.keys()].map((agentId) => ({ agentId, running: false, busy: false }))
+    this._told.clear(); this._rejected.clear(); this._pauseUntil = -Infinity
+    if (list.length) void this.d.send(list).catch(() => { /* expires */ })
   }
 }

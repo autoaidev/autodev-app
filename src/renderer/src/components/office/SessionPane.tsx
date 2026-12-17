@@ -8,6 +8,7 @@ import '../sessions/sessions.css'
 import './office.css'
 import { existingSession, sinceLabel } from './ownSession'
 import { ConnectionOffer } from './ConnectionControl'
+import { taskHelp } from './connectionCopy'
 import { characterStatus } from './agentTableModel'
 import { providerLabel } from './CharacterCard'
 import { officeStatusWorking, type OfficeAgent } from './officeTypes'
@@ -21,9 +22,8 @@ import { officeStatusWorking, type OfficeAgent } from './officeTypes'
  * reopening the same conversation changes nothing here. It starts, signals and writes
  * nothing; closing it only stops reading the transcript.
  *
- * The message box goes through the OFFICE. A session connected to /api/office-mcp over
- * http has no socket the office could push to, so the message becomes an office task
- * that the session reads when it next calls get_tasks, during a turn. The copy says so.
+ * The message box goes through the OFFICE: the message becomes an office task. When the
+ * session reads it is said from what the office reports (`reach`, see connectionCopy).
  */
 export interface SessionPaneProps {
   agent: OfficeAgent
@@ -106,6 +106,7 @@ export function SessionPane({ agent, folder, active, onSend, onConnect, connecti
         <TranscriptMessages
           msgs={ready ? t.messages : NONE}
           agent={agent.name}
+          file={session.file}
           typing={ready && working && existing && !!last && last.role !== 'assistant'}
           resetKey={session.id + (ready ? '' : ':loading')}
           empty={ready ? 'Nothing to show in this conversation yet.' : 'Reading the latest messages…'}
@@ -190,7 +191,7 @@ function OfficeTaskBox({ agent, place, onSend }: { agent: OfficeAgent; place?: s
         <Button variant="primary" size="sm" disabled={busy || !text.trim()} onClick={() => void send()}>{busy ? 'Adding…' : 'Add task'}</Button>
       </div>
       <div id={help} role={note ? 'status' : undefined} style={{ marginTop: 6, fontSize: 'var(--fs-desc)', lineHeight: 1.5, color: note ? (note.ok ? 'var(--st-running)' : 'var(--st-error)') : 'var(--tx-4)' }}>
-        {note?.text ?? `Not typed into the conversation: it is read the next time ${agent.name} checks its office tasks while working.${place ? ` To talk to it now, type in ${place}.` : ''}`}
+        {note?.text ?? taskHelp(agent, place)}
       </div>
     </div>
   )

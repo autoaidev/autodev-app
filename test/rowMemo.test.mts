@@ -93,4 +93,5 @@ test('agentEqual covers emoji / avatarIndex / leader so reuse can never hide a c
   assert.equal(agentEqual(ch('1', { avatarIndex: 1 }), ch('1', { avatarIndex: 2 })), false)
   assert.equal(agentEqual(ch('1', { isLeader: true }), ch('1')), false)
   assert.equal(agentEqual(ch('1', { isLeader: false }), ch('1')), true)
+  assert.equal(agentEqual(ch('1', { reach: 'wake' }), ch('1', { reach: 'check' })), false)
 })

@@ -219,7 +219,8 @@ function readOrNull(file: string): string | null {
  * a symlink and its target is updated — keeping the existing file's mode. A new
  * file gets `newMode` (owner-only when it holds a secret).
  */
-export function writeFileAtomic(file: string, text: string, newMode = 0o644): void {
+/** `forceMode`: give an existing file `newMode` too (it is about to hold a secret). */
+export function writeFileAtomic(file: string, text: string, newMode = 0o644, forceMode = false): void {
   let target = file
   try { target = realpathSync.native(file) } catch { /* new file */ }
   if (target !== file) {
@@ -231,7 +232,7 @@ export function writeFileAtomic(file: string, text: string, newMode = 0o644): vo
     if (!rel || rel.startsWith('..') || nodePath.isAbsolute(rel)) throw new Error(`${file} is a link to ${target}, outside this folder — AutoDev won’t change it`)
   }
   let mode = newMode
-  try { mode = statSync(target).mode & 0o777 } catch { /* new file */ }
+  if (!forceMode) { try { mode = statSync(target).mode & 0o777 } catch { /* new file */ } }
   const tmp = nodePath.join(nodePath.dirname(target), `.${nodePath.basename(target)}.${process.pid}.${Date.now()}.tmp`)
   writeFileSync(tmp, text, { mode })
   try { chmodSync(tmp, mode) } catch { /* best effort */ }
