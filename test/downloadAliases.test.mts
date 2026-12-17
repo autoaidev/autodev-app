@@ -1,6 +1,7 @@
 // Stable AutoAIDev-desktop-latest.* aliases (scripts/download-aliases.mjs).
 // Regression: the DEV /download dir never got these (only PROD + the mirror did),
 // so the dev office answered the download buttons with its SPA index.html.
+import { testDir } from './_bundle.mts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -9,7 +10,7 @@ import path from 'node:path'
 // plain .mjs build script (tests are run by node's type-stripping, not typechecked)
 import { ALIAS_MAP, REQUIRED_ALIASES, devDownloadUrl, isServedDownload, newestVersioned, refreshAliases } from '../scripts/download-aliases.mjs'
 
-const tmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'dl-aliases-'))
+const tmp = (): string => testDir('dl-aliases-')
 const put = (dir: string, name: string, bytes: number): void => fs.writeFileSync(path.join(dir, name), Buffer.alloc(bytes, 1))
 
 test('newestVersioned picks the highest semver, not the lexically last', () => {

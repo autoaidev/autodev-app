@@ -10,7 +10,7 @@ import { characterWorking, workingText } from '../src/renderer/src/components/of
 import { characterMenu } from '../src/renderer/src/components/office/characterMenu.ts'
 import { setCharacterFolder, sessionOperateRefusal } from '../src/main/characterFolders.ts'
 import { liveLoopActivity } from '../src/main/hookActivity.ts'
-import { importBundled } from './_bundle.mts'
+import { importBundled, testDir } from './_bundle.mts'
 
 const g = globalThis as any
 g.window ??= { api: {}, addEventListener() {}, removeEventListener() {} }
@@ -97,7 +97,7 @@ test('Connect all / Spawn office never count or start a character with the userâ
 })
 
 test('main refuses the ordinary operate for it (by id), and only it', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'own-session-'))
+  const home = testDir('own-session-')
   const prev = process.env.HOME
   process.env.HOME = home
   try {
@@ -113,7 +113,7 @@ test('main refuses the ordinary operate for it (by id), and only it', async () =
 })
 
 test('Operate in a default folder: a new conversation when it is separate or in use, else the last one; a loop is refused', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'own-session-op-'))
+  const home = testDir('own-session-op-')
   const prev = process.env.HOME
   process.env.HOME = home
   try {
@@ -227,7 +227,7 @@ const working = /WORKING|ad-thinking/
 test('an idle loop that never ran a task is idle, not working', async () => {
   assert.equal(liveLoopActivity(null), 'idle')
   const { AgentManager } = await importBundled('src/main/agentManager.ts')
-  const dir = mkdtempSync(join(tmpdir(), 'idle-loop-'))
+  const dir = testDir('idle-loop-')
   mkdirSync(join(dir, '.autodev'))
   const m = new AgentManager()
   ;(m as any)._procs.set(dir, {}) // a live loop of ours, no hooks-events.jsonl yet

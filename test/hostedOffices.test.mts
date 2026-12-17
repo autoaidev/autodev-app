@@ -1,5 +1,6 @@
 // Hosted-office reconcile: which roster changes (a leader's spawn_agent /
 // remove_agent) the app acts on, and the safety rails around them. Run: `npm test`
+import { testDir } from './_bundle.mts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -111,7 +112,7 @@ test('a malformed roster row (no id) blocks every action', () => {
 })
 
 test('readLoopIdentity reads slug, agentId and wsUrl endpoint', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hosted-'))
+  const dir = testDir('hosted-')
   mkdirSync(join(dir, '.autodev'))
   writeFileSync(join(dir, '.autodev', 'settings.json'), JSON.stringify({
     webhookSlug: 'Ada', agentId: 42, wsUrl: 'wss://x.test/ws?token=t&endpoint=ada-ws', sessionName: 'Ada'

@@ -10,6 +10,7 @@
 // Windows path, (2) a store corrupted by the old bug is REPAIRED (all entries
 // preserved + escaped, no lone backslash), (3) idempotent.
 // Run: npm test
+import { testDir } from './_bundle.mts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -64,7 +65,7 @@ const CORRUPT = [
 ].join('\n')
 
 function tmpHome(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-trust-app-'))
+  const dir = testDir('grok-trust-app-')
   process.env.GROK_HOME = dir
   return dir
 }

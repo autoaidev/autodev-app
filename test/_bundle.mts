@@ -3,15 +3,23 @@
 // with esbuild (already installed via electron-vite) into a temp .mjs and imports
 // it. `electron` is replaced by a small stub whose userData is a temp folder.
 import { build } from 'esbuild'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
+/** A temp folder that is gone when the test file is done (they used to pile up in /tmp). */
+export function testDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+process.setMaxListeners(0)
+
 export async function importBundled<T = any>(entry: string): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), 'autodev-app-test-'))
+  const dir = testDir('autodev-app-test-')
   const stub = `
     const userData = ${JSON.stringify(dir)}
     export const app = { getPath: () => userData, getAppPath: () => userData, getVersion: () => '0.0.0-test', isPackaged: false, on() {}, whenReady: () => Promise.resolve() }
