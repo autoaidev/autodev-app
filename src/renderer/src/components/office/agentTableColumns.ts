@@ -8,9 +8,11 @@
  * to shrink, and past that the table scrolls sideways in its own box.
  *
  * What the user sets by hand is kept as a wish, per column: a width, or 'fit' (always as
- * wide as its content). Columns left of one they dragged remember how wide they were
- * then (`floor`), so the edge stays where it was dropped. Wishes are applied to whatever
- * window, roster and columns there are now; they are never rewritten by a small window.
+ * wide as its content). It is applied to whatever window and roster there is now and never
+ * rewritten by a small window. A hand-set column takes its room from the long texts or
+ * makes the table scroll, never from the name. Until the window or the content changes,
+ * the columns left of it also `hold` the width they had, so the edge stays where it was
+ * dropped.
  */
 export type ColumnKey = 'name' | 'role' | 'provider' | 'status' | 'folder' | 'task'
 export const COLUMNS: readonly ColumnKey[] = ['name', 'role', 'provider', 'status', 'folder', 'task']
@@ -18,9 +20,8 @@ export const COLUMN_LABEL: Record<ColumnKey, string> = { name: 'Name', role: 'Ro
 
 export interface ColumnWishes {
   set: Partial<Record<ColumnKey, number | 'fit'>>
-  floor: Partial<Record<ColumnKey, number>>
 }
-export const NO_WISHES: ColumnWishes = { set: {}, floor: {} }
+export const NO_WISHES: ColumnWishes = { set: {} }
 
 /** Narrowest / widest a column can be made by hand. */
 export const MIN_WIDTH: Record<ColumnKey, number> = { name: 96, role: 64, provider: 72, status: 84, folder: 80, task: 88 }
@@ -47,6 +48,8 @@ export interface LayoutInput {
   /** Of `fixed`: the buttons, which stay in view while the rest scrolls. */
   pinned: number
   wishes: ColumnWishes
+  /** Widths to keep exactly, of columns the user didn't set (see resizeColumn). */
+  hold?: Partial<Record<ColumnKey, number>>
   /** Nobody has a task: the column is only its heading. */
   taskEmpty: boolean
 }
@@ -61,6 +64,12 @@ export interface Layout {
 
 const roundDown = (n: number): number => Math.floor(n + 0.001)
 
+/** Widest a hand-set column may be in this box: the name and the buttons stay in view while
+ *  the rest scrolls, so the name must leave something of it to see. */
+export function widest(key: ColumnKey, avail: number, pinned: number): number {
+  return key === 'name' ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH.name, avail - pinned - 120)) : MAX_WIDTH
+}
+
 export function layoutColumns(i: LayoutInput): Layout {
   const width = {} as Record<ColumnKey, number>
   const auto = new Set<ColumnKey>()
@@ -70,9 +79,12 @@ export function layoutColumns(i: LayoutInput): Layout {
     if (wish === 'fit') width[k] = clampWidth(k, own)
     else if (wish !== undefined) width[k] = clampWidth(k, wish)
     else { width[k] = Math.max(MIN_WIDTH[k], Math.min(AUTO_MAX[k], own)); auto.add(k) }
-    // A width from a big window must leave something of the others in a small one.
-    if (wish !== undefined) width[k] = Math.max(MIN_WIDTH[k], Math.min(width[k], roundDown(i.avail * 0.6)))
+    const hold = i.hold?.[k]
+    if (wish !== undefined) width[k] = Math.min(width[k], widest(k, i.avail, i.pinned))
+    else if (hold !== undefined) { width[k] = clampWidth(k, hold); auto.delete(k) }
   }
+  // The name keeps what it would have without any hand-set column.
+  const name = auto.has('name') && hasWishes(i.wishes) ? Math.min(width.name, layoutColumns({ ...i, wishes: NO_WISHES, hold: undefined }).width.name) : 0
   const sum = (): number => COLUMNS.reduce((n, k) => n + width[k], i.fixed)
 
   let room = i.avail - sum()
@@ -96,7 +108,7 @@ export function layoutColumns(i: LayoutInput): Layout {
     if (room < 0 && auto.has('name')) {
       // The name goes on two lines, all the way: the others get what that frees.
       Object.assign(width, wanted)
-      width.name = Math.min(width.name, Math.max(SOFT_MIN.name, Math.ceil((width.name - NAME_EXTRA) * 0.6) + NAME_EXTRA))
+      width.name = Math.min(width.name, Math.max(name, SOFT_MIN.name, Math.ceil((width.name - NAME_EXTRA) * 0.6) + NAME_EXTRA))
       room = i.avail - sum()
       shrink()
     }
@@ -104,19 +116,12 @@ export function layoutColumns(i: LayoutInput): Layout {
       // It scrolls then, so there is no point in cutting text as well. The name and the
       // buttons stay in view meanwhile and must leave something of the rest to see.
       for (const k of GIVE_WAY) { width[k] = wanted[k]; if (auto.has(k)) width[k] = twoLines(k) }
-      width.name = Math.min(width.name, Math.max(MIN_WIDTH.name, i.avail - i.pinned - 120))
+      width.name = Math.min(width.name, widest('name', i.avail, i.pinned))
       room = i.avail - sum()
     }
   } else {
-    // Keep the columns left of a hand-set one as wide as they were then.
-    for (const k of COLUMNS) {
-      const floor = i.wishes.floor[k]
-      if (floor === undefined || !auto.has(k)) continue
-      const more = Math.min(room, clampWidth(k, floor) - width[k])
-      if (more > 0) { width[k] += more; room -= more }
-    }
     // Spare width, in proportion, to the columns the user hasn't touched.
-    const grow = COLUMNS.filter((k) => auto.has(k) && i.wishes.floor[k] === undefined && !(k === 'task' && i.taskEmpty))
+    const grow = COLUMNS.filter((k) => auto.has(k) && !(k === 'task' && i.taskEmpty))
     const base = grow.reduce((n, k) => n + width[k], 0)
     if (room > 0 && base) {
       const spare = room
@@ -126,33 +131,30 @@ export function layoutColumns(i: LayoutInput): Layout {
   return { width, total: Math.max(i.avail, sum()), spare: Math.max(0, room) }
 }
 
-/** The wishes after `key` was given `to` while the columns were `now` wide. */
-export function resizeColumn(w: ColumnWishes, key: ColumnKey, to: number | 'fit', now: Record<ColumnKey, number>): ColumnWishes {
-  const floor = { ...w.floor }
-  for (const k of COLUMNS) {
-    if (k === key) break
-    if (w.set[k] === undefined) floor[k] = Math.round(now[k])
-  }
-  delete floor[key]
-  return { set: { ...w.set, [key]: to === 'fit' ? 'fit' : clampWidth(key, to) }, floor }
+/** `key` was given `to` while the columns were `now` wide: the new wishes, and what the
+ *  columns left of it hold so that its edge doesn't move. */
+export function resizeColumn(w: ColumnWishes, key: ColumnKey, to: number | 'fit', now: Record<ColumnKey, number>): { wishes: ColumnWishes; hold: Partial<Record<ColumnKey, number>> } {
+  const set = { ...w.set, [key]: to === 'fit' ? 'fit' as const : clampWidth(key, to) }
+  const hold: Partial<Record<ColumnKey, number>> = {}
+  // (Up to the last hand-set column: the ones after it take up what changes.)
+  const last = Math.max(...COLUMNS.map((k, n) => (set[k] === undefined ? -1 : n)))
+  COLUMNS.slice(0, last).forEach((k) => { if (set[k] === undefined) hold[k] = Math.round(now[k]) })
+  return { wishes: { set }, hold }
 }
 
 export const hasWishes = (w: ColumnWishes): boolean => Object.keys(w.set).length > 0
 
 /** Stored wishes → known columns and sane numbers only; anything else is dropped. */
 export function parseWishes(text: string | null | undefined): ColumnWishes {
-  const out: ColumnWishes = { set: {}, floor: {} }
+  const out: ColumnWishes = { set: {} }
   let v: unknown
   try { v = JSON.parse(text ?? '') } catch { return out }
-  if (!v || typeof v !== 'object') return out
-  const { set, floor } = v as { set?: unknown; floor?: unknown }
-  const at = (o: unknown, k: string): unknown => (o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) ? (o as Record<string, unknown>)[k] : undefined)
+  const set = v && typeof v === 'object' ? (v as { set?: unknown }).set : undefined
+  if (!set || typeof set !== 'object') return out
   for (const k of COLUMNS) {
-    const s = at(set, k), f = at(floor, k)
+    const s = Object.prototype.hasOwnProperty.call(set, k) ? (set as Record<string, unknown>)[k] : undefined
     if (s === 'fit') out.set[k] = 'fit'
     else if (typeof s === 'number' && Number.isFinite(s) && s > 0) out.set[k] = clampWidth(k, s)
-    if (out.set[k] === undefined && typeof f === 'number' && Number.isFinite(f) && f > 0) out.floor[k] = clampWidth(k, f)
   }
-  // Floors only mean something next to a column set by hand.
-  return hasWishes(out) ? out : { set: {}, floor: {} }
+  return out
 }

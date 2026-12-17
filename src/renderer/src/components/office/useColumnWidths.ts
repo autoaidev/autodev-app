@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { clampWidth, COLUMNS, hasWishes, layoutColumns, MAX_WIDTH, MIN_WIDTH, NO_WISHES, parseWishes, resizeColumn, type ColumnKey, type ColumnWishes, type Layout } from './agentTableColumns'
+import { clampWidth, COLUMNS, hasWishes, layoutColumns, MAX_WIDTH, MIN_WIDTH, NO_WISHES, parseWishes, resizeColumn, widest, type ColumnKey, type ColumnWishes, type Layout } from './agentTableColumns'
 
 /**
  * Applies agentTableColumns to the real table. Widths are written straight to the <col>s
@@ -36,6 +36,8 @@ export function useColumnWidths(contentKey: string, taskEmpty: boolean): ColumnW
   const [custom, setCustom] = useState(() => hasWishes(wishes.current!))
   const natural = useRef<{ key: string; cols: Record<ColumnKey, number>; select: number; actions: number } | null>(null)
   const layout = useRef<Layout | null>(null)
+  /** Valid for one window width and content. */
+  const hold = useRef<{ avail: number; key: string; cols: Partial<Record<ColumnKey, number>> } | null>(null)
   const drag = useRef<{ stop: () => void } | null>(null)
   const contentRef = useRef(contentKey)
   contentRef.current = contentKey
@@ -63,7 +65,8 @@ export function useColumnWidths(contentKey: string, taskEmpty: boolean): ColumnW
     const box = boxRef.current, n = natural.current
     if (!box || !n || drag.current || !box.clientWidth) return
     const cols = empty.current || wishes.current!.set.task === 'fit' ? n.cols : { ...n.cols, task: TASK_WANTS }
-    layout.current = layoutColumns({ natural: cols, avail: box.clientWidth, fixed: n.select + n.actions, pinned: n.actions, wishes: wishes.current!, taskEmpty: empty.current })
+    if (hold.current && (hold.current.avail !== box.clientWidth || hold.current.key !== contentRef.current)) hold.current = null
+    layout.current = layoutColumns({ hold: hold.current?.cols, natural: cols, avail: box.clientWidth, fixed: n.select + n.actions, pinned: n.actions, wishes: wishes.current!, taskEmpty: empty.current })
     write(layout.current)
   }, [write])
 
@@ -112,7 +115,9 @@ export function useColumnWidths(contentKey: string, taskEmpty: boolean): ColumnW
   const resize = useCallback((k: ColumnKey, to: number | 'fit'): void => {
     if (!layout.current) return
     if (to === 'fit') measure(contentRef.current)
-    commit(resizeColumn(wishes.current!, k, to, layout.current.width))
+    const r = resizeColumn(wishes.current!, k, to, layout.current.width)
+    hold.current = { avail: boxRef.current?.clientWidth ?? 0, key: contentRef.current, cols: r.hold }
+    commit(r.wishes)
   }, [commit, measure])
 
   const start = useCallback((k: ColumnKey, e: React.PointerEvent<HTMLSpanElement>): void => {
@@ -123,6 +128,7 @@ export function useColumnWidths(contentKey: string, taskEmpty: boolean): ColumnW
     el.focus({ preventScroll: true })
     try { el.setPointerCapture(e.pointerId) } catch { /* the window listeners still work */ }
     const x0 = e.clientX
+    const most = widest(k, boxRef.current?.clientWidth ?? 0, natural.current?.actions ?? 0)
     let to = from.width[k]
     let frame = 0
     let moved = false
@@ -136,7 +142,7 @@ export function useColumnWidths(contentKey: string, taskEmpty: boolean): ColumnW
     const move = (ev: PointerEvent): void => {
       if (!moved && Math.abs(ev.clientX - x0) < 3) return
       moved = true
-      to = clampWidth(k, from.width[k] + ev.clientX - x0)
+      to = Math.min(most, clampWidth(k, from.width[k] + ev.clientX - x0))
       frame ||= requestAnimationFrame(draw)
     }
     const stop = (): void => {
@@ -181,5 +187,5 @@ export function useColumnWidths(contentKey: string, taskEmpty: boolean): ColumnW
     }
   }), [resize, start])
 
-  return { boxRef, tableRef, custom, reset: useCallback(() => commit(NO_WISHES), [commit]), handle }
+  return { boxRef, tableRef, custom, reset: useCallback(() => { hold.current = null; commit(NO_WISHES) }, [commit]), handle }
 }

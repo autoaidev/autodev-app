@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  COLUMNS, MAX_WIDTH, MIN_WIDTH, NO_WISHES, hasWishes, layoutColumns, parseWishes, resizeColumn, type ColumnWishes, type LayoutInput
+  COLUMNS, MAX_WIDTH, MIN_WIDTH, NO_WISHES, hasWishes, layoutColumns, parseWishes, resizeColumn, widest, type ColumnWishes, type LayoutInput
 } from '../src/renderer/src/components/office/agentTableColumns.ts'
 import { folderFull } from '../src/renderer/src/components/office/agentTableModel.ts'
 import { importBundled } from './_bundle.mts'
@@ -43,43 +43,60 @@ test('too little room: long text gives way first, the name last, then it scrolls
   assert.ok(tiny.width.name + 208 <= 618 - 100)
 })
 
-test('a width set by hand is kept; the edge stays where it was dropped', () => {
-  const was = lay(1900, { natural: { ...natural, role: 200, folder: 200 } })
-  const w = resizeColumn(NO_WISHES, 'role', was.width.role - 60, was.width)
-  const l = lay(1900, { natural: { ...natural, role: 200, folder: 200 }, wishes: w })
-  assert.ok(Math.abs(l.width.role - (was.width.role - 60)) <= 1)
-  assert.ok(Math.abs(l.width.name - was.width.name) <= 1, 'the columns before it don’t move')
-  assert.equal(l.total, 1900)
-  // The column before it still grows for a longer name.
-  assert.ok(lay(1900, { natural: { ...natural, name: 378, role: 200, folder: 200 }, wishes: { set: w.set, floor: { name: 300 } } }).width.name >= 378)
+/** One drag, as the hook does it: what is shown before, and after the release. */
+function drag(avail: number, key: 'role' | 'folder' | 'name' | 'status', to: (w: number) => number, over: Partial<LayoutInput> = {}) {
+  const before = lay(avail, over)
+  const px = Math.min(Math.round(to(before.width[key])), widest(key, avail, 208))
+  const r = resizeColumn(over.wishes ?? NO_WISHES, key, px, before.width)
+  return { before: before.width, px, r, after: lay(avail, { ...over, wishes: r.wishes, hold: r.hold }) }
+}
+
+test('releasing an edge: the width is kept, its edge and the name don’t move', () => {
+  for (const avail of [618, 898, 1138, 1618, 1900]) for (const key of ['role', 'folder', 'status'] as const) for (const by of [-40, 90, 400]) {
+    const { before, px, after } = drag(avail, key, (w) => w + by)
+    const at = `${avail} ${key} ${by}`
+    assert.equal(after.width[key], Math.max(MIN_WIDTH[key], px), `${at}: no snapping back`)
+    for (const k of COLUMNS.slice(0, COLUMNS.indexOf(key))) assert.ok(Math.abs(after.width[k] - before[k]) <= 1, `${at}: ${k} moved`)
+  }
+})
+
+test('a wider column scrolls the table; it never narrows the name, also after a restart', () => {
+  for (const avail of [898, 1138, 1300, 1500, 1618]) {
+    const alone = lay(avail).width.name
+    for (const role of [300, 500, 900]) {
+      const l = lay(avail, { wishes: { set: { role } } })
+      assert.ok(l.width.name >= Math.min(333, alone), `${avail}/${role}: ${l.width.name} < ${alone}`)
+      assert.equal(l.width.role, role)
+    }
+  }
+  assert.ok(lay(1138, { wishes: { set: { role: 900 } } }).total > 1138)
 })
 
 test('“fit” follows the content; a later drag replaces it', () => {
-  const w = resizeColumn(NO_WISHES, 'folder', 'fit', natural)
-  assert.equal(lay(1400, { wishes: w }).width.folder, 528)
-  assert.equal(lay(1400, { wishes: w, natural: { ...natural, folder: 210 } }).width.folder, 210)
-  assert.equal(resizeColumn(w, 'folder', 5, natural).set.folder, MIN_WIDTH.folder)
-  assert.equal(resizeColumn(w, 'folder', 99999, natural).set.folder, MAX_WIDTH)
+  const { wishes } = resizeColumn(NO_WISHES, 'folder', 'fit', natural)
+  assert.equal(lay(1400, { wishes }).width.folder, 528)
+  assert.equal(lay(1400, { wishes, natural: { ...natural, folder: 210 } }).width.folder, 210)
+  assert.equal(resizeColumn(wishes, 'folder', 5, natural).wishes.set.folder, MIN_WIDTH.folder)
+  assert.equal(resizeColumn(wishes, 'folder', 99999, natural).wishes.set.folder, MAX_WIDTH)
 })
 
 test('widths from a big window don’t break a small one', () => {
-  const wishes: ColumnWishes = { set: Object.fromEntries(COLUMNS.map((k) => [k, 900])), floor: {} }
+  const wishes: ColumnWishes = { set: Object.fromEntries(COLUMNS.map((k) => [k, 900])) }
   const l = lay(618, { wishes })
-  for (const k of COLUMNS) assert.ok(l.width[k] <= 618 * 0.6)
-  assert.ok(l.width.name + 208 <= 618 - 100, 'something of the other columns stays visible')
+  assert.ok(l.width.name + 208 <= 618 - 100, 'name and buttons stay in view and leave something to scroll')
+  assert.ok(l.total > 618)
   assert.equal(wishes.set.name, 900, 'the wish itself is kept for the big window')
-  assert.ok(lay(5000, { wishes: { set: Object.fromEntries(COLUMNS.map((k) => [k, 100])), floor: {} } }).spare > 3000, 'all by hand: the rest goes to the end')
+  assert.ok(lay(5000, { wishes: { set: Object.fromEntries(COLUMNS.map((k) => [k, 100])) } }).spare > 3000, 'all by hand: the rest goes to the end')
 })
 
 test('saved widths: only what makes sense is taken', () => {
-  for (const bad of [null, '', 'x', '[]', '3', '{"set":7}', '{"set":{"gone":90}}', '{"floor":{"name":300}}', '{"set":{"role":"12","name":-4,"task":null}}']) {
-    assert.deepEqual(parseWishes(bad), { set: {}, floor: {} }, String(bad))
+  for (const bad of [null, '', 'x', '[]', '3', '{"set":7}', '{"set":{"gone":90}}', '{"set":{"role":"12","name":-4,"task":null}}']) {
+    assert.deepEqual(parseWishes(bad), { set: {} }, String(bad))
   }
-  assert.deepEqual(parseWishes('{"set":{"role":1,"task":5000,"folder":"fit","gone":90},"floor":{"name":250.4,"role":200}}'),
-    { set: { role: MIN_WIDTH.role, task: MAX_WIDTH, folder: 'fit' }, floor: { name: 250 } })
-  const w = resizeColumn(NO_WISHES, 'role', 210, natural)
-  assert.deepEqual(parseWishes(JSON.stringify(w)), w)
-  assert.ok(hasWishes(w) && !hasWishes(NO_WISHES))
+  assert.deepEqual(parseWishes('{"set":{"role":1,"task":5000,"folder":"fit","gone":90}}'), { set: { role: MIN_WIDTH.role, task: MAX_WIDTH, folder: 'fit' } })
+  const { wishes } = resizeColumn(NO_WISHES, 'role', 210, natural)
+  assert.deepEqual(parseWishes(JSON.stringify(wishes)), wishes)
+  assert.ok(hasWishes(wishes) && !hasWishes(NO_WISHES))
 })
 
 test('folderFull shortens only the home folder', () => {
