@@ -1242,7 +1242,7 @@ ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
   const removed = res.removed
   // Drop the office's "own folder" mappings (and only the office connections WE
   // added there) — the folders themselves are untouched.
-  for (const a of cf.attachedForOffice(officeSlug)) wakeOffFirst(a.entry)
+  notifyByHand(cf.attachedForOffice(officeSlug).flatMap((a) => wakeOffFirst(a.entry).manual))
   try { for (const e of cf.clearOfficeFolders(officeSlug)) releaseOfficeConnection(e.path, e) } catch { /* best effort */ }
   // Nothing but the office marker left → remove the office folder too, so it no
   // longer counts as "On this machine".
@@ -1347,7 +1347,7 @@ function detachCharacterFolder(officeSlug: string, agentId: string): { entry: cf
     const gone = cf.clearCharacterFolder(officeSlug, agentId)
     if (!gone) return null
     const r = releaseOfficeConnection(gone.path, gone)
-    return { entry: gone, manual: [...r.manual, ...r.errors, ...wake.manual] }
+    return { entry: gone, manual: [...wake.manual, ...r.manual, ...r.errors] }
   } catch { return null }
 }
 
@@ -1356,8 +1356,15 @@ function detachCharacterFolder(officeSlug: string, agentId: string): { entry: cf
  *  wake.json) and is tried again at every start; the user is told. */
 function wakeOffFirst(e: cf.CharacterFolderEntry): { manual: string[]; wakeOff: boolean } {
   try { return { manual: [], wakeOff: turnOff(e.path, e) } } catch (x) {
-    return { manual: [`Office messages may still start work in your session in ${e.path}, because it couldn’t be turned off: ${String((x as Error)?.message ?? x)} AutoDev tries again when it starts.`], wakeOff: true }
+    return { manual: [`Office messages may still start work in your session in ${e.path}, because it couldn’t be turned off: ${String((x as Error)?.message ?? x)} AutoDev tries again when it starts.`], wakeOff: false }
   }
+}
+
+/** Where no window shows the result (office removed, character deleted or gone from the
+ *  roster), say it in a notification: "still on" must never go unsaid. */
+function notifyByHand(notes: string[]): void {
+  if (!notes.length) return
+  try { new Notification({ title: 'AutoDev: something to finish by hand', body: notes.join('\n').slice(0, 900) }).show() } catch { /* no notification support */ }
 }
 
 /** forgetCharacter's app wiring (deleted / roster-removed attached character). */
@@ -1366,7 +1373,7 @@ function characterForgetDeps(officeSlug: string, agentId: string): Parameters<ty
     tracked: (p) => manager.list().some((x) => ws.samePath(x.path, p)),
     operating: (p) => manager.isOperating(p),
     untrack: (p) => manager.remove(p),
-    detach: () => { detachCharacterFolder(officeSlug, agentId) }
+    detach: () => { notifyByHand(detachCharacterFolder(officeSlug, agentId)?.manual ?? []) }
   }
 }
 

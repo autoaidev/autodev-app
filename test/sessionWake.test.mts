@@ -300,3 +300,12 @@ test('what is said: the switch, the office and the session together', async () =
   // An office without the field, or another agent: no switch at all.
   assert.deepEqual([C.wakeOffered(a('off')), C.wakeOffered({ ...a('off'), provider: 'claude-cli' }), C.wakeOffered({ ...a('off'), wake: undefined }), C.wakeOffered({ ...a('off'), provider: 'grok-tui' })], [true, true, false, false])
 })
+
+// These handlers live in the app's entry file, which needs Electron: check the wiring.
+test('a turn-off that failed is always told, and never reported as done', () => {
+  const src = fs.readFileSync(new globalThis.URL('../src/main/index.ts', import.meta.url), 'utf8')
+  const failed = src.slice(src.indexOf('function wakeOffFirst('), src.indexOf('function notifyByHand('))
+  assert.match(failed, /couldn’t be turned off[\s\S]*wakeOff: false/, 'a failure must not count as turned off')
+  assert.match(src, /notifyByHand\(cf\.attachedForOffice\(officeSlug\)\.flatMap\(\(a\) => wakeOffFirst\(a\.entry\)\.manual\)\)/, 'removing an office')
+  assert.match(src, /detach: \(\) => \{ notifyByHand\(detachCharacterFolder\(/, 'deleting a character, or one gone from the roster')
+})
