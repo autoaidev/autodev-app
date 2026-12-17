@@ -138,3 +138,14 @@ export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: n
   if (sawHeartbeat) return ageMs > STALE_MS ? 'stalled' : 'idle'
   return freshnessVerdict(ageMs)
 }
+
+/**
+ * Activity of a loop we KNOW is alive, from its hooks verdict (null = it has never
+ * written a hook). A loop that hasn't written one has not run anything yet: it is up
+ * and waiting for its first task. The first prompt writes the file, so real work shows
+ * at once. (This used to read "just started, so working" — which then stayed WORKING
+ * for as long as no task came.)
+ */
+export function liveLoopActivity(hook: Activity | null): Activity {
+  return hook ?? 'idle'
+}

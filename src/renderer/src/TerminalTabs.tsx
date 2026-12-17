@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type React from 'react'
 import TerminalPane from './LazyTerminalPane'
 import { Icon } from '@renderer/ui'
 import { TailPath } from '@renderer/components/TailPath'
@@ -8,22 +9,28 @@ import { leaderFirst } from '@renderer/lib/leader'
 import { LeaderBadge } from '@renderer/ui/LeaderBadge'
 
 /**
- * One open pane in the office view. Two kinds:
+ * One open pane in the office view. Three kinds:
  *  - `pty`: an interactive terminal running a provider CLI (Connect & operate).
  *           `cwd`/`command` drive TerminalPane; unmounting it SIGKILLs the PTY.
  *  - `log`: a READ-ONLY live log view of a tracked AgentManager loop (Spawn office).
  *           `path` is the workspace path = key into the `agent:log` stream buffer.
  *           Closing it is view-only — the loop keeps running in the background.
+ *  - `session`: the user's OWN agent session (a character it runs), read-only, drawn
+ *           by `renderSession`. No process of ours is behind it: never a TerminalPane.
  */
 export interface OpenTerm {
   id: string
-  kind: 'pty' | 'log'
+  kind: 'pty' | 'log' | 'session'
+  /** Session tabs of a character set up to be run by the user's own session (the tab
+   *  goes when that changes); a pty carrying such a session on. */
+  ownSession?: boolean
   name: string
   agentId: string
   /** Provider label for the status badge (pty uses `command`, log uses `provider`). */
   provider?: string
-  // pty-only:
+  // pty + session (the folder):
   cwd?: string
+  // pty-only:
   mcpUrl?: string
   command?: string
   // log-only:
@@ -45,6 +52,16 @@ interface TerminalTabsProps {
   onSelect: (id: string) => void
   onClose: (id: string) => void
   onExit: (id: string) => void
+  /** Draws the active `session` tab. Only called for it, so a background session tab
+   *  reads nothing. */
+  renderSession?: (t: OpenTerm) => React.ReactNode
+  /** The character's existing session was detected (a session tab then says so). */
+  sessionExists?: (t: OpenTerm) => boolean
+  /** A line to show above a terminal (e.g. its conversation is open twice). */
+  noteFor?: (t: OpenTerm) => string | null
+  /** Shown in place of a pane when no tab is active (`activeId` = ''): the selected
+   *  character has none. Every terminal stays mounted behind it. */
+  overlay?: React.ReactNode
 }
 
 // These panes render inside the redesign OfficeView, OUTSIDE the .legacy-app
@@ -150,9 +167,14 @@ function saveAutoScroll(on: boolean): void {
 }
 
 export default function TerminalTabs({
-  terms, activeId, endedIds, onlineAgentIds, leaderAgentIds, getLog, subscribeLog, onSelect, onClose, onExit
+  terms, activeId, endedIds, onlineAgentIds, leaderAgentIds, getLog, subscribeLog, onSelect, onClose, onExit, renderSession, sessionExists, noteFor, overlay
 }: TerminalTabsProps): JSX.Element {
   const active = terms.find((t) => t.id === activeId)
+  // Keep the active tab visible in a strip with more tabs than fit.
+  const stripRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    stripRef.current?.querySelector('[data-active-tab]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeId, terms.length])
 
   // Loop log auto-scroll: `autoScroll` is the user's persisted master switch; the
   // per-pane at-bottom position is transient. The header checkbox reflects the LIVE
@@ -178,18 +200,20 @@ export default function TerminalTabs({
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       {/* Tab strip */}
-      <div style={{ display: 'flex', overflowX: 'auto', borderBottom: '1px solid var(--border)', background: 'var(--surface-stage)' }}>
+      <div ref={stripRef} style={{ display: 'flex', overflowX: 'auto', borderBottom: '1px solid var(--border)', background: 'var(--surface-stage)' }}>
         {/* Leader's tab first; the panes below keep their own (mount) order so a
             leader change never moves a live PTY's DOM node. */}
         {leaderFirst(terms, (t) => !!leaderAgentIds?.has(t.agentId)).map((t) => {
           const isActive = t.id === activeId
           const ended = t.kind === 'pty' && endedIds.has(t.id)
+          const own = t.kind === 'session'
           const online = onlineAgentIds.has(t.agentId)
-          const dot = ended ? '■' : online ? '●' : '◐'
-          const dotColor = ended ? 'var(--st-error-bright)' : online ? 'var(--st-running)' : 'var(--st-needsyou)'
+          const dot = ended ? '■' : online ? '●' : own ? '○' : '◐'
+          const dotColor = ended ? 'var(--st-error-bright)' : online ? 'var(--st-running)' : own ? 'var(--muted)' : 'var(--st-needsyou)'
           return (
             <div
               key={t.id}
+              data-active-tab={isActive ? '' : undefined}
               onClick={() => onSelect(t.id)}
               title={t.name}
               style={{
@@ -199,12 +223,15 @@ export default function TerminalTabs({
                 borderBottom: isActive ? '2px solid var(--accent)' : '2px solid transparent'
               }}
             >
-              <span style={{ color: dotColor, fontSize: 10 }} title={ended ? 'ended' : online ? 'online (MCP)' : 'connecting…'}>{dot}</span>
+              <span style={{ color: dotColor, fontSize: 10 }} title={own ? (online ? 'online' : 'not connected') : ended ? 'ended' : online ? 'online (MCP)' : 'connecting…'}>{dot}</span>
               {t.kind === 'log' && <span title="Tracked loop — read-only log" style={{ fontSize: 10 }}>▸</span>}
               <span style={{ fontSize: 12, fontWeight: isActive ? 600 : 400 }}>{t.name.split(' · ')[0]}</span>
+              {own && <span className="badge" style={{ padding: '0 7px', background: 'var(--accent-tint)', color: 'var(--accent-ink)' }} >{sessionExists?.(t) ? 'existing session' : 'read-only'}</span>}
               {leaderAgentIds?.has(t.agentId) && <LeaderBadge />}
               <button
-                title={t.kind === 'log'
+                title={own
+                  ? 'Close this view (nothing is stopped)'
+                  : t.kind === 'log'
                   ? 'Close this log view (the loop keeps running — stop it from the office header)'
                   : 'Close this terminal (ends the session — character goes offline)'}
                 aria-label={`Close ${t.name}`}
@@ -216,8 +243,8 @@ export default function TerminalTabs({
         })}
       </div>
 
-      {/* Active-tab status line */}
-      {active && (
+      {/* Active-tab status line (a session tab draws its own) */}
+      {active && active.kind !== 'session' && (
         <div style={{ padding: '8px 14px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {active.kind === 'log'
             ? <span className="badge" style={{ background: 'var(--accent-tint)', color: 'var(--accent-ink)' }}>▸ loop · read-only</span>
@@ -268,9 +295,18 @@ export default function TerminalTabs({
         </div>
       )}
 
+      {(() => {
+        const note = active && active.kind === 'pty' ? noteFor?.(active) : null
+        return note ? (
+          <div role="status" style={{ padding: '7px 14px', borderBottom: '1px solid var(--border)', background: 'var(--st-needsyou-soft)', color: 'var(--st-needsyou-ink)', fontSize: 12, lineHeight: 1.45 }}>{note}</div>
+        ) : null
+      })()}
+
       {/* Panes: pty panes ALL kept mounted (keep-alive rule); log panes are read-only. */}
       <div style={{ position: 'relative', flex: 1, minHeight: 0, background: 'var(--surface-stage)' }}>
-        {terms.map((t) => (
+        {!active && overlay && <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-0)' }}>{overlay}</div>}
+        {active?.kind === 'session' && <div key={active.id} style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>{renderSession?.(active)}</div>}
+        {terms.filter((t) => t.kind !== 'session').map((t) => (
           <div key={t.id} style={{ position: 'absolute', inset: 0, display: t.id === activeId ? 'block' : 'none' }}>
             {t.kind === 'log'
               ? <LogPane

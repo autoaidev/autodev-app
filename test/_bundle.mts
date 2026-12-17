@@ -28,6 +28,9 @@ export async function importBundled<T = any>(entry: string): Promise<T> {
     format: 'esm',
     write: false,
     logLevel: 'silent',
+    jsx: 'automatic',
+    // Components import their stylesheets + fonts; the tests only look at markup.
+    loader: { '.css': 'empty', '.woff2': 'empty' },
     // ESM builds first: jsonc-parser's UMD main require()s its own files at runtime.
     mainFields: ['module', 'main'],
     alias: { '@renderer': resolve(ROOT, 'src/renderer/src') },

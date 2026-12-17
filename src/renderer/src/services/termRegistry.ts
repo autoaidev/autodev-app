@@ -23,6 +23,9 @@
  * Operate PTY ids:  `op-<officeSlug>-<agentId>`  (a re-operated ENDED pane gets a
  *                    `#<generation>` suffix so React mounts a FRESH pane → new PTY).
  * Log ids:          `log-<officeSlug>-<agentId>`.
+ * Session ids:      `session-<officeSlug>-<agentId>` — a read-only view of the user's
+ *                    OWN agent session (a character run by it). Nothing of ours runs
+ *                    behind it: closing it only closes the view.
  * Ids embed the office slug so terms bucket back to their office even while that
  * office is momentarily absent from a poll (keeps the pane's stable React key so a
  * live PTY is never remounted/killed). Because slugs may contain '-', bucketing
@@ -89,6 +92,7 @@ type Api = {
     agentSlug: string,
     provider?: string
   ) => Promise<{ ok?: boolean; cwd?: string; error?: string }>
+  officeConnectOwnSession: typeof window.api.officeConnectOwnSession
   ptyKill: (id: string) => Promise<unknown>
 }
 const api = (): Api => (window as unknown as { api: Api }).api
@@ -137,14 +141,14 @@ export function getSnapshot(): TermSnapshot {
 
 /**
  * The office slug that OWNS a term id — the longest known slug `s` such that the
- * id starts with `op-<s>-` or `log-<s>-`. Longest-first so `acme` never swallows
+ * id starts with `op-<s>-`, `log-<s>-` or `session-<s>-`. Longest-first so `acme` never swallows
  * an `acme-2` term. Returns '' when no known slug matches (unbucketed).
  */
 function ownerSlug(id: string): string {
   let best = ''
   for (const s of seenSlugs) {
     if (s.length <= best.length) continue
-    if (id.startsWith(`op-${s}-`) || id.startsWith(`log-${s}-`)) best = s
+    if (id.startsWith(`op-${s}-`) || id.startsWith(`log-${s}-`) || id.startsWith(`session-${s}-`)) best = s
   }
   return best
 }
@@ -299,6 +303,59 @@ export function openLogs(
   if (firstId && focus) activeId = firstId
   if (changed || (firstId && focus)) emit()
   return firstId
+}
+
+const connecting = new Map<string, Promise<ConnectOwnResult>>()
+export type ConnectOwnResult = { ok: true; id: string; reused?: boolean } | { readOnly: true; open: 'yes' | 'unknown'; reason: string } | { error: string }
+
+/**
+ * "Connect" on a character run by the user's own session while none is running: main
+ * checks that its conversation isn't open anywhere and hands back the command that
+ * carries it on; it runs in an ordinary Operate pane. One at a time per character — a
+ * second click joins the first. `readOnly` = nothing was started.
+ */
+export function connectOwnSession(officeSlug: string, agent: OfficeAgent): Promise<ConnectOwnResult> {
+  seenSlugs.add(officeSlug)
+  const baseId = `op-${officeSlug}-${agent.id}`
+  const pending = connecting.get(baseId)
+  if (pending) return pending
+  const isPane = (t: OpenTerm): boolean => t.id === baseId || t.id.startsWith(`${baseId}#`)
+  const live = terms.find((t) => isPane(t) && !endedIds.has(t.id))
+  if (live) { setActiveTerm(live.id); return Promise.resolve({ ok: true, id: live.id, reused: true }) }
+  const run = (async (): Promise<ConnectOwnResult> => {
+    const r = await api().officeConnectOwnSession(officeSlug, agent.id, agent.slug, agent.provider, agent.name)
+    if (!('ok' in r)) return r
+    const ended = terms.filter(isPane).map((t) => t.id)
+    const id = `${baseId}#${Date.now()}`
+    // Its read-only view gives way to the real thing.
+    terms = [
+      ...terms.filter((t) => !isPane(t) && t.id !== `session-${officeSlug}-${agent.id}`),
+      { id, kind: 'pty', cwd: r.cwd, name: `${agent.name} · ${agent.office}`, agentId: agent.id, command: r.command, provider: r.provider, ownSession: true }
+    ]
+    dropEnded(ended)
+    activeId = id
+    emit()
+    return { ok: true, id }
+  })().finally(() => connecting.delete(baseId))
+  connecting.set(baseId, run)
+  return run
+}
+
+/**
+ * Open (or re-point) the read-only view of the user's own session in `cwd`, for a
+ * character it runs. Starts and touches nothing. `focus: false` leaves the active tab.
+ */
+export function openSession(officeSlug: string, agent: Pick<OfficeAgent, 'id' | 'name' | 'office' | 'provider'>, cwd: string, opts?: { focus?: boolean; setUp?: boolean }): string {
+  seenSlugs.add(officeSlug)
+  const id = `session-${officeSlug}-${agent.id}`
+  const term: OpenTerm = { id, kind: 'session', name: `${agent.name} · ${agent.office}`, agentId: agent.id, cwd, provider: agent.provider, ownSession: opts?.setUp === true }
+  const cur = terms.find((t) => t.id === id)
+  const same = !!cur && cur.cwd === cwd && cur.ownSession === term.ownSession && cur.name === term.name && cur.provider === term.provider
+  if (!same) terms = cur ? terms.map((t) => (t.id === id ? term : t)) : [...terms, term]
+  const focus = opts?.focus !== false && activeId !== id
+  if (focus) activeId = id
+  if (!same || focus) emit()
+  return id
 }
 
 /**
@@ -511,9 +568,10 @@ export function getEndedIds(): ReadonlySet<string> {
 export function getNotice(): string {
   return notice
 }
-/** Any open term (pty or log) — the office empty-poll keep-alive guard reads this. */
+/** Any open term (pty or log) — the office empty-poll keep-alive guard reads this.
+ *  A session view keeps nothing alive, so it doesn't count. */
 export function hasLiveTerms(): boolean {
-  return terms.length > 0
+  return terms.some((t) => t.kind !== 'session')
 }
 
 /* ------------------------------------------------------------------- hooks -- */

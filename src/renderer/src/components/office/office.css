@@ -4,25 +4,32 @@
  */
 
 /* ── Card ─────────────────────────────────────────────────────────────────── */
-/* Each card is a size container, so a narrow card swaps "Connect & operate" for
-   "Connect" instead of wrapping its action row. */
+/* Each card is a size container: its footer adapts to the card's width. */
 .ad-cc { container: cc / inline-size; }
 /* Offline: the content dims (its provider hue still reads); the footer's
    Connect button stays at full strength — it's the thing to press. */
 .ad-cc.is-offline > :not(.ad-cc-foot) { opacity: .74; }
 
-/* Main action (Connect & operate / Operate / Watch / Console): matches the 28px
+/* Main action (Connect / Operate / Watch / Console): matches the 28px
    icon buttons beside it. Hover is a soft accent wash. */
 .ad-cta { min-height: 28px; }
 .ad-cta:not(:disabled):hover {
   background: var(--bg-accent-soft) !important;
   border-color: var(--bd-accent) !important;
 }
-.ad-cta-short { display: none; }
-@container cc (max-width: 209px) {
-  .ad-cta-long { display: none; }
-  .ad-cta-short { display: inline; }
+/* "Connect to existing session" wraps inside the button rather than being cut: the
+   words are the point. The pin and ⋯ stay beside it. */
+.ad-cta-wrap {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal !important;
+  text-align: left;
+  line-height: 1.25;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
 }
+.ad-cta-wrap > svg { flex: none; }
+.ad-cc-foot > .ad-cta-wrap { flex: 1 1 0; max-width: max-content; }
 /* "not managed here" next to Watch only when there's room for both + the icons. */
 @container cc (max-width: 261px) {
   .ad-cta-elsewhere { display: none !important; }

@@ -28,7 +28,7 @@ test('classifyAgentArgv: native binaries, IDE vs terminal host', () => {
   assert.deepEqual(classifyAgentArgv(['/home/u/.grok/bin/grok', 'agent', '--always-approve', 'stdio']), { provider: 'grok', host: 'editor' })
   assert.deepEqual(classifyAgentArgv(['grok']), { provider: 'grok', host: 'terminal' })
   assert.deepEqual(classifyAgentArgv(['/usr/local/bin/opencode']), { provider: 'opencode', host: 'terminal' })
-  assert.deepEqual(classifyAgentArgv(['codex', 'exec', 'fix it']), { provider: 'codex', host: 'terminal' })
+  assert.deepEqual(classifyAgentArgv(['codex', 'exec', 'fix it']), { provider: 'codex', host: 'terminal', oneShot: true })
   assert.deepEqual(classifyAgentArgv(['C:\\Users\\u\\AppData\\Roaming\\npm\\claude.cmd']), { provider: 'claude', host: 'terminal' })
 })
 
@@ -66,7 +66,7 @@ test('isAutodevOwnerArgv: loops, office supervisor, harness, MCP bridge — not 
 
 test('parseProcStat: comm with spaces/parens; parseBootTime', () => {
   const stat = '1458407 (claude (x) y) S 1458300 1458407 1458300 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 30 0 987654 1 2'
-  assert.deepEqual(parseProcStat(stat), { ppid: 1458300, startTicks: 987654 })
+  assert.deepEqual(parseProcStat(stat), { ppid: 1458300, startTicks: 987654, tty: false })
   assert.equal(parseProcStat('garbage'), null)
   assert.equal(parseBootTime('cpu 1 2 3\nbtime 1700000000\nprocesses 5\n'), 1700000000)
   assert.equal(parseBootTime('cpu 1'), null)

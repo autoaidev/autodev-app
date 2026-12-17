@@ -11,7 +11,7 @@ import { reapGrokLeader } from './leaderStop'
 import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
-import { classifyHookActivity, STALE_MS, type Activity } from './hookActivity'
+import { classifyHookActivity, liveLoopActivity, STALE_MS, type Activity } from './hookActivity'
 import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { todoFileFrom } from './todoStatus'
@@ -1369,14 +1369,9 @@ export class AgentManager extends EventEmitter {
     } catch { return null }
   }
 
-  /**
-   * Local activity for a workspace we KNOW has a live loop (our own child or a
-   * matched external `autodev start`): a missing hooks file means the loop just
-   * started and hasn't emitted a hook yet, so read that as 'working' rather than
-   * null. Otherwise the pure classifier's verdict.
-   */
+  /** Local activity of a workspace we KNOW has a live loop (see liveLoopActivity). */
   private _activityFromHooks(path: string): Activity {
-    return this._localHookActivity(path) ?? 'working'
+    return liveLoopActivity(this._localHookActivity(path))
   }
 
   /**

@@ -41,6 +41,12 @@ export interface RunningAgent {
   host: string
   /** 'process' = running now; 'session' = its session store was written recently. */
   source: 'process' | 'session'
+  /** A one-off scripted run (`claude -p …`), not a session someone is in. */
+  oneShot?: boolean
+  /** Has a controlling terminal (Linux) — "terminal" is then known, not assumed. */
+  tty?: boolean
+  /** Command line — only in agentProcessesNow (never shown: it can hold secrets). */
+  argv?: string[]
   /** Lowest pid of the (deduped) processes. */
   pid?: number
   pids?: number[]
@@ -101,7 +107,7 @@ export function hostOf(exe: string, args: string[], kind: AgentKind): string {
  * native binary (`…/native-binary/claude …`) and a JS CLI run by a runtime
  * (`node …/@anthropic-ai/claude-code/cli.js …`).
  */
-export function classifyAgentArgv(argv: string[]): { provider: AgentKind; host: string } | null {
+export function classifyAgentArgv(argv: string[]): { provider: AgentKind; host: string; oneShot?: true } | null {
   const a = argv.filter((x) => x !== '')
   if (!a.length) return null
   const bin = baseNoExt(a[0])
@@ -123,7 +129,8 @@ export function classifyAgentArgv(argv: string[]): { provider: AgentKind; host: 
   // AutoDev's always-open grok LEADER daemon (`grok agent … leader --leader-socket …`)
   // is reparented to init, so ancestry can't tell — its argv can.
   if (kind === 'grok' && (rest.includes('--leader-socket') || (rest[0] === 'agent' && rest.includes('leader')))) return null
-  return { provider: kind, host: hostOf(exe, rest, kind) }
+  const oneShot = rest.includes('-p') || rest.includes('--print') || (kind === 'codex' && rest[0] === 'exec') || (kind === 'opencode' && rest[0] === 'run')
+  return { provider: kind, host: hostOf(exe, rest, kind), ...(oneShot ? { oneShot: true as const } : {}) }
 }
 
 /** AutoDev's own long-running processes: a loop, office supervisor, harness host,
@@ -141,7 +148,7 @@ export function isAutodevOwnerArgv(argv: string[]): boolean {
 
 /** /proc/<pid>/stat → ppid + start time (clock ticks since boot). The comm field
  *  may contain spaces and parentheses, so parse after the LAST ')'. */
-export function parseProcStat(stat: string): { ppid: number; startTicks: number } | null {
+export function parseProcStat(stat: string): { ppid: number; startTicks: number; tty: boolean } | null {
   const close = stat.lastIndexOf(')')
   if (close < 0) return null
   const f = stat.slice(close + 2).trim().split(/\s+/)
@@ -149,7 +156,7 @@ export function parseProcStat(stat: string): { ppid: number; startTicks: number 
   const ppid = Number(f[1])
   const startTicks = Number(f[19])
   if (!Number.isFinite(ppid) || !Number.isFinite(startTicks)) return null
-  return { ppid, startTicks }
+  return { ppid, startTicks, tty: Number(f[4]) > 0 } // field 7 = tty_nr
 }
 
 /** `btime` (boot time, seconds since epoch) from /proc/stat. */
@@ -221,6 +228,9 @@ export interface ScanOpts {
   /** Linux clock ticks per second (USER_HZ — 100 on every mainstream kernel). */
   clkTck?: number
   root?: string
+  /** Every agent process, AutoDev's own included, with its command line; one whose
+   *  folder can't be read is listed with cwd '' instead of being left out. */
+  everything?: { uid: number }
 }
 
 /** Running agent processes from a /proc tree (Linux). Unreadable entries — another
@@ -232,10 +242,11 @@ export async function scanProc(fs: ProcReader, opts: ScanOpts): Promise<RunningA
   try { ents = await fs.readdir(root) } catch { return [] }
   let btime: number | null = null
   try { btime = parseBootTime(await fs.readFile(`${root}/stat`)) } catch { /* no start times */ }
-  const statCache = new Map<number, { ppid: number; startTicks: number } | null>()
-  const stat = async (pid: number): Promise<{ ppid: number; startTicks: number } | null> => {
+  type Stat = ReturnType<typeof parseProcStat>
+  const statCache = new Map<number, Stat>()
+  const stat = async (pid: number): Promise<Stat> => {
     if (!statCache.has(pid)) {
-      let st: { ppid: number; startTicks: number } | null = null
+      let st: Stat = null
       try { st = parseProcStat(await fs.readFile(`${root}/${pid}/stat`)) } catch { /* gone */ }
       statCache.set(pid, st)
     }
@@ -268,14 +279,26 @@ export async function scanProc(fs: ProcReader, opts: ScanOpts): Promise<RunningA
     const cls = classifyAgentArgv(argv)
     if (!cls) continue
     let cwd: string
-    try { cwd = await fs.readlink(`${root}/${ent}/cwd`) } catch { continue } // another user's / gone
+    try { cwd = await fs.readlink(`${root}/${ent}/cwd`) } catch {
+      // another user's / gone
+      if (!opts.everything) continue
+      let uid = NaN
+      try { uid = Number((await fs.readFile(`${root}/${ent}/status`)).match(/^Uid:\s+(\d+)/m)?.[1]) } catch { continue }
+      if (uid === opts.everything.uid) out.push({ provider: cls.provider, cwd: '', host: cls.host, label: '', source: 'process', pid, argv })
+      continue
+    }
+    if (opts.everything) {
+      const st = await stat(pid)
+      out.push({ provider: cls.provider, cwd, host: cls.host, label: '', source: 'process', pid, argv, tty: st?.tty, ...(cls.oneShot ? { oneShot: true } : {}) })
+      continue
+    }
     if (!cwd || cwd.endsWith(' (deleted)') || cwd === '/') continue
     if (opts.isExcludedCwd(cwd)) continue
     try { if (isAutodevEnv(await fs.readFile(`${root}/${ent}/environ`))) continue } catch { /* unreadable: ancestry decides */ }
     if (await ownedByAutodev(pid)) continue
     const st = await stat(pid)
     const startedAt = st && btime != null ? Math.round(btime * 1000 + (st.startTicks / clk) * 1000) : undefined
-    out.push({ provider: cls.provider, cwd, host: cls.host, label: `${PROVIDER_NAMES[cls.provider]} · ${cls.host}`, source: 'process', pid, startedAt })
+    out.push({ provider: cls.provider, cwd, host: cls.host, label: `${PROVIDER_NAMES[cls.provider]} · ${cls.host}`, source: 'process', pid, startedAt, tty: st?.tty, ...(cls.oneShot ? { oneShot: true } : {}) })
   }
   return out
 }
@@ -341,7 +364,7 @@ export function agentsFromPs(rows: PsRow[], cwds: Map<number, string>, opts: { s
     if (!cls) continue
     const cwd = cwds.get(r.pid)
     if (!cwd || cwd === '/' || opts.isExcludedCwd(cwd) || owned(r.pid)) continue
-    out.push({ provider: cls.provider, cwd, host: cls.host, label: `${PROVIDER_NAMES[cls.provider]} · ${cls.host}`, source: 'process', pid: r.pid, startedAt: r.startedAt })
+    out.push({ provider: cls.provider, cwd, host: cls.host, label: `${PROVIDER_NAMES[cls.provider]} · ${cls.host}`, source: 'process', pid: r.pid, startedAt: r.startedAt, ...(cls.oneShot ? { oneShot: true } : {}) })
   }
   return out
 }
@@ -491,6 +514,10 @@ export interface DetectOpts {
   timeoutMs?: number
   /** Include recently-active session stores (default true). */
   sessions?: boolean
+  /** Include one-off scripted runs (default true). */
+  oneShots?: boolean
+  /** Reject when the process list took too long, instead of answering "none". */
+  strict?: boolean
 }
 
 /**
@@ -519,6 +546,73 @@ export async function detectRunningAgents(o: DetectOpts): Promise<RunningAgent[]
   const sessions: Promise<RunningAgent[]> = o.sessions === false
     ? Promise.resolve([])
     : scanSessionStores(nodeSessionFs, { home, now: o.now ?? Date.now(), isExcludedCwd: o.isExcludedCwd })
-  const [a, b] = await Promise.all([within(procs, ms, []), within(sessions, ms, [])])
-  return dedupeAgents([...a, ...b], platform === 'win32')
+  const [found, b] = await Promise.all([within<RunningAgent[] | null>(procs, ms, null), within(sessions, ms, [])])
+  if (!found && o.strict) throw new Error('The process list took too long.')
+  const a = found ?? []
+  return dedupeAgents([...a.filter((x) => o.oneShots !== false || !x.oneShot), ...b], platform === 'win32')
+}
+
+/** Whether `pid` is still an agent session in `cwd` — one process looked at instead of
+ *  a whole scan. Reads only; on macOS just its existence (signal 0 delivers nothing). */
+export async function agentStillIn(pid: number, cwd: string, platform: NodeJS.Platform = process.platform, fs: ProcReader = nodeProcReader): Promise<boolean> {
+  try {
+    if (platform !== 'linux') { process.kill(pid, 0); return true }
+    if (cwdKey(await fs.readlink(`/proc/${pid}/cwd`), false) !== cwdKey(cwd, false)) return false
+    const cls = classifyAgentArgv((await fs.readFile(`/proc/${pid}/cmdline`)).split('\0').filter(Boolean))
+    return !!cls && !cls.oneShot
+  } catch { return false }
+}
+
+/** Split a Windows command line into arguments (quotes group, as CommandLineToArgvW). */
+export function splitWindowsCommandLine(line: string): string[] {
+  return (line.match(/(?:[^\s"]+|"[^"]*")+/g) ?? []).map((x) => x.replace(/"/g, ''))
+}
+
+/** `Win32_Process | Select ProcessId,CommandLine,ExecutablePath | ConvertTo-Json` → agent
+ *  processes; null when the output isn't a process list (blocked, timed out). */
+export function parseWindowsProcesses(json: string): RunningAgent[] | null {
+  let rows: unknown
+  try { rows = JSON.parse(json) } catch { return null }
+  if (!Array.isArray(rows) || !rows.length) return null
+  const out: RunningAgent[] = []
+  for (const r of rows as Array<{ ProcessId?: number; CommandLine?: string | null; ExecutablePath?: string | null }>) {
+    const argv = splitWindowsCommandLine(String(r?.CommandLine || (r?.ExecutablePath ? `"${r.ExecutablePath}"` : '')))
+    const cls = classifyAgentArgv(argv)
+    if (cls) out.push({ provider: cls.provider, cwd: '', host: cls.host, label: '', source: 'process', pid: r.ProcessId, argv, ...(cls.oneShot ? { oneShot: true } : {}) })
+  }
+  return out
+}
+
+/**
+ * EVERY agent process of this user right now, with command lines — for deciding whether
+ * a conversation is open somewhere before opening it here. Null when that can't be told
+ * (the list couldn't be read, or took too long); never a silently short list.
+ */
+export async function agentProcessesNow(o: { platform?: NodeJS.Platform; timeoutMs?: number } = {}): Promise<RunningAgent[] | null> {
+  const platform = o.platform ?? process.platform
+  const ms = o.timeoutMs ?? 5000
+  const uid = typeof process.getuid === 'function' ? process.getuid() : -1
+  const run = async (): Promise<RunningAgent[] | null> => {
+    if (platform === 'linux') {
+      await fsp.readFile(`/proc/${process.pid}/stat`) // throws when /proc isn't usable
+      return scanProc(nodeProcReader, { selfPid: process.pid, isExcludedCwd: () => false, everything: { uid } })
+    }
+    if (platform === 'darwin') {
+      const rows = parsePs(await execText('ps', ['-axo', 'pid=,ppid=,uid=,lstart=,command='], ms))
+      if (!rows.length) return null
+      const pids = psAgentPids(rows, uid)
+      const cwds = pids.length ? parseLsofCwd(await execText('lsof', ['-a', '-d', 'cwd', '-Fn', '-p', pids.join(',')], ms)) : new Map<number, string>()
+      return rows.filter((r) => pids.includes(r.pid)).flatMap((r) => {
+        const argv = argvFromPsCommand(r.command)
+        const cls = classifyAgentArgv(argv)
+        return cls ? [{ provider: cls.provider, cwd: cwds.get(r.pid) ?? '', host: cls.host, label: '', source: 'process' as const, pid: r.pid, argv, ...(cls.oneShot ? { oneShot: true } : {}) }] : []
+      })
+    }
+    if (platform === 'win32') {
+      return parseWindowsProcesses(await execText('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine,ExecutablePath)'], ms))
+    }
+    return null
+  }
+  return within(run().catch(() => null), ms, null)
 }

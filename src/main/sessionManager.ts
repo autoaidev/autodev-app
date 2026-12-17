@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import { existsSync, readdirSync, readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'fs'
+import { existsSync, promises as fsp, readdirSync, readFileSync, statSync, openSync, readSync, closeSync } from 'fs'
 import { execFile } from 'child_process'
 import type { FSWatcher } from 'chokidar'
 
@@ -19,6 +19,8 @@ import { join } from 'path'
 import { resolveCliJs, nodeRunner } from './cli'
 import { underProjects } from './sessionConfine'
 import { sessionStoresFingerprint, GatedScan } from './sessionStoreFingerprint'
+import { FolderSessions, pickFolderSession, readLinesBackward, type FolderSessionCandidate } from './folderSession'
+import { folderKey } from './characterFolders'
 
 /**
  * Discovers and live-streams Claude Code sessions on this machine.
@@ -49,6 +51,19 @@ export interface SessionMsg {
   role: 'user' | 'assistant' | 'tool' | 'system'
   text: string
   ts?: number
+}
+
+/** The conversation the user is having in one folder (see folderSession.ts). */
+export interface FolderSession {
+  /** 'unsupported' = AutoDev can't read this provider's conversations. */
+  status: 'found' | 'none' | 'unsupported'
+  provider: string
+  session?: SessionMeta
+  /** When its last message was written (ms) — not the file's last write, which also
+   *  moves when a process merely exits. */
+  lastMessageAt?: number
+  /** Mid-turn by what the transcript says (absent where the store doesn't say). */
+  inTurn?: boolean
 }
 
 const claudeDir = (): string => join(homedir(), '.claude')
@@ -127,11 +142,25 @@ function extractText(message: any): string {
   return ''
 }
 
+/** True when every block of a message is of `type` (thinking blocks aside). */
+function onlyBlocks(message: any, type: string): boolean {
+  const c = message?.content
+  if (!Array.isArray(c)) return false
+  const seen = c.filter((b: any) => b?.type !== 'thinking' && b?.type !== 'redacted_thinking')
+  return seen.length > 0 && seen.every((b: any) => b?.type === type)
+}
+
 function shortJson(v: unknown): string {
   try {
     const s = typeof v === 'string' ? v : JSON.stringify(v)
     return s.length > 120 ? s.slice(0, 120) + '…' : s
   } catch { return '' }
+}
+
+/** A message as shown: a pasted log of megabytes would stall the window. */
+const SHOWN_MAX = 20_000
+function shown(text: string): string {
+  return text.length <= SHOWN_MAX ? text : `${text.slice(0, SHOWN_MAX)}\n\n… (${(text.length - SHOWN_MAX).toLocaleString('en-US')} more characters)`
 }
 
 /** Parse a transcript line into a renderable message, or null to skip. */
@@ -140,8 +169,10 @@ function parseLine(line: string): SessionMsg | null {
   try {
     const o = JSON.parse(line) as Record<string, any>
     const ts = o.timestamp ? Date.parse(o.timestamp) : undefined
-    if (o.type === 'user') return { role: 'user', text: extractText(o.message), ts }
-    if (o.type === 'assistant') return { role: 'assistant', text: extractText(o.message), ts }
+    // Claude stores tool results as `user` entries and tool calls as `assistant` ones;
+    // neither is somebody talking, so they render as tool lines (not as "you").
+    if (o.type === 'user') return o.isMeta ? null : { role: onlyBlocks(o.message, 'tool_result') ? 'tool' : 'user', text: shown(extractText(o.message)), ts }
+    if (o.type === 'assistant') return { role: onlyBlocks(o.message, 'tool_use') ? 'tool' : 'assistant', text: shown(extractText(o.message)), ts }
     if (o.type === 'system' && o.content) return { role: 'system', text: String(o.content).slice(0, 200), ts }
     return null
   } catch { return null }
@@ -310,34 +341,57 @@ export class SessionManager extends EventEmitter {
     } catch { return [] }
   }
 
-  /** Claude FS backlog: reads the transcript tail and seeds the tail offset so a
-   *  subsequent open() continues from the right byte. */
-  private _claudeBacklog(file: string, limit = 300): SessionMsg[] {
-    if (!underProjects(file) || !existsSync(file)) return []
-    const size = safeSize(file)
-    const MAX = 2_000_000 // last ~2 MB is plenty for `limit` messages
-    let text = ''
-    try {
-      if (size > MAX) {
-        const fd = openSync(file, 'r')
-        try {
-          const buf = Buffer.alloc(MAX)
-          readSync(fd, buf, 0, MAX, size - MAX)
-          text = buf.toString('utf8')
-        } finally { closeSync(fd) }
-        const nl = text.indexOf('\n')
-        if (nl >= 0) text = text.slice(nl + 1) // drop the partial first line
-      } else {
-        text = readFileSync(file, 'utf8')
+  /**
+   * The conversation the user is having in `folder`: the newest one started in exactly
+   * that folder. Looks in the character's own provider first, then in the other stores
+   * we can read cheaply (the folder may well be worked in with another agent).
+   * `currentId` is the one already shown, so the answer stays put while it's going.
+   */
+  async forFolder(opts: { cwd: string; provider?: string; currentId?: string }): Promise<FolderSession> {
+    const family = sessionFamily(opts.provider)
+    if (!opts.cwd) return { status: 'none', provider: family }
+    const order = [family, 'claude', 'grok'].filter((p, i, a) => a.indexOf(p) === i)
+    for (const p of order) {
+      const pick = pickFolderSession(await this._candidates(p, opts.cwd), opts.currentId)
+      if (!pick) continue
+      return {
+        status: 'found', provider: p, lastMessageAt: pick.lastMessageAt, ...(pick.inTurn === undefined ? {} : { inTurn: pick.inTurn }),
+        session: {
+          id: pick.id, provider: p, file: pick.file, project: '', cwd: pick.cwd, title: pick.title,
+          mtime: pick.mtimeMs, sizeKb: Math.round(pick.size / 1024), msgs: 0, live: isLive(pick.lastMessageAt)
+        }
       }
-    } catch { /* unreadable */ }
-    const msgs: SessionMsg[] = []
-    for (const line of text.split('\n')) {
-      const m = parseLine(line)
-      if (m && m.text) msgs.push(m)
     }
-    this._offsets.set(file, size)
-    return msgs.slice(-limit)
+    return { status: ['claude', 'grok', 'opencode', 'copilot'].includes(family) ? 'none' : 'unsupported', provider: family }
+  }
+
+  private _folder = new FolderSessions({ home: homedir(), grokHome: process.env['GROK_HOME'] })
+
+  private async _candidates(provider: string, cwd: string): Promise<FolderSessionCandidate[]> {
+    if (provider === 'claude') return this._folder.claude(cwd)
+    if (provider === 'grok') return this._folder.grok(cwd)
+    if (provider !== 'opencode' && provider !== 'copilot') return []
+    // Their stores need the CLI; discover() only re-runs it when a store changed.
+    return (await this.discover())
+      .filter((s) => s.provider === provider && s.cwd && folderKey(s.cwd) === folderKey(cwd))
+      .map((s) => ({ id: s.id, provider, file: s.file, cwd: s.cwd, title: s.title, mtimeMs: s.mtime, birthMs: 0, size: 0, lastMessageAt: s.mtime }))
+  }
+
+  /** Claude FS backlog: the newest `limit` messages, read backwards from the end in
+   *  bounded steps (a transcript can be gigabytes, and one pasted image can be larger
+   *  than a fixed tail). Seeds the tail offset so open() continues right after it. */
+  private async _claudeBacklog(file: string, limit = 300): Promise<SessionMsg[]> {
+    if (!underProjects(file) || !existsSync(file)) return []
+    const msgs: SessionMsg[] = []
+    try {
+      const { end } = await readLinesBackward(file, (line) => {
+        const m = parseLine(line)
+        if (m && m.text) msgs.push(m)
+        return msgs.length < limit
+      })
+      this._offsets.set(file, end)
+    } catch { /* unreadable */ }
+    return msgs.reverse()
   }
 
   /** Start tailing a transcript; emits `data` {file, msgs} as lines are appended. */
@@ -345,10 +399,14 @@ export class SessionManager extends EventEmitter {
     if (!underProjects(file)) return
     if (this._watchers.has(file)) return
     if (!existsSync(file)) return
-    if (!this._offsets.has(file)) this._offsets.set(file, 0)
+    if (!this._offsets.has(file)) this._offsets.set(file, safeSize(file))
     const w = watch(file, { ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 150, pollInterval: 50 } })
-    w.on('change', () => this._drain(file))
+    w.on('change', () => void this._drain(file))
+    // A tool that replaces the file (write + rename) shows up as a new file.
+    w.on('add', () => void this._drain(file))
     this._watchers.set(file, w)
+    // Anything appended between reading the backlog and the watcher being ready.
+    w.on('ready', () => void this._drain(file))
   }
 
   close(file: string): void {
@@ -363,21 +421,54 @@ export class SessionManager extends EventEmitter {
     this._offsets.clear()
   }
 
-  /** Read appended bytes since the last offset, parse new lines, emit them. */
-  private _drain(file: string): void {
-    const from = this._offsets.get(file) ?? 0
-    const size = safeSize(file)
-    if (size <= from) { this._offsets.set(file, size); return }
-    const stream = createReadStream(file, { start: from, end: size - 1, encoding: 'utf8' })
-    let buf = ''
-    stream.on('data', (c) => { buf += c })
-    stream.on('end', () => {
-      this._offsets.set(file, size)
-      const msgs = buf.split('\n').map(parseLine).filter((m): m is SessionMsg => !!m && !!m.text)
-      if (msgs.length) this.emit('data', { file, msgs })
-    })
-    stream.on('error', () => { this._offsets.set(file, size) })
+  /** Read the COMPLETE lines appended since the last offset and emit their messages.
+   *  One pass at a time per file; a burst larger than DRAIN_MAX skips to its end. */
+  private async _drain(file: string): Promise<void> {
+    if (this._draining.has(file)) { this._draining.set(file, true); return }
+    this._draining.set(file, false)
+    try {
+      do {
+        this._draining.set(file, false)
+        await this._drainOnce(file)
+      } while (this._draining.get(file) && this._watchers.has(file))
+    } catch { /* unreadable right now — the next change tries again */ } finally { this._draining.delete(file) }
   }
+  private _draining = new Map<string, boolean>()
+
+  private async _drainOnce(file: string): Promise<void> {
+    const fh = await fsp.open(file, 'r')
+    let msgs: SessionMsg[] = []
+    try {
+      const { size } = await fh.stat()
+      const known = this._offsets.get(file) ?? 0
+      // Rewritten shorter (compacted / pruned by a tool): carry on from its new end.
+      if (size < known) { this._offsets.set(file, size); return }
+      if (size === known) return
+      const from = Math.max(known, size - DRAIN_MAX)
+      const buf = Buffer.alloc(size - from)
+      const { bytesRead } = await fh.read(buf, 0, buf.length, from)
+      const lastNl = buf.lastIndexOf(10, bytesRead - 1)
+      if (bytesRead <= 0) return
+      if (lastNl < 0) {
+        // Still one unfinished line; give up on it only when it outgrows the window.
+        if (from > known) this._offsets.set(file, size)
+        return
+      }
+      const firstNl = from > known ? buf.indexOf(10) : -1
+      msgs = buf.toString('utf8', firstNl + 1, lastNl + 1).split('\n').map(parseLine).filter((m): m is SessionMsg => !!m && !!m.text)
+      if (!this._watchers.has(file)) return // closed meanwhile
+      this._offsets.set(file, from + lastNl + 1)
+    } finally { await fh.close() }
+    if (msgs.length) this.emit('data', { file, msgs })
+  }
+}
+
+/** Most appended bytes read in one go. */
+const DRAIN_MAX = 8 * 1024 * 1024
+
+/** A character's provider id (`claude-tui`, `grok-acp`, '') → its session store. */
+export function sessionFamily(provider?: string): string {
+  return (provider || 'claude').toLowerCase().split('-')[0] || 'claude'
 }
 
 function safeSize(file: string): number {

@@ -27,6 +27,8 @@ export interface OfficeCardProps {
   group: OfficeGroup
   selected: boolean
   running: boolean
+  /** Offline characters ⚡ Spawn would start (default: every offline one). */
+  startable?: number
   busy: '' | 'spawning' | 'stopping'
   onSelect: () => void
   onSpawn: () => void
@@ -47,6 +49,7 @@ export function OfficeCard({
   group,
   selected,
   running,
+  startable,
   busy,
   onSelect,
   onSpawn,
@@ -57,6 +60,7 @@ export function OfficeCard({
 }: OfficeCardProps): React.JSX.Element {
   const total = group.agents.length
   const online = group.onlineCount
+  const toStart = startable ?? group.agents.length - online
   // 8/12 green · 2/12 amber (partial) · 0/5 grey (none) — per spec.
   const badgeVariant = online === 0 ? 'neutral' : online >= total ? 'green' : 'amber'
   // Basic keeps the card to name + LIVE + ONE button: the per-character rainbow tick
@@ -184,7 +188,7 @@ export function OfficeCard({
             </Button>
           </div>
         )}
-        {online < total && !liveElsewhere && (
+        {toStart > 0 && !liveElsewhere && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button
               variant="primary"
@@ -193,8 +197,8 @@ export function OfficeCard({
               disabled={busy === 'spawning'}
               onClick={onSpawn}
               title={
-                online > 0
-                  ? `Start the ${total - online} offline character${total - online === 1 ? '' : 's'} in this office as tracked loops`
+                toStart < total
+                  ? `Start the ${toStart} offline character${toStart === 1 ? '' : 's'} in this office as tracked loops`
                   : 'Start every character in this office as a tracked loop'
               }
             >

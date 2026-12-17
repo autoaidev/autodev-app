@@ -6,6 +6,8 @@
  * OfficeView and the components/office/* cards stay small and share one vocabulary.
  */
 
+import type { OwnSession } from './ownSession'
+
 /** A flat office character as returned by `officeAgents()`. */
 export interface OfficeAgent {
   office: string
@@ -30,6 +32,10 @@ export interface OfficeAgent {
   isLeader?: boolean
   /** The character's role in the team (e.g. "Backend engineer"), when the office has one. */
   role?: string
+  /** The user's own agent session that runs this character (`setUp`), or that is
+   *  running in the folder it uses. Main reads it from this computer; for a set-up one
+   *  `online` / `status` above already come from it. */
+  ownSession?: OwnSession
 }
 
 /**
@@ -242,6 +248,17 @@ export function characterWorking(a: OfficeAgent, localActivity?: string): boolea
   if (!a.online || tickFor(a) === 'needs-you') return false
   if (localActivity != null) return localActivity === 'working'
   return officeStatusWorking(a.status)
+}
+
+/**
+ * The "what it's doing" line of a working character: the office's own narration, else
+ * the local current task, else nothing ("Working…"). A bare state word is not a
+ * narration: right after a task lands locally the office still says "idle", and that
+ * must never be what a working card reads.
+ */
+export function workingText(status: string | undefined, localTask?: string): string | undefined {
+  const s = (status ?? '').trim()
+  return (/^(idle|active|working|reading|thinking|waiting|offline|online)?$/i.test(s) ? '' : s) || localTask || undefined
 }
 
 /** True when an error means the office session is dead and re-login is required. */

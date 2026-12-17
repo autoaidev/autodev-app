@@ -76,6 +76,14 @@ export interface RunnerStatus {
   hint: string
   internal?: boolean
 }
+/** The user's conversation in one folder (mirrors main/sessionManager.ts). */
+export interface FolderSession {
+  status: 'found' | 'none' | 'unsupported'
+  provider: string
+  session?: { id: string; provider: string; file: string; project: string; cwd: string; title: string; mtime: number; sizeKb: number; msgs: number; live: boolean }
+  lastMessageAt?: number
+  inTurn?: boolean
+}
 export interface ModelCatalogEntry {
   family: string
   default: string
@@ -395,6 +403,8 @@ const api = {
   // Sessions — capture existing sessions across providers (discover + read; claude live-tail)
   sessionsDiscover: (force?: boolean) => ipcRenderer.invoke('sessions:discover', force === true),
   sessionBacklog: (opts: { file?: string; provider?: string; id?: string; cwd?: string }) => ipcRenderer.invoke('sessions:backlog', opts),
+  // The conversation the user is having in a folder (a character run by their own session).
+  sessionForFolder: (opts: { cwd: string; provider?: string; currentId?: string }): Promise<FolderSession> => ipcRenderer.invoke('sessions:forFolder', opts),
   sessionOpen: (file: string) => ipcRenderer.invoke('sessions:open', file),
   sessionClose: (file: string) => ipcRenderer.invoke('sessions:close', file),
   onSessionData: (cb: (d: { file: string; msgs: any[] }) => void) => sub('session:data', cb),
@@ -421,6 +431,11 @@ const api = {
   officeAgents: (fresh?: boolean) => ipcRenderer.invoke('office:agents', fresh === true),
   /** The office sprite sheets (data: URIs) by index — fetched once, cached by the renderer. */
   officeSprites: (indices: number[]): Promise<Record<number, string>> => ipcRenderer.invoke('office:sprites', indices),
+  // Carry on a session-mode character's last conversation in a terminal here. `readOnly`
+  // = not started, it is (or may be) open elsewhere: show it and say `reason`.
+  officeConnectOwnSession: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string):
+    Promise<{ ok: true; cwd: string; command: string; provider: string; resumed: boolean } | { readOnly: true; open: 'yes' | 'unknown'; reason: string } | { error: string }> =>
+    ipcRenderer.invoke('office:connectOwnSession', officeSlug, agentId, agentSlug, provider, name),
   officeOperate: (officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => ipcRenderer.invoke('office:operate', officeSlug, agentId, agentSlug, provider, name),
   // Open a character's working folder (its office loop/operate cwd) in the OS file
   // manager. Creates the scratch dir if it doesn't exist yet, so it never dead-ends.

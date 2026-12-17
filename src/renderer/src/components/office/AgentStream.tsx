@@ -105,7 +105,7 @@ export function AgentStream({
         <div style={{ padding: '10px 14px', minHeight: 0 }}>
           {latest.length === 0 ? (
             <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-faint)' }}>
-              {agent.online ? 'Waiting for activity…' : 'This character is offline. Connect & operate it, or Spawn the office.'}
+              {agent.online ? 'Waiting for activity…' : 'This character is offline. Connect it to start.'}
             </div>
           ) : (
             latest.map((m) => (
@@ -173,7 +173,7 @@ export function AgentStream({
         </div>
         {/* Neutral, not amber: this is a normal watch view, not a warning. The
             tooltip says what "watching" means and how to take the controls. */}
-        <Pill variant="neutral" mono title="You're watching this character's office activity. To type into its session, use Connect & operate on its card.">
+        <Pill variant="neutral" mono title="You're watching this character's office activity. To type into its session, use Operate on its card.">
           WATCHING
         </Pill>
         <Button variant="secondary" size="sm" onClick={onOpenAgent} title="Open this character in the Agents tab">
@@ -185,7 +185,7 @@ export function AgentStream({
       <div ref={bodyRef} onScroll={onScroll} style={{ flex: 1, overflow: 'auto', padding: '10px 14px', minHeight: 0 }}>
         {messages.length === 0 && (
           <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-faint)', padding: '8px 0' }}>
-            {agent.online ? 'Waiting for activity…' : 'This character is offline. Connect & operate it, or Spawn the office.'}
+            {agent.online ? 'Waiting for activity…' : 'This character is offline. Connect it to start.'}
           </div>
         )}
         {messages.map((m) => (

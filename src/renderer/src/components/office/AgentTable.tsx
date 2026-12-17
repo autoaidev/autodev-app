@@ -38,6 +38,8 @@ export interface AgentRowInfo {
   elsewhere: boolean
   modelLabel: string
   pinned: boolean
+  /** The tab on the user's existing session is open (agent.ownSession). */
+  sessionOpen: boolean
 }
 
 export interface AgentTableProps {
@@ -291,6 +293,9 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
               onStop={p.onStop}
               onRestart={p.onRestart}
               onWatch={p.onSelect}
+              ownSession={a.ownSession}
+              sessionOpen={p.sessionOpen}
+              onOpenSession={p.onOpenSession}
             />
           </span>
           <CharacterMoreMenu
@@ -304,6 +309,7 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
             onResolveDir={p.onResolveDir}
             onMakeLeader={p.onMakeLeader}
             onRemoveLeader={p.onRemoveLeader}
+            onStartSeparate={p.onStartSeparate}
             onRename={p.onRename}
             onDelete={p.onDelete}
           />
@@ -337,7 +343,7 @@ export function AgentTable({
   // Folder column: where each character works (attached folder or its default).
   // Read once per character through the shared cache (kept across table mounts);
   // OfficeView invalidates a character when its Settings close or folders move.
-  const folderVersion = useSyncExternalStore(characterFolders.subscribe, characterFolders.version)
+  const folderVersion = useSyncExternalStore(characterFolders.subscribe, characterFolders.version, characterFolders.version)
   const idsKey = agents.map((a) => `${a.officeSlug}/${a.id}/${a.slug}`).join('|')
   useEffect(() => {
     characterFolders.ensure(agents.map((a) => ({ officeSlug: a.officeSlug, id: a.id, slug: a.slug })))
@@ -372,7 +378,8 @@ export function AgentTable({
           <col style={{ width: 116 }} />
           <col style={{ width: 120 }} />
           <col />
-          <col style={{ width: 146 }} />
+          {/* Wide enough for “Connect to existing session” on two lines. */}
+          <col style={{ width: 184 }} />
         </colgroup>
         <thead>
           <tr>

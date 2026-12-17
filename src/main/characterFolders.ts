@@ -306,6 +306,17 @@ export function isSessionOperated(e: Pick<CharacterFolderEntry, 'mode'> | null |
   return e?.mode === 'session'
 }
 
+/**
+ * Why AutoDev won't open a terminal / loop for this character, or null when it may:
+ * the user's own session in its folder IS the character, and a second agent there
+ * would work on the same files as a different conversation.
+ */
+export function sessionOperateRefusal(officeSlug: string, agentId: string | undefined, agentSlug: string | undefined, name?: string, file: string = characterFoldersPath()): string | null {
+  const e = characterFolderFor(officeSlug, agentId, agentSlug, file)
+  if (!e || !isSessionOperated(e)) return null
+  return `${name || e.name || 'This character'} is run by your own session in ${e.path}, so AutoDev won’t start a second agent there. To let AutoDev run it, turn on “Run an AutoDev loop here” in the character’s settings.`
+}
+
 /** Every mapping, flattened. */
 export function listAttached(file: string = characterFoldersPath()): AttachedRef[] {
   const out: AttachedRef[] = []

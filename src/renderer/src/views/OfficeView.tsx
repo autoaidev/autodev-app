@@ -14,6 +14,8 @@ import { RenameCharacterModal, DeleteCharacterModal } from '../components/office
 import { BulkModelModal, type BulkModelAdapter } from '../modals/BulkModelModal'
 import { BulkOfficeMcpModal } from '../modals/BulkOfficeMcpModal'
 import { AgentStream } from '../components/office/AgentStream'
+import { SessionPane, ExistingSessionPanel } from '../components/office/SessionPane'
+import { paneFor, tabAfterClose, existingSession, bulkStartable, secondCopyNote } from '../components/office/ownSession'
 import { EventsPanel } from '../components/office/EventsPanel'
 import { OfficeRoom } from '../components/office/OfficeRoom'
 import { OfficeChat } from '../components/office/OfficeChat'
@@ -31,6 +33,7 @@ import {
   OFFICE_SORTS,
   sortOffices,
   characterWorking,
+  workingText,
   classifyOfficeLocality,
   type LocalLoopOwner
 } from '../components/office/officeTypes'
@@ -130,7 +133,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── per-character SETTINGS editor (provider / model / name) ──
   const [settingsCharId, setSettingsCharId] = useState('')
-  const onCharacterFolderSaved = useCallback((id: string) => { characterFolders.invalidate((r) => r.id === id) }, [])
+  const onCharacterFolderSaved = useCallback((id: string) => { characterFolders.invalidate((r) => r.id === id); void officeService.refresh() }, [])
   // Per-agent EVENTS modal (item 7): the id of the character whose events modal is
   // open (the enriched EventsPanel, agent-locked, with search + paging).
   const [eventsCharId, setEventsCharId] = useState('')
@@ -353,11 +356,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   /** Merge the office character with its immediate local signal → the card's
    *  working verdict + activity line + working-since. */
   const workingFor = useCallback((a: OfficeAgent): { working: boolean; text?: string; since?: number; lastActivity?: number; needsAuth: boolean; authMessage?: string; authProvider?: string } => {
+    // Run by the user's own session: main already put that session's state in the row. A
+    // local entry would be the character's OLD AutoDev folder, which says nothing here.
+    if (a.ownSession?.setUp) {
+      const busy = characterWorking(a)
+      return { working: busy, text: busy ? workingText(a.status) : undefined, lastActivity: a.ownSession.lastMessageAt, needsAuth: false }
+    }
     const local = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
     const working = characterWorking(a, local?.activity)
     // Prefer the office's own live narration (status) as the "what it's doing" line;
     // else the local current task. Never fabricated — undefined falls back to "Working…".
-    const text = working ? ((a.status && a.status.trim()) || local?.text) : undefined
+    const text = working ? workingText(a.status, local?.text) : undefined
     // A locally-tracked agent paused for re-auth surfaces its provider sign-in action.
     const needsAuth = local?.activity === 'needs-auth'
     return { working, text, since: local?.since, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider: local?.authProvider }
@@ -368,6 +377,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const workingAgentIds = useMemo(() => {
     const s = new Set<string>()
     for (const a of office.agents) {
+      if (a.ownSession?.setUp) { if (characterWorking(a)) s.add(a.id); continue }
       const local = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
       if (characterWorking(a, local?.activity)) s.add(a.id)
     }
@@ -461,6 +471,27 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     () => selectedGroup?.agents.find((a) => a.id === focusedId) ?? selectedGroup?.agents[0],
     [selectedGroup, focusedId]
   )
+
+  // ── characters with the user's OWN session (OfficeAgent.ownSession, read by main
+  //    from this computer) ── An existing session is only ever SHOWN, in a read-only
+  //    tab; nothing is started next to it.
+  const openSessionTab = useCallback((a: OfficeAgent, notice?: { open: 'yes' | 'unknown'; reason: string }): void => {
+    setFocusedId(a.id)
+    setSessionNotice((prev) => (prev[a.id] === notice ? prev : { ...prev, [a.id]: notice }))
+    if (a.ownSession) termRegistry.openSession(a.officeSlug, a, a.ownSession.folder, { setUp: a.ownSession.setUp })
+  }, [])
+  const [sessionNotice, setSessionNotice] = useState<Record<string, { open: 'yes' | 'unknown'; reason: string } | undefined>>({})
+  // Keep the tabs in step: the character was given back to AutoDev or removed → its
+  // view goes; its folder changed → the view follows.
+  useEffect(() => {
+    if (!selectedGroup) return
+    for (const t of termRegistry.listForOffice(selectedGroup.slug)) {
+      if (t.kind !== 'session') continue
+      const a = selectedGroup.agents.find((x) => x.id === t.agentId)
+      if (!a || (t.ownSession && !a.ownSession?.setUp)) termRegistry.close(t.id)
+      else if (a.ownSession) termRegistry.openSession(a.officeSlug, a, a.ownSession.folder, { focus: false, setUp: a.ownSession.setUp })
+    }
+  }, [selectedGroup])
 
   // ── pinned / favourite characters (client-side, per-user, per-office) ───────
   // A viewer preference persisted to localStorage (no backend / IPC): pinned cards
@@ -574,6 +605,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Operate stays offered (fail open). The copy stays neutral ("not managed here"),
   // never asserting "another PC", for the truly-unknown case discovery can't place.
   const isLocalAgent = useCallback((a: OfficeAgent): boolean => {
+    if (a.ownSession) return true // the user's own session, in a folder on this machine
     const e = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
     if (e?.path) return true
     // Also LOCAL when a same-host loop (Part A) is bound to this character — a loop
@@ -612,7 +644,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // sortedOffices; empty buckets are dropped at render (no header).
   const officeSections = useMemo(() => {
     const isTrackedLocal = (a: OfficeAgent): boolean =>
-      !!(localByKey.get(a.slug?.toLowerCase() ?? '')?.path || localByKey.get(String(a.id).toLowerCase())?.path)
+      !!(a.ownSession || localByKey.get(a.slug?.toLowerCase() ?? '')?.path || localByKey.get(String(a.id).toLowerCase())?.path)
     const loopOwnerFor = (a: OfficeAgent): LocalLoopOwner | undefined =>
       localLoopOwners.get(a.slug?.toLowerCase() ?? '') ?? localLoopOwners.get(String(a.id).toLowerCase())
 
@@ -695,20 +727,40 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Operate a SINGLE character in an interactive terminal. The registry prepares the
   // workspace, focuses an existing live pane, or re-mints an ended one (owning the PTY
   // id + activeId); we just surface errors and refresh the list.
-  const operate = useCallback(async (a: OfficeAgent) => {
+  const operate = useCallback(async (a: OfficeAgent, opts?: { separate?: boolean }) => {
+    // An existing session: show it, never start a second agent there (main refuses that
+    // too for a character set up this way).
+    if (existingSession(a.ownSession) && !(opts?.separate && !a.ownSession?.setUp)) { openSessionTab(a); return }
     const rid = a.officeSlug + a.id
     if (operatingId === rid) return
+    setFocusedId(a.id) // the pane below follows the focused character
     setActionErr(''); setOperatingId(rid)
     try {
-      const r = await termRegistry.operate(a.officeSlug, a)
+      // Run by the user's own session, and none is running: carry on its conversation.
+      const r = a.ownSession?.setUp ? await termRegistry.connectOwnSession(a.officeSlug, a) : await termRegistry.operate(a.officeSlug, a)
+      if ('readOnly' in r) {
+        openSessionTab(a, r)
+        void officeService.refresh()
+        return
+      }
       if ('error' in r) {
         if (isAuthError(r.error)) handleAuthExpiry()
         else setActionErr(r.error)
         return
       }
       void officeService.refresh()
+      // Its terminal starts once the pane is up: catch the card up with it.
+      if (a.ownSession?.setUp) setTimeout(() => void officeService.refresh(), 1500)
     } finally { setOperatingId('') }
-  }, [operatingId, handleAuthExpiry])
+  }, [operatingId, handleAuthExpiry, openSessionTab])
+
+  const startSeparate = useCallback(async (a: OfficeAgent) => {
+    const ok = await window.api.confirmDialog(
+      `Start a separate agent for ${a.name}?`,
+      'A session is already running in its folder. The new agent is a different conversation and works on the same files.'
+    )
+    if (ok) await operate(a, { separate: true })
+  }, [operate])
 
   // The live Operate PTY id THIS app owns for a character (its base id or a
   // generation-suffixed re-operate), excluding ENDED panes. '' when this app owns no
@@ -722,15 +774,23 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     return t ? t.id : ''
   }, [allTerms, endedIds])
 
+  // Ending a terminal that carries on the user's own conversation while it is working
+  // asks first (the conversation itself is saved either way).
+  const okToEnd = useCallback(async (a: OfficeAgent | undefined, id: string): Promise<boolean> => {
+    const t = termRegistry.getTerms().find((x) => x.id === id)
+    if (!a || t?.kind !== 'pty' || !t.ownSession || termRegistry.getEndedIds().has(id) || !characterWorking(a)) return true
+    return window.api.confirmDialog(`${a.name} is working. End it now?`, 'Closing ends the session AutoDev started. The conversation is saved, and Connect carries it on.')
+  }, [])
+
   // Stop one character's app-owned Operate session (kills its PTY via the registry).
   // No-op if this app owns no live session for it.
-  const stopCharacter = useCallback((a: OfficeAgent) => {
+  const stopCharacter = useCallback(async (a: OfficeAgent) => {
     const id = liveOpTermId(a.officeSlug, a.id)
-    if (!id) return
+    if (!id || !(await okToEnd(a, id))) return
     termRegistry.close(id)
     actions.toast(`Stopped ${a.name}`)
     void officeService.refresh()
-  }, [liveOpTermId, actions])
+  }, [liveOpTermId, okToEnd, actions])
 
   // Open a character's working folder (its office loop/operate cwd) in the OS file
   // manager. Main resolves the SAME scratch dir spawn/operate uses and creates it if
@@ -746,10 +806,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // again (operate mints a fresh PTY since close() removed the old term).
   const restartCharacter = useCallback(async (a: OfficeAgent) => {
     const id = liveOpTermId(a.officeSlug, a.id)
+    if (id && !(await okToEnd(a, id))) return
     if (id) termRegistry.close(id)
     await operate(a)
     actions.toast(`Restarted ${a.name}`)
-  }, [liveOpTermId, operate, actions])
+  }, [liveOpTermId, okToEnd, operate, actions])
 
   // Open a live `grok login --device-code` terminal for a needs-auth grok character —
   // the interactive sign-in the headless restart can't do (item 2). Reuses the
@@ -757,6 +818,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Team tab so the terminal is visible.
   const openSignInTerminal = useCallback(async (a: OfficeAgent) => {
     setOfficeTab('team')
+    setFocusedId(a.id)
     const r = await termRegistry.login(a.officeSlug, a)
     if ('error' in r) { setActionErr(r.error); return }
     setSignInAgent(null)
@@ -779,8 +841,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // already live starts just the REST ("Connect N more"), and re-clicking after
     // adding a character dynamically starts the newly-added ones. No-op when the
     // whole office is already online.
-    const pending = g.agents.filter((a) => !a.online)
-    if (pending.length === 0) return
+    const pending = g.agents.filter(bulkStartable)
+    if (pending.length === 0) return // (characters run by the user's own session are never started)
     setActionErr(''); setSpawningOffice(g.slug)
     try {
       // Team leader BEFORE spawning, so a newly added Lead gets a terminal too. An
@@ -919,7 +981,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     if (!agentId || !text) return
     setSteerToast('')
     const r = await officeService.steer(agentId, text)
-    if ('ok' in r) setSteerToast('delivered')
+    if ('ok' in r) setSteerToast(r.queued ? 'queued as a task' : 'delivered')
     else setSteerToast(r.error || 'Could not deliver — is the character online?')
     setTimeout(() => setSteerToast(''), 4000)
   }, [])
@@ -1003,19 +1065,22 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── one character's actions + live row state, shared by the card grid and the
   //    agents table so both offer exactly the same things. ──
-  // Selecting a character also switches the active console tab to it IF one is
-  // already open (matched by the term's agentId). If none is open we don't force
-  // one open — the character still becomes the focused one.
+  // Selecting a character shows IT in the pane below, whatever else is open: its own
+  // tab when it has one, the user's session (opened on the spot) when that runs it,
+  // else its office stream. Never another character's console.
   const selectCharacter = useCallback((a: OfficeAgent) => {
     setFocusedId(a.id)
-    const t = termRegistry.listForOffice(a.officeSlug).find((x) => x.agentId === a.id)
+    const t = paneFor(termRegistry.listForOffice(a.officeSlug), termRegistry.getActiveId(), a.id)
     if (t) termRegistry.setActiveTerm(t.id)
-  }, [])
+    else if (existingSession(a.ownSession)) openSessionTab(a)
+  }, [openSessionTab])
   const characterHandlers = useCallback((a: OfficeAgent): CharacterHandlers => {
     const leaderOk = leaderControlsState(selectedGroup) === 'ok'
     return {
       onOperate: () => void operate(a),
-      onStop: () => stopCharacter(a),
+      onOpenSession: () => openSessionTab(a),
+      onStartSeparate: existingSession(a.ownSession) && !a.ownSession?.setUp ? () => void startSeparate(a) : undefined,
+      onStop: () => void stopCharacter(a),
       onRestart: () => void restartCharacter(a),
       onSettings: () => { setFocusedId(a.id); setSettingsCharId(a.id) },
       onOpenEvents: () => { setFocusedId(a.id); setEventsCharId(a.id) },
@@ -1029,10 +1094,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       onTogglePin: () => togglePin(a.id),
       onSignIn: () => setSignInAgent(a)
     }
-  }, [selectedGroup, operate, stopCharacter, restartCharacter, openCharFolder, changeLeader, togglePin])
+  }, [selectedGroup, operate, openSessionTab, startSeparate, stopCharacter, restartCharacter, openCharFolder, changeLeader, togglePin])
+  const sessionTabs = useMemo(() => new Set(allTerms.filter((t) => t.kind === 'session').map((t) => t.agentId)), [allTerms])
   const rowInfo = useCallback((a: OfficeAgent): AgentRowInfo => {
     const work = workingFor(a)
     return {
+      sessionOpen: sessionTabs.has(a.id),
       working: work.working,
       activityText: work.text,
       needsAuth: work.needsAuth,
@@ -1043,7 +1110,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       modelLabel: modelNameFor(a),
       pinned: isPinned(a.id)
     }
-  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned])
+  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned, sessionTabs])
   // The live selected characters handed to the bulk MCP editor (filtered from the
   // selected office's roster, so a stale/cross-office id can never leak in). This
   // array's identity still churns on each office poll; the modal snapshots it at
@@ -1111,6 +1178,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const running = selectedGroup ? selectedGroup.onlineCount > 0 || spawnedOffices.has(selectedGroup.slug) : false
   const total = selectedGroup?.agents.length ?? 0
   const online = selectedGroup?.onlineCount ?? 0
+  // Offline characters AutoDev would start (not the ones the user's own session runs).
+  const startableIn = (g: OfficeGroup): number => g.agents.filter(bulkStartable).length
+  const startable = selectedGroup ? startableIn(selectedGroup) : 0
   // Scope the operate pane to the SELECTED office (registry buckets by owning slug).
   const officeTerms = selectedGroup ? termRegistry.listForOffice(selectedGroup.slug) : []
   const operating = officeTerms.length > 0
@@ -1118,18 +1188,79 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Shared pane handlers — the registry owns term ids/lifecycle, so these are office-agnostic.
   const onTermExit = (id: string): void => { termRegistry.markEnded(id); void officeService.refresh() }
 
+  // The focused character's office stream — its pane when it has no tab of its own
+  // (offline, running on another PC, or its tab was closed).
+  // A live-elsewhere character stays watch + MESSAGE: the composer routes through the
+  // OFFICE BACKEND steer (officeService.steer → /api/agents/{id}/steer), delivered to
+  // whichever PC runs it. Only local Operate (takeover) is withheld — see the card
+  // gating. So the composer is disabled only when the character is genuinely offline.
+  const watchMessages = messages.filter((m) => m.role === 'assistant' || m.role === 'system')
+  const stream = focusedChar ? (
+    <AgentStream
+      agent={focusedChar}
+      messages={watchMessages}
+      disabled={!focusedChar.online}
+      onSend={(t) => steer(focusedChar.id, t)}
+      onOpenAgent={() => openAgentTab(focusedChar)}
+      advanced={advanced}
+    />
+  ) : (
+    <div style={{ margin: 'auto', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>No character selected.</div>
+  )
+  const teamPanes = officeTab === 'team' && listMode
+  // The conversation in a character's folder, read-only: an existing session, or the
+  // last one while none runs (then with Connect).
+  const sessionPane = (a: OfficeAgent, dir: string, onClose?: () => void): React.JSX.Element => (
+    <SessionPane
+      key={`${a.id}:${dir}`}
+      agent={a}
+      folder={dir}
+      active={visible}
+      onSend={(t) => officeService.steer(a.id, t)}
+      onConnect={() => void operate(a)}
+      connecting={operatingId === a.officeSlug + a.id}
+      notice={onClose ? sessionNotice[a.id] : undefined}
+      onStartSeparate={existingSession(a.ownSession) && !a.ownSession?.setUp ? () => void startSeparate(a) : undefined}
+      onClose={onClose}
+    />
+  )
+  // What shows for a character with the user's own session but no tab of it open.
+  const ownSessionView = (a: OfficeAgent | undefined): React.JSX.Element | null => {
+    if (!a?.ownSession || a.ownSession.here) return null
+    return existingSession(a.ownSession) ? (
+      <ExistingSessionPanel
+        agent={a}
+        onOpen={() => openSessionTab(a)}
+        onStartSeparate={a.ownSession.setUp ? undefined : () => void startSeparate(a)}
+      />
+    ) : sessionPane(a, a.ownSession.folder)
+  }
+  const focusedView = (teamPanes ? ownSessionView(focusedChar) : null) ?? stream
+
   // One TerminalTabs per office that has terms. ALL stay mounted (a mounted pty pane
   // === a live PTY); non-selected offices' panes are hidden with display:none so
   // switching offices never SIGKILLs a running shell. Terms whose office is momentarily
   // absent from the list keep their own hidden `term-<slug>` bucket for the same reason.
+  // The selected office shows the FOCUSED character's tab, or its stream when it has
+  // none — the terminals then stay mounted behind it.
+  const agentById = (id: string): OfficeAgent | undefined => selectedGroup?.agents.find((x) => x.id === id)
   const renderTermPane = (ots: OpenTerm[], isVisible: boolean, key: string): React.JSX.Element => {
-    const oActiveId = ots.some((t) => t.id === activeId) ? activeId : (ots[0]?.id ?? '')
-    const oActive = ots.find((t) => t.id === oActiveId)
+    const oActive = isVisible
+      ? paneFor(ots, activeId, focusedChar?.id ?? '') ?? undefined
+      : ots.find((t) => t.id === activeId) ?? ots[0]
+    const closeTab = async (id: string): Promise<void> => {
+      const agentId = ots.find((t) => t.id === id)?.agentId
+      if (!(await okToEnd(selectedGroup?.agents.find((x) => x.id === agentId), id))) return
+      const next = id === oActive?.id ? tabAfterClose(ots, id) : null
+      if (ots.some((t) => t.id === id && t.kind === 'pty')) setTimeout(() => void officeService.refresh(), 500)
+      termRegistry.close(id)
+      if (next) { termRegistry.setActiveTerm(next.id); setFocusedId(next.agentId) }
+    }
     return (
       <div key={key} style={{ display: isVisible ? 'flex' : 'none', flex: 1, flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
         <TerminalTabs
           terms={ots}
-          activeId={oActiveId}
+          activeId={oActive?.id ?? ''}
           endedIds={endedIds as Set<string>}
           onlineAgentIds={onlineAgentIds}
           leaderAgentIds={leaderAgentIds}
@@ -1143,12 +1274,24 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             const t = ots.find((x) => x.id === id)
             if (t) setFocusedId(t.agentId)
           }}
-          onClose={termRegistry.close}
+          onClose={(id) => void closeTab(id)}
           onExit={onTermExit}
+          sessionExists={(t) => existingSession(agentById(t.agentId)?.ownSession)}
+          noteFor={(t) => (t.ownSession ? secondCopyNote(agentById(t.agentId)?.ownSession) : null)}
+          // Only the one on screen is drawn (it reads nothing while hidden).
+          renderSession={(t) => {
+            const a = isVisible && teamPanes ? selectedGroup?.agents.find((x) => x.id === t.agentId) : undefined
+            return a ? sessionPane(a, t.cwd ?? '', () => void closeTab(t.id)) : null
+          }}
+          overlay={isVisible && !oActive ? focusedView : undefined}
         />
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '9px 14px', borderTop: '1px solid var(--bd-2)' }}>
-          <TermSteer disabled={!oActive} onSend={(t) => { if (oActive) void steer(oActive.agentId, t) }} name={oActive?.name.split(' · ')[0] ?? ''} />
-        </div>
+        {/* The user's own conversation in a terminal here is typed into directly (an
+            office message would only reach it as a task later). */}
+        {oActive && oActive.kind !== 'session' && !oActive.ownSession && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '9px 14px', borderTop: '1px solid var(--bd-2)' }}>
+            <TermSteer disabled={false} onSend={(t) => void steer(oActive.agentId, t)} name={oActive.name.split(' · ')[0]} />
+          </div>
+        )}
       </div>
     )
   }
@@ -1348,6 +1491,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     // tracked nor matched by same-host loop discovery) → a neutral hint
                     // that it's watch-only here (not an assertion it's on another machine).
                     liveElsewhere={g.onlineCount > 0 && !g.agents.some(isLocalAgent)}
+                    startable={startableIn(g)}
                     onSelect={() => setSelectedSlug(g.slug)}
                     onSpawn={() => spawnOffice(g)}
                     onStop={() => stopOffice(g)}
@@ -1442,7 +1586,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               <OfficeLeaderPicker group={selectedGroup} />
               {steerToast && (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-desc)', color: steerToast === 'delivered' ? 'var(--st-running)' : 'var(--st-error)', whiteSpace: 'nowrap' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-desc)', color: steerToast === 'delivered' ? 'var(--st-running)' : steerToast === 'queued as a task' ? 'var(--tx-3)' : 'var(--st-error)', whiteSpace: 'nowrap' }}>
                   {steerToast === 'delivered' && <Icon name="bolt" size={11} />}{steerToast}
                 </span>
               )}
@@ -1456,9 +1600,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   {stoppingOffice === selectedGroup.slug ? 'Stopping…' : 'Stop all'}
                 </Button>
               )}
-              {online < total && (
+              {startable > 0 && (
                 <Button variant="primary" size="sm" disabled={spawningOffice === selectedGroup.slug} onClick={() => spawnOffice(selectedGroup)}>
-                  {spawningOffice === selectedGroup.slug ? 'Connecting…' : (online > 0 ? `Connect ${total - online} more` : 'Connect all')}
+                  {spawningOffice === selectedGroup.slug ? 'Connecting…' : (startable < total ? `Connect ${startable} ${online > 0 ? 'more' : ''}`.trim() : 'Connect all')}
                 </Button>
               )}
               {/* Icon-only so the header row stays on one line even with many buttons.
@@ -1513,7 +1657,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             {/* Team leader for ⚡ Connect / Spawn — shown while there's someone left to
                 start (or a note from the last start). An existing leader is shown, never
                 offered for removal. The rail's ⚡ button follows the same choice. */}
-            {(online < total || leaderNotes[selectedGroup.slug]) && (() => {
+            {(startable > 0 || leaderNotes[selectedGroup.slug]) && (() => {
               const lead = selectedGroup.agents.find((a) => a.isLeader)
               const raw = leaderNotes[selectedGroup.slug]
               // Once the leader shows on the roster, "★ X leads the team" already says it;
@@ -1660,6 +1804,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   // Card ↔ console-tab sync: selecting a card also switches the
                   // active console tab to this character IF one is already open.
                   onSelect={() => selectCharacter(a)}
+                  sessionOpen={sessionTabs.has(a.id)}
                   {...characterHandlers(a)}
                   modelLabel={modelNameFor(a)}
                   selectable={advanced}
@@ -1720,24 +1865,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     out of the poll keep their own bucket) so switching/polling never
                     remounts — and SIGKILLs — a live PTY. */}
                 {termOffices.map((slug) => renderTermPane(termRegistry.listForOffice(slug), slug === selectedGroup.slug, `term-${slug}`))}
-                {/* Selected office has no live terminals → show its focused stream instead. */}
-                {!operating && (focusedChar ? (
-                  <AgentStream
-                    agent={focusedChar}
-                    messages={messages.filter((m) => m.role === 'assistant' || m.role === 'system')}
-                    // A live-elsewhere character stays watch + MESSAGE: the composer
-                    // routes through the OFFICE BACKEND steer (officeService.steer →
-                    // /api/agents/{id}/steer), delivered to whichever PC runs it. Only
-                    // local Operate (takeover) is withheld — see the card gating. So the
-                    // composer is disabled only when the character is genuinely offline.
-                    disabled={!focusedChar.online}
-                    onSend={(t) => steer(focusedChar.id, t)}
-                    onOpenAgent={() => openAgentTab(focusedChar)}
-                    advanced={advanced}
-                  />
-                ) : (
-                  <div style={{ margin: 'auto', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>No character selected.</div>
-                ))}
+                {/* No tabs at all in this office → just the focused character's stream. */}
+                {!operating && focusedView}
               </div>
 
               {/* Team CHAT layout — scrollable all-characters sidebar + the dominant
@@ -1748,6 +1877,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   agents={orderedAgents}
                   selectedId={focusedChar?.id ?? ''}
                   onSelect={setFocusedId}
+                  // The user's own session: its conversation once its tab is open, else the
+                  // step to it; with none running, the last conversation and Connect.
+                  renderSession={(a) => {
+                    const t = officeTerms.find((x) => x.kind === 'session' && x.agentId === a.id)
+                    return t && existingSession(a.ownSession) ? sessionPane(a, t.cwd ?? '', () => termRegistry.close(t.id)) : ownSessionView(a)
+                  }}
                   previews={latestByAgent}
                   lastActivity={lastActivityById}
                   localPaths={localPathById}
@@ -1757,7 +1892,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   // Backend-sourced read-only watch (no local session needed) for a
                   // character running on another PC — the SAME focused-character
                   // conversation the cards view streams.
-                  watchMessages={messages.filter((m) => m.role === 'assistant' || m.role === 'system')}
+                  watchMessages={watchMessages}
                   advanced={advanced}
                   onOpenAgent={openAgentTab}
                   // Live instant-message to a watched character — routes through the

@@ -28,8 +28,11 @@
  *    shared list per-subscriber (cheap, memoized) — the discovery pipeline itself
  *    is single-instance regardless of how many views subscribe.
  *
- *  useSessionTranscript(sessionRef): SessionTranscript
+ *  useSessionTranscript(sessionRef, channel?): SessionTranscript
  *    sessionRef: SessionMeta | null   (drives which session is open)
+ *    channel: who is reading. Omitted = the Sessions tab. Any other name (an office
+ *    character's "your session" tab) gets its own open transcript, so the two never
+ *    replace each other's; it is dropped when its last reader unmounts.
  *    → { session, messages, streaming, loading, workspace }
  *    Owns the backlog fetch + claude live-tail append + the monotonic open-token
  *    (stale-open guard) as a SERVICE concern. Passing a new non-null ref opens it
@@ -56,7 +59,7 @@
  * torn down, so the live-tail keeps filling the store while the view is unmounted.
  */
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   type SessionMeta,
   type SessionMsg,
@@ -225,12 +228,16 @@ interface ConnectState {
   target: SessionMeta | null
 }
 
-interface TranscriptState {
+/** One open transcript. */
+interface TranscriptCore {
   current: SessionMeta | null
   messages: SessionMsg[]
   streaming: boolean
   loading: boolean
   workspace: { exists: boolean } | null
+}
+
+interface TranscriptState extends TranscriptCore {
   exportNote: ExportNote | null
   term: TermState | null
   connect: ConnectState
@@ -249,72 +256,120 @@ const transcriptStore = createStore<TranscriptState>({
   connect: EMPTY_CONNECT
 })
 
-// The claude live-tail file currently open (null for non-claude sessions).
-let selFile: string | null = null
-// Monotonic open token: openSession awaits a per-provider backlog (a CLI
-// subprocess for non-claude, variable latency), so opening A then B can let a
-// slow A resolve last and overwrite B's transcript. Each open bumps this; after
-// every await we bail if a newer open has started.
-let openSeq = 0
+/** A reader of transcripts with one session open at a time. */
+interface Channel {
+  store: { get: () => TranscriptCore; set: (patch: Partial<TranscriptCore>) => void; subscribe: (l: () => void) => () => void }
+  /** The claude live-tail file currently open (null for non-claude sessions). */
+  selFile: string | null
+  /** Monotonic open token: an open awaits a per-provider backlog (a CLI subprocess
+   *  for non-claude, variable latency), so opening A then B can let a slow A resolve
+   *  last and overwrite B's transcript. Each open bumps this; after every await we
+   *  bail if a newer open has started. */
+  openSeq: number
+  /** Mounted readers (named channels only). */
+  readers: number
+}
+
+const main: Channel = { store: transcriptStore, selFile: null, openSeq: 0, readers: 0 }
+const channels = new Map<string, Channel>()
+
+function channelFor(name?: string): Channel {
+  if (!name) return main
+  let ch = channels.get(name)
+  if (!ch) {
+    ch = {
+      store: createStore<TranscriptCore>({ current: null, messages: [], streaming: false, loading: false, workspace: null }),
+      selFile: null, openSeq: 0, readers: 0
+    }
+    channels.set(name, ch)
+  }
+  return ch
+}
+const allChannels = (): Channel[] => [main, ...channels.values()]
+
+const MAX_MESSAGES = 1000
+const capped = (m: SessionMsg[]): SessionMsg[] => (m.length > MAX_MESSAGES ? m.slice(-MAX_MESSAGES) : m)
 
 // Live tail — installed ONCE, never torn down, so incoming claude lines keep
 // filling the store even while SessionsView is unmounted/hidden.
 if (typeof window !== 'undefined' && window.api?.onSessionData) {
   window.api.onSessionData(({ file, msgs: incoming }: { file: string; msgs: unknown[] }) => {
-    if (file !== selFile) return
-    const cur = transcriptStore.get().messages
-    const next = [...cur, ...(incoming as SessionMsg[])]
-    transcriptStore.set({ messages: next.length > 1000 ? next.slice(-1000) : next })
+    for (const ch of allChannels()) {
+      if (file !== ch.selFile) continue
+      ch.store.set({ messages: capped([...ch.store.get().messages, ...(incoming as SessionMsg[])]) })
+    }
   })
 }
 
+/** Point a channel's live tail at `file`; main stops watching a file once no channel
+ *  reads it (it keeps one watcher + one offset per file). */
+async function setTail(ch: Channel, file: string | null): Promise<void> {
+  const prev = ch.selFile
+  ch.selFile = file
+  if (prev && prev !== file && !allChannels().some((c) => c.selFile === prev)) await window.api.sessionClose(prev)
+}
+
+function readBacklog(s: SessionMeta): Promise<SessionMsg[]> {
+  return window.api.sessionBacklog({ file: s.file, provider: s.provider, id: s.id, cwd: s.cwd }) as Promise<SessionMsg[]>
+}
+
 /** Open a session's transcript: backlog fetch + claude live-tail + stale guard. */
-async function openSession(s: SessionMeta): Promise<void> {
-  const seq = ++openSeq
-  const prev = selFile
-  selFile = s.provider === 'claude' ? s.file : null
-  // NOTE: never clear `term` here — the terminal and transcript are visually
-  // mutually exclusive, but the view keeps the PTY pane MOUNTED (hidden) so
-  // peeking another session never silently kills a running Resume/New PTY.
-  transcriptStore.set((st) => ({
-    current: s,
-    messages: [],
-    streaming: !!s.live,
-    loading: true,
-    workspace: null,
-    exportNote: null,
-    connect: { ...st.connect, open: false }
-  }))
+async function openIn(ch: Channel, s: SessionMeta): Promise<void> {
+  const seq = ++ch.openSeq
+  const file = s.provider === 'claude' && s.file ? s.file : null
+  // Already open and loaded in another channel: start from what it holds. A second
+  // backlog read would move main's shared tail offset under the first reader.
+  const twin = file ? allChannels().find((c) => c !== ch && c.selFile === file && !c.store.get().loading) : undefined
+  ch.store.set({ current: s, messages: twin ? twin.store.get().messages : [], streaming: !!s.live, loading: !twin, workspace: null })
   try {
-    if (prev && prev !== selFile) await window.api.sessionClose(prev)
-    const backlog = (await window.api.sessionBacklog({
-      file: s.file,
-      provider: s.provider,
-      id: s.id,
-      cwd: s.cwd
-    })) as SessionMsg[]
-    if (seq !== openSeq) return
-    transcriptStore.set({ messages: backlog, loading: false })
-    if (s.provider === 'claude' && s.file) await window.api.sessionOpen(s.file)
+    await setTail(ch, file)
+    if (!twin) {
+      const backlog = await readBacklog(s)
+      if (seq !== ch.openSeq) return
+      ch.store.set({ messages: backlog, loading: false })
+    }
+    if (file && seq === ch.openSeq) await window.api.sessionOpen(file)
   } catch (e) {
     console.error('[sessionsService.openSession]', e)
-    if (seq === openSeq) transcriptStore.set({ loading: false })
+    if (seq === ch.openSeq) ch.store.set({ loading: false })
   }
+  if (ch !== main) return // only the Sessions tab's composer asks this
   try {
     const info = (await window.api.workspaceInfo(s.cwd)) as { exists: boolean }
-    if (seq !== openSeq) return
-    transcriptStore.set({ workspace: { exists: !!info?.exists } })
+    if (seq !== ch.openSeq) return
+    ch.store.set({ workspace: { exists: !!info?.exists } })
   } catch {
-    if (seq === openSeq) transcriptStore.set({ workspace: { exists: false } })
+    if (seq === ch.openSeq) ch.store.set({ workspace: { exists: false } })
   }
+}
+
+/** Open a session in the Sessions tab.
+ *  NOTE: never clear `term` here — the terminal and transcript are visually
+ *  mutually exclusive, but the view keeps the PTY pane MOUNTED (hidden) so
+ *  peeking another session never silently kills a running Resume/New PTY. */
+function openSession(s: SessionMeta): Promise<void> {
+  transcriptStore.set((st) => ({ exportNote: null, connect: { ...st.connect, open: false } }))
+  return openIn(main, s)
+}
+
+/** Re-read a session that has no live tail (its store was written since). */
+async function rereadIn(ch: Channel, s: SessionMeta): Promise<void> {
+  const seq = ch.openSeq
+  try {
+    const next = await readBacklog(s)
+    if (seq === ch.openSeq && next.length) ch.store.set({ messages: next, loading: false })
+  } catch (e) { console.error('[sessionsService.reread]', e) }
+}
+
+/** Stop the Sessions tab's live tail (no transcript open there any more). */
+async function closeMainTail(): Promise<void> {
+  main.openSeq++
+  await setTail(main, null)
 }
 
 /** Return to a live terminal hidden behind a peeked transcript (keeps `term`). */
 async function backToTerminal(): Promise<void> {
-  if (selFile) {
-    await window.api.sessionClose(selFile)
-    selFile = null
-  }
+  await closeMainTail()
   transcriptStore.set((st) => ({
     current: null,
     messages: [],
@@ -343,10 +398,7 @@ async function newSession(): Promise<void> {
     ))
   )
     return
-  if (selFile) {
-    await window.api.sessionClose(selFile)
-    selFile = null
-  }
+  await closeMainTail()
   transcriptStore.set({ current: null, messages: [], term: { id: `pty-${Date.now()}`, cwd } })
 }
 
@@ -408,10 +460,7 @@ async function confirmResume(): Promise<void> {
     transcriptStore.set((s) => ({ connect: { ...s.connect, busy: false, err: r.error as string } }))
     return
   }
-  if (selFile) {
-    await window.api.sessionClose(selFile)
-    selFile = null
-  }
+  await closeMainTail()
   transcriptStore.set((s) => ({
     current: null,
     messages: [],
@@ -565,16 +614,42 @@ export interface SessionTranscript {
   workspace: { exists: boolean } | null
 }
 
-export function useSessionTranscript(sessionRef: SessionMeta | null): SessionTranscript {
-  const snap = useSyncExternalStore(transcriptStore.subscribe, transcriptStore.get)
+export function useSessionTranscript(sessionRef: SessionMeta | null, channel?: string): SessionTranscript {
+  const ch = channelFor(channel)
+  const snap = useSyncExternalStore(ch.store.subscribe, ch.store.get, ch.store.get)
+
+  useEffect(() => {
+    if (!channel) return
+    ch.readers++
+    // A remount (StrictMode, or the name was dropped in between) finds its entry gone.
+    channels.set(channel, ch)
+    return () => {
+      if (--ch.readers > 0) return
+      channels.delete(channel)
+      ch.openSeq++
+      void setTail(ch, null)
+      ch.store.set({ current: null, messages: [], loading: false })
+    }
+  }, [ch, channel])
 
   const refKey = sessionRef ? keyOf(sessionRef) : null
   useEffect(() => {
     if (!sessionRef) return // null never tears down — deselect via backToTerminal()
-    const cur = transcriptStore.get().current
-    if (!cur || keyOf(cur) !== keyOf(sessionRef)) void openSession(sessionRef)
+    const cur = ch.store.get().current
+    if (!cur || keyOf(cur) !== keyOf(sessionRef)) void (channel ? openIn(ch, sessionRef) : openSession(sessionRef))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refKey])
+  }, [refKey, ch])
+
+  // Only claude transcripts have a live tail; a named channel re-reads the others
+  // whenever its caller sees a newer write.
+  const rereadAt = channel && sessionRef && sessionRef.provider !== 'claude' ? sessionRef.mtime : 0
+  const lastRead = useRef({ key: refKey, at: rereadAt })
+  useEffect(() => {
+    const prev = lastRead.current
+    lastRead.current = { key: refKey, at: rereadAt }
+    if (sessionRef && prev.key === refKey && rereadAt > prev.at) void rereadIn(ch, sessionRef)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refKey, rereadAt, ch])
 
   return {
     session: snap.current,

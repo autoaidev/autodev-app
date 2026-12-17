@@ -14,7 +14,7 @@ import { AgentStream } from './AgentStream'
  * conversation surface) rather than re-implementing chat — ChatTab resolves the
  * office link off a LOCAL workspace path, so OfficeChat renders it only once the
  * selected character has a local loop/operate session this app tracks. When it
- * doesn't, the pane mirrors the card's "Connect & operate" affordance (the same
+ * doesn't, the pane mirrors the card's "Connect" affordance (the same
  * action onOperate drives) instead of showing a broken, perpetually-loading chat.
  *
  * All state (selection, previews, local-path resolution, operate) lives in
@@ -47,10 +47,13 @@ export interface OfficeChatProps {
   lastActivity: Map<string, number>
   /** agentId → local workspace path, when THIS app tracks a loop/operate session
    *  for the character (so ChatTab can resolve its office link). Absent → not
-   *  connected locally, so the chat pane offers Connect & operate instead. */
+   *  connected locally, so the chat pane offers Connect instead. */
   localPaths: Map<string, string>
-  /** Connect & operate the character — mints a local session so chat resolves. */
+  /** Connect the character — mints a local session so chat resolves. */
   onOperate: (a: OfficeAgent) => void
+  /** The pane of a character with the user's own session (running, or the last
+   *  conversation of one set up for it); null for every other character. */
+  renderSession?: (a: OfficeAgent) => React.ReactNode
   /** `officeSlug + id` of the character currently being operated (busy spinner). */
   operatingId: string
   /** The character is online but not managed from this app (no local session, and no
@@ -168,6 +171,7 @@ export function OfficeChat({
   lastActivity,
   localPaths,
   onOperate,
+  renderSession,
   operatingId,
   isLiveElsewhere,
   watchMessages,
@@ -182,6 +186,8 @@ export function OfficeChat({
   // Watch-only when online but not managed from this app AND not tracked locally here.
   const elsewhere = !!selected && !localPath && isLiveElsewhere(selected)
   const busy = !!selected && operatingId === selected.officeSlug + selected.id
+
+  const own = selected ? renderSession?.(selected) ?? null : null
 
   const previewFor = (a: OfficeAgent): string =>
     // An offline character's server-side status is stale ("idle"), which contradicted
@@ -245,6 +251,8 @@ export function OfficeChat({
           <div style={{ margin: 'auto', color: 'var(--tx-5)', fontSize: 'var(--fs-meta)' }}>
             Select a character to chat.
           </div>
+        ) : own ? (
+          own
         ) : elsewhere ? (
           // WATCH + MESSAGE — the character is online but not managed from this app.
           // Reuse AgentStream (the backend-sourced stream); its composer stays ENABLED
@@ -325,7 +333,7 @@ export function OfficeChat({
             </div>
 
             {/* body — the reused ChatTab when a local session resolves, else the
-                Connect & operate affordance (never a broken empty chat). Keyed by
+                Connect affordance (never a broken empty chat). Keyed by
                 path so ChatTab remounts fresh on a character switch (it holds no
                 PTY, so re-keying is safe). */}
             {localPath ? (
@@ -356,10 +364,10 @@ export function OfficeChat({
                   Chat is this character&rsquo;s shared office conversation — steered live from here.
                   {selected.online
                     ? ' This app isn’t running a local session for it yet; operate it to read and steer it here.'
-                    : ' Connect & operate it to start a session you can read and steer here.'}
+                    : ' Connect it to start a session you can read and steer here.'}
                 </div>
                 <Button variant="primary" disabled={busy} onClick={() => onOperate(selected)}>
-                  <Icon name="play" size={12} /> {busy ? 'Connecting…' : selected.online ? 'Operate' : 'Connect & operate'}
+                  <Icon name="play" size={12} /> {busy ? 'Connecting…' : selected.online ? 'Operate' : 'Connect'}
                 </Button>
               </div>
             )}

@@ -5,7 +5,7 @@ import { AgentManager } from './agentManager'
 import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { SessionManager } from './sessionManager'
 import { PtyManager } from './ptyManager'
-import { PixelOfficeClient, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
+import { PixelOfficeClient, missingProviderBin, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync } from './cli'
@@ -30,7 +30,9 @@ import { readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } fro
 import { homedir } from 'os'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
-import { detectRunningAgents, type RunningAgent } from './runningAgents'
+import { detectRunningAgents, agentStillIn, agentProcessesNow, type RunningAgent } from './runningAgents'
+import { OwnSessionStarter, knownPlace } from './ownSessionStart'
+import { OwnSessionPresence, OwnSessionReporter, type OwnSessionRef } from './ownSessionPresence'
 import { releaseOfficeConnection, isTrackedByGit } from './mcpJsonEdit'
 import { removeOfficeFolders, forgetCharacter, removalDecision } from './folderRemoval'
 import { readTodoStatus } from './todoStatus'
@@ -78,8 +80,58 @@ installFileLog(logsDir())
 
 const manager = new AgentManager()
 const sessions = new SessionManager()
+// Characters run by the user's own session (attached folder): whether that session is
+// running comes from this computer, and the office is told while it is.
+const ownSessionRefs = (): OwnSessionRef[] =>
+  cf.listAttached().filter((a) => cf.isSessionOperated(a.entry)).map((a) => ({ officeSlug: a.officeSlug, agentId: a.agentId, folder: a.entry.path }))
+const OWN_SESSION_TICK_MS = 5000
+/** Terminals of this app that run a user's own session (the card's "Connect"), by PTY id. */
+const ownSessionPtys = new Map<string, { folder: string; at: number }>()
+const ownSessionStarter = new OwnSessionStarter({
+  conversation: async (folder, provider) => {
+    const s = await sessions.forFolder({ cwd: folder, provider })
+    return { provider: s.provider, id: s.session?.id }
+  },
+  processes: () => agentProcessesNow(),
+  sameFolder: ws.samePath,
+  startedHere: (folder) => [...ownSessionPtys.values()].some((p) => ws.samePath(p.folder, folder)),
+  missing: (command) => missingProviderBin(command)
+})
+const ownSessions = new OwnSessionPresence({
+  attached: ownSessionRefs,
+  // Windows doesn't say which folder a process works in → "can't know".
+  processes: async () => (process.platform === 'win32' ? null
+    : (await detectRunningAgents({ isExcludedCwd: () => false, sessions: false, oneShots: false, strict: true, timeoutMs: 10_000 })).map((a) => ({ ...a, place: knownPlace(a) }))),
+  stillIn: (pid, folder) => agentStillIn(pid, folder),
+  conversation: async (folder, currentId) => {
+    const s = await sessions.forFolder({ cwd: folder, currentId })
+    return { id: s.session?.id, lastMessageAt: s.lastMessageAt, inTurn: s.inTurn }
+  },
+  sameFolder: ws.samePath,
+  startedHere: (folder) => [...ownSessionPtys.values()].find((p) => ws.samePath(p.folder, folder))?.at,
+  scanEveryMs: () => (windowFocused && !windowIdle ? 15_000 : 60_000)
+})
 const ptys = new PtyManager()
 const office = new PixelOfficeClient()
+office.ownSessions = ownSessions
+office.idleDefaultFolder = (officeSlug, agentId, agentSlug) => {
+  if (cf.characterFolderFor(officeSlug, agentId, agentSlug)) return null
+  const dir = ws.resolveAgentDir(officeSlug, agentSlug)
+  return dir && existsSync(dir) && !manager.isOperating(dir) && !manager.isRunning(dir) ? dir : null
+}
+// While AutoDev can see such a session running it says so to the office (the web view
+// and other computers would otherwise show it offline between its office calls). Stops
+// with the session, at sign-out and with the app.
+const ownSessionReporter = new OwnSessionReporter({
+  refs: ownSessionRefs,
+  view: (o, id) => ownSessions.view(o, id),
+  send: (id, body) => office.reportSessionPresence(id, body)
+})
+const ownSessionTimer = setInterval(() => {
+  if (!office.isConnected() || !ownSessionRefs().length) return
+  void ownSessions.refresh(OWN_SESSION_TICK_MS - 500).then(() => ownSessionReporter.tick())
+}, OWN_SESSION_TICK_MS)
+ownSessionTimer.unref?.()
 
 // --- single-instance lock --------------------------------------------------
 // Required so a second launch (e.g. Explorer's right-click verb while the app is
@@ -633,9 +685,18 @@ ptys.on('data', (d) => broadcast('pty:data', d))
 // pty:spawn for `op-*` ids so that when the PTY exits we can de-register the
 // tracked office-operate Agents-tab row for that character.
 const operatePtyCwd = new Map<string, string>()
+/** Our terminal on a user's own session is gone: presence looks again at once. */
+function ownSessionEnded(id: string): void {
+  const p = ownSessionPtys.get(id)
+  if (!p) return
+  ownSessionPtys.delete(id)
+  ownSessionStarter.closed(p.folder)
+  ownSessions.invalidate()
+}
 
 ptys.on('exit', (d) => {
   broadcast('pty:exit', d)
+  ownSessionEnded(d.id)
   const cwd = operatePtyCwd.get(d.id)
   if (cwd) { operatePtyCwd.delete(d.id); manager.endOperate(cwd) }
 })
@@ -853,18 +914,29 @@ ipcMain.handle('shell:openExternal', (_e, url: string) => openExternalSafe(url))
 // --- Sessions (capture: cross-provider discover + claude live attach) ------
 ipcMain.handle('sessions:discover', (_e, force?: boolean) => sessions.discover(force === true))
 ipcMain.handle('sessions:backlog', (_e, opts: { file?: string; provider?: string; id?: string; cwd?: string }) => sessions.backlog(opts))
+// The conversation the user is having in a folder — the "your session" tab of a
+// character run by the user's own session. Read-only; starts nothing.
+ipcMain.handle('sessions:forFolder', (_e, opts: { cwd: string; provider?: string; currentId?: string }) =>
+  sessions.forFolder({ cwd: String(opts?.cwd ?? ''), provider: opts?.provider, currentId: opts?.currentId }))
 ipcMain.handle('sessions:open', (_e, file: string) => { sessions.open(file); return true })
 ipcMain.handle('sessions:close', (_e, file: string) => { sessions.close(file); return true })
 // --- Interactive PTY panes (spawn: run `claude` in a chosen folder) --------
 ipcMain.handle('pty:spawn', (_e, id: string, opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean }) => {
   // Remember an Operate PTY's cwd so its exit de-registers the tracked office
   // character (Change 1). Operate ids are `op-<officeSlug>-<agentId>[#gen]`.
+  // A folder whose character is run by the user's own session: only what
+  // office:connectOwnSession just checked may start there (no second agent).
+  const own = id.startsWith('op-') && !id.endsWith('-login') && opts?.cwd && ptys.pidOf(id) === undefined
+    ? cf.listAttached().some((a) => cf.isSessionOperated(a.entry) && ws.samePath(a.entry.path, opts.cwd)) : false
+  if (own && !ownSessionStarter.take(opts.cwd, opts.command)) return { error: 'This session wasn’t started: use Connect on the character’s card.' }
   if (id.startsWith('op-') && opts?.cwd) operatePtyCwd.set(id, opts.cwd)
-  return ptys.spawn(id, opts)
+  const r = ptys.spawn(id, opts)
+  if (own && 'ok' in r) { ownSessionPtys.set(id, { folder: opts.cwd, at: Date.now() }); ownSessions.invalidate() }
+  return r
 })
 ipcMain.handle('pty:write', (_e, id: string, data: string) => { ptys.write(id, data); return true })
 ipcMain.handle('pty:resize', (_e, id: string, cols: number, rows: number) => { ptys.resize(id, cols, rows); return true })
-ipcMain.handle('pty:kill', (_e, id: string) => { ptys.kill(id); return true })
+ipcMain.handle('pty:kill', (_e, id: string) => { ptys.kill(id); ownSessionEnded(id); return true })
 // --- Remote pixel-office: connect + list + operate agents -------------------
 // After a fresh login / token re-verify, immediately refresh office presence so
 // the Agents list reflects online characters without waiting for the 8s poll.
@@ -929,6 +1001,7 @@ function reportSignOutNotes(): string[] {
   return notes
 }
 ipcMain.handle('office:logout', () => {
+  ownSessionReporter.stop()
   hostedOffices.clear() // signed out → this app hosts nothing any more
   try {
     if (moveInFlight || officeOpsInFlight > 0) {
@@ -977,6 +1050,9 @@ ipcMain.handle('office:openFolder', officeOp(async (_e: unknown, officeSlug: str
   } catch (e) { return { error: String((e as Error)?.message ?? e) } }
 }))
 ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => {
+  // Run by the user's own session → never a second agent in that folder.
+  const refused = cf.sessionOperateRefusal(officeSlug, agentId, agentSlug, name)
+  if (refused) return { error: refused }
   // MUTUAL EXCLUSION: operating a character and running its tracked LOOP both use
   // the SAME scratch dir (<workspace root>/<slug>/<agentSlug>). Running both
   // launches TWO grok/claude processes in that one dir, fighting over the single
@@ -1009,6 +1085,22 @@ ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string
       })
     } catch { /* tracking is best-effort — never fail the operate launch */ }
   }
+  return r
+}))
+// "Connect" on a character run by the user's own session while none is running: carry on
+// its folder's last conversation in an interactive terminal here. Explicit click only —
+// Connect all / Spawn office / the hosted auto-start never come here. Nothing is
+// written into the folder; see ownSessionStart.ts for the checks.
+ipcMain.handle('office:connectOwnSession', officeOp(async (_e: unknown, officeSlug: string, agentId: string, agentSlug: string, provider?: string, name?: string) => {
+  const e = cf.characterFolderFor(officeSlug, agentId, agentSlug)
+  if (!e || !cf.isSessionOperated(e)) return { error: 'This character isn’t set up to run in your own session.' }
+  if (!existsSync(e.path)) return { error: `${e.path} doesn’t exist any more. Choose another folder in the character’s settings.` }
+  const r = await ownSessionStarter.start(e.path, provider)
+  if ('ok' in r) {
+    try {
+      manager.registerOperate(r.cwd, { name: name || e.name || agentSlug || agentId, provider: r.provider, officeSlug, officeAgentSlug: agentSlug || agentId, officeAgentId: agentId })
+    } catch { /* the Agents-tab row is best effort */ }
+  } else if ('readOnly' in r) ownSessions.invalidate() // the card catches up with what was just found
   return r
 }))
 // Spawn an ENTIRE office as TRACKED autodev-cli LOOPS (not interactive PTYs).
@@ -1182,7 +1274,16 @@ function officeTrackedPaths(officeSlug: string, root: string | null): string[] {
 /** The attachment that makes `path` session-operated (no AutoDev loop), if any. */
 function sessionOperatedAt(path: string): cf.AttachedRef | null {
   if (!path || !isAbsolute(String(path))) return null
-  return cf.listAttached().find((a) => cf.isSessionOperated(a.entry) && ws.samePath(a.entry.path, path)) ?? null
+  const all = cf.listAttached().filter((a) => cf.isSessionOperated(a.entry))
+  if (!all.length) return null
+  const here = all.find((a) => ws.samePath(a.entry.path, path))
+  if (here) return here
+  // The character's PREVIOUS folder can still be tracked: starting a loop there would
+  // put a second agent on the same character, and a task left there is never read.
+  const ids = readLoopIdentity(path).ids.map((x) => x.toLowerCase())
+  return ids.length
+    ? all.find((a) => [a.agentId, a.entry.slug ?? ''].some((x) => x && ids.includes(x.toLowerCase()))) ?? null
+    : null
 }
 
 /** Detach a character from its own folder: drop the mapping and remove ONLY the
@@ -1360,6 +1461,10 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
       if (manager.isOperating(prev.path)) return { error: 'Close this character’s Operate session first, then change its folder.' }
       if (manager.list().some((x) => ws.samePath(x.path, prev.path))) manager.remove(prev.path)
     }
+    // Same when it goes straight from its default folder to "your own session": the
+    // loop (or terminal) there would be a second agent on this character.
+    const oldDir = !prev && path && opts?.mode === 'session' ? ws.resolveAgentDir(officeSlug, agent.slug || id) : null
+    if (oldDir && manager.isOperating(oldDir)) return { error: 'Close this character’s Operate session first, then change its folder.' }
     if (path === null || path === '') {
       const d = detachCharacterFolder(officeSlug, id)
       const manual = d?.manual ?? []
@@ -1389,6 +1494,7 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
       ...(opts?.mode ? { mode: opts.mode } : {}),
       ...(typeof opts?.connectSessions === 'boolean' ? { connectSessions: opts.connectSessions } : {})
     })
+    if (oldDir && manager.list().some((x) => ws.samePath(x.path, oldDir))) manager.remove(oldDir) // stop + untrack; folder kept
     // Bind the folder to THIS character (key only in the git-excluded
     // .autodev/settings.json) and set up its key-less office connection: reuse
     // one already there for this character, else add one where that's safe.
@@ -1820,4 +1926,4 @@ app.whenReady().then(() => {
 // Only truly quit when no agents are running (else the window-close guard has
 // hidden us to the tray and the loops keep going).
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' && manager.runningCount() === 0) app.quit() })
-app.on('before-quit', () => { quitting = true; manager.disposeAll(); sessions.closeAll(); ptys.killAll(); disposeRemoteRuns() })
+app.on('before-quit', () => { quitting = true; clearInterval(ownSessionTimer); ownSessionReporter.stop(); manager.disposeAll(); sessions.closeAll(); ptys.killAll(); disposeRemoteRuns() })

@@ -16,8 +16,9 @@ import { markGrokFolderTrusted } from './grokTrust'
 import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedOperateCommand } from './operateCommand'
 import { isOfficeAgentPresent } from './officePresence'
+import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence } from './ownSessionPresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { characterFolderFor, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { characterFolderFor, sessionOperateRefusal, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection } from './mcpJsonEdit'
 import { installCliShim, keylessOfficeEntry } from './cliShim'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
@@ -82,6 +83,9 @@ async function fetchRetry(url: string, init: RequestInit = {}, ms = 12_000, trie
  * it's expired the user just logs in again.
  */
 
+/** How old the view of the user's own sessions may be when a roster is read. */
+const OWN_SESSION_FRESH_MS = 3000
+
 export interface OfficeAgent {
   office: string; officeSlug: string; id: string; name: string; slug: string; status?: string; online: boolean
   /** Agent's configured provider family or -cli/-tui/-sdk variant (Agent::toApiArray 'provider'). */
@@ -103,6 +107,11 @@ export interface OfficeAgent {
   isLeader?: boolean
   /** The character's role in the team (agents.role, e.g. "Backend engineer"). */
   role?: string
+  /** Set for a character run by the user's OWN session on this computer (attached
+   *  folder): `online` / `status` then come from that session, not from the office.
+   *  Also set (setUp: false) while the user's session runs in a character's default
+   *  folder, where starting an agent would be a second one. */
+  ownSession?: OwnSessionInfo
 }
 
 /** One row of an agent's in-office conversation, normalized from the office
@@ -278,6 +287,15 @@ const PROVIDER_BIN_INFO: Record<string, { label: string; install: string }> = {
   claude: { label: 'Claude Code CLI', install: 'install `claude` (npm i -g @anthropic-ai/claude-code) and sign in' },
   opencode: { label: 'OpenCode CLI', install: 'install `opencode` and make sure it is on your PATH' },
   copilot: { label: 'GitHub Copilot CLI', install: 'install `copilot` and make sure it is on your PATH' }
+}
+
+/** Why `command` can't run here (its program isn't installed / on PATH), or null. */
+export function missingProviderBin(command: string): string | null {
+  const bin = command.trim().split(/\s+/)[0] || ''
+  if (!bin || resolveBinOnPath(bin)) return null
+  const info = PROVIDER_BIN_INFO[bin.toLowerCase()]
+  const hint = info ? ` — ${info.install}, then try again` : ' — install it and make sure it is on your PATH, then try again'
+  return `${info?.label ?? `${bin} CLI`} not found on PATH${hint}.`
 }
 
 /** Map an office agent's provider (family name OR a -cli/-tui/-sdk variant) to
@@ -633,6 +651,12 @@ export class PixelOfficeClient {
    * say how stale a result they accept (maxAgeMs ≤ the TTL).
    */
   private _sweeps = new LookupCache<SweepResult>({ ttlMs: SWEEP_TTL_MS, maxEntries: 4 })
+  /** What this computer sees of the characters run by the user's own session (wired in
+   *  main/index.ts); their rows take `online` / `status` from it. */
+  ownSessions: Pick<OwnSessionPresence, 'refresh' | 'view' | 'consider'> | null = null
+  /** The default folder of a character nothing of ours runs in (null = it runs, has its
+   *  own folder, or was never started here). */
+  idleDefaultFolder: ((officeSlug: string, agentId: string, agentSlug: string) => string | null) | null = null
   /** Leader changes made from this app: a sweep requested before one settled must
    *  not flip the ★ back (shared/leaderGuard.ts). */
   private _leaderGuard = new LeaderGuard()
@@ -1144,7 +1168,7 @@ export class PixelOfficeClient {
     }
     if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
-    if (!/\/steer$/.test(path)) this._afterWrite() // a roster/office may have changed
+    if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
   }
 
@@ -1165,7 +1189,7 @@ export class PixelOfficeClient {
     }
     if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
-    if (!/\/steer$/.test(path)) this._afterWrite() // a roster/office may have changed
+    if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
   }
 
@@ -1194,7 +1218,7 @@ export class PixelOfficeClient {
     }
     if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
-    if (!/\/steer$/.test(path)) this._afterWrite() // a roster/office may have changed
+    if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json()
   }
 
@@ -1262,6 +1286,9 @@ export class PixelOfficeClient {
       return { error: String((e as Error)?.message ?? e) }
     }
   }
+
+  /** Signed in to an office (no request). */
+  isConnected(): boolean { return this._authed }
 
   async listAgents(opts?: { maxAgeMs?: number }): Promise<OfficeAgent[]> {
     return (await this.listAgentsDetailed(opts)).agents
@@ -1340,9 +1367,17 @@ export class PixelOfficeClient {
     // Only a recognised roster shape counts as a successful fetch.
     const wellFormed = Array.isArray(ags) || Array.isArray(ags?.data) || Array.isArray(ags?.data?.agents) || Array.isArray(ags?.agents)
     const agents: OfficeAgent[] = []
+    if (this.ownSessions) {
+      this.ownSessions.consider(o.slug, arr.flatMap((a) => {
+        const folder = this.idleDefaultFolder?.(o.slug, String(a.id), String(a.slug || a.id))
+        return folder ? [{ officeSlug: String(o.slug), agentId: String(a.id), folder }] : []
+      }))
+      // Bounded: on a very busy machine the list comes with the last known answer.
+      await Promise.race([this.ownSessions.refresh(OWN_SESSION_FRESH_MS), new Promise((r) => setTimeout(r, 1500))])
+    }
     for (const a of arr) {
       const avatarIndex = typeof a.avatarIndex === 'number' ? a.avatarIndex : undefined
-      agents.push({
+      agents.push(applyOwnSession({
         office: o.name, officeSlug: o.slug, id: a.id, name: String(a.name ?? a.slug ?? 'Agent'), slug: a.slug,
         // Presence is online over EITHER transport: a WebSocket (loop/spawn +
         // the mcp-operate bridge) OR a pure office-MCP poll (an operate-mode TUI
@@ -1357,7 +1392,7 @@ export class PixelOfficeClient {
         avatarUrl: await this.spriteDataUrl(avatarIndex),
         isLeader: a.isLeader === true,
         role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined
-      })
+      }, this.ownSessions?.view(o.slug, String(a.id)) ?? null))
     }
     return { agents, wellFormed }
   }
@@ -1416,15 +1451,31 @@ export class PixelOfficeClient {
    * character reacts right away. A steer has no server-side queue: if the character
    * is offline it evaporates, which the caller should surface.
    */
-  async steer(agentId: string, text: string): Promise<{ ok: true } | { error: string }> {
+  async steer(agentId: string, text: string): Promise<{ ok: true; queued?: boolean } | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     const msg = String(text ?? '').replace(/\r?\n+/g, ' ').trim()
     if (!msg) return { error: 'Message is empty.' }
     try {
-      await this.postJson(`/api/agents/${encodeURIComponent(agentId)}/steer`, { text: msg })
-      return { ok: true }
+      // The office says whether a live socket took it, or it became a task the
+      // character picks up when it next asks for its tasks (TaskController::steer).
+      const r = await this.postJson(`/api/agents/${encodeURIComponent(agentId)}/steer`, { text: msg })
+      return { ok: true, ...(r?.data?.queued === true ? { queued: true } : {}) }
     } catch (e) {
       return { error: String((e as Error)?.message ?? e) }
+    }
+  }
+
+  /** Tell the office whether the user's own session that runs this character is
+   *  running here. Presence only: it delivers, acks and logs nothing (pixel-office
+   *  AgentController::sessionPresence). 'unsupported' = an older office server. */
+  async reportSessionPresence(agentId: string, body: { running: boolean; busy: boolean }): Promise<'ok' | 'unsupported'> {
+    if (!this._authed) throw new Error('Not connected to a pixel-office.')
+    try {
+      await this.postJson(`/api/agents/${encodeURIComponent(agentId)}/session-presence`, body)
+      return 'ok'
+    } catch (e) {
+      if (/→ (404|405)$/.test(String((e as Error)?.message ?? e))) return 'unsupported'
+      throw e
     }
   }
 
@@ -1943,6 +1994,8 @@ export class PixelOfficeClient {
   }
 
   async operate(officeSlug: string, agentId: string, agentSlug: string, provider = ''): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string } | { error: string }> {
+    const refused = sessionOperateRefusal(officeSlug, agentId, agentSlug)
+    if (refused) return { error: refused }
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     // A character with no runner of its own operates on the user's default runner
     // (Settings → Default runner & model); unset → '' = the historic claude TUI.
@@ -2041,14 +2094,8 @@ export class PixelOfficeClient {
       // PTY — otherwise a missing CLI surfaces only as a cryptic node-pty "File not
       // found" (win32) or a silent shell "command not found". Surface a clear,
       // provider-named reason with an install hint instead.
-      const bin = command.trim().split(/\s+/)[0] || ''
-      if (bin && !resolveBinOnPath(bin)) {
-        const info = PROVIDER_BIN_INFO[bin.toLowerCase()]
-        const label = info?.label ?? `${bin} CLI`
-        const hint = info ? ` — ${info.install}, then try again` : ' — install it and make sure it is on your PATH, then try again'
-        dbg('operate: provider CLI missing', bin)
-        return { error: `${label} not found on PATH${hint}.` }
-      }
+      const missing = missingProviderBin(command)
+      if (missing) { dbg('operate: provider CLI missing', command.split(' ')[0]); return { error: missing } }
       dbg('operate: wired', agentSlug || agentId, '→', url, 'cwd', dir, 'cmd', command)
       return { ok: true, cwd: dir, mcpUrl: url, command }
     } catch (e) { dbg('operate error', e); return { error: String((e as Error)?.message ?? e) } }

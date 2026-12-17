@@ -144,7 +144,7 @@ type Api = {
     | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean; withLeader: boolean | null }
     | { error: string; status?: number; unsupported?: boolean }
   >
-  officeSteer: (agentId: string, text: string) => Promise<{ ok?: boolean; error?: string }>
+  officeSteer: (agentId: string, text: string) => Promise<{ ok?: boolean; queued?: boolean; error?: string }>
   officeUpdateCharacter: (
     agentId: string,
     patch: { provider?: string; model?: string; name?: string; fileBrowserEnabled?: boolean }
@@ -356,7 +356,7 @@ async function applyAgents(raw: RawOfficeAgent[], meta?: OfficeMetaEntry[], lead
   if (termRegistry.hasLiveTerms()) {
     const nextSlugs = new Set(next.map((a) => a.officeSlug))
     const missingLive = state.offices
-      .filter((g) => !nextSlugs.has(g.slug) && termRegistry.listForOffice(g.slug).length > 0)
+      .filter((g) => !nextSlugs.has(g.slug) && termRegistry.listForOffice(g.slug).some((t) => t.kind !== 'session'))
       .map((g) => g.slug)
     if (missingLive.length) {
       let confirmed: Set<string> | null = null
@@ -1407,15 +1407,16 @@ subscribeWindowActive(() => {
 export async function steer(
   agentId: string,
   text: string
-): Promise<{ ok: true } | { error: string }> {
+): Promise<{ ok: true; queued?: boolean } | { error: string }> {
   if (!agentId || !text) return { error: 'Nothing to send' }
-  let r: { ok?: boolean; error?: string }
+  let r: { ok?: boolean; queued?: boolean; error?: string }
   try {
     r = await api().officeSteer(agentId, text)
   } catch (e) {
     return { error: String((e as Error)?.message ?? e) }
   }
   if (r?.error) return { error: r.error }
+  const queued = r?.queued === true // became a task; the character reads it when it next checks
   const echo: ChatMessage = {
     id: `local-${Date.now()}`,
     role: 'user',
@@ -1435,5 +1436,5 @@ export async function steer(
     // The server copy may already be held (a poll landed during the steer call).
     publishRoom(r, reconcileEchoes(withEcho, [], Date.now()), r.loaded)
   }
-  return { ok: true }
+  return { ok: true, ...(queued ? { queued: true } : {}) }
 }

@@ -114,6 +114,7 @@
 .sv-av.user { background: var(--role-violet-av-bg); color: var(--role-violet-2); }
 .sv-av.sys { background: var(--bg-chip-idle); color: var(--tx-4); }
 .sv-bubble {
+  min-width: 0;
   border-radius: var(--r-card);
   padding: 8px 11px;
   font-size: var(--fs-meta); line-height: 1.55;
@@ -162,3 +163,13 @@
 .sv-empty { margin: auto; text-align: center; color: var(--tx-4); font-size: var(--fs-meta); line-height: 1.7; padding: 20px; }
 
 .sv-term { flex: 1; min-height: 0; background: var(--bg-app); }
+
+/* The office "your session" tab's task box (same field as the console's message box). */
+.sv-task-input {
+  flex: 1; min-width: 0;
+  background: var(--bg-input); border: 1px solid var(--bd-1); border-radius: var(--r-card);
+  padding: 7px 11px; color: var(--tx-1);
+  font-family: var(--font-sans); font-size: var(--fs-body); outline: none;
+}
+.sv-task-input::placeholder { color: var(--tx-faint); }
+.sv-task-input:focus { border-color: var(--bd-accent); }

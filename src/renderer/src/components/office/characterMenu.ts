@@ -9,8 +9,9 @@ import type { ContextMenuEntry } from '../../ui/ContextMenu'
  * drop out):
  *   1. this character — Settings… · Show events · Open folder · Folder size
  *   2. standing     — Pin to top / Unpin · Make team leader / Remove as leader
- *   3. manage      — Rename…
- *   4. destructive — Delete… (alone at the bottom, red)
+ *   3. separate    — Start a separate agent… (the user's own session runs in its folder)
+ *   4. manage      — Rename…
+ *   5. destructive — Delete… (alone at the bottom, red)
  */
 export interface CharacterMenuActions {
   /** Provider / model / name / folder editor. */
@@ -25,6 +26,8 @@ export interface CharacterMenuActions {
   onTogglePin?: () => void
   onMakeLeader?: () => void
   onRemoveLeader?: () => void
+  /** Start an agent of its own although the user's session runs in its folder. */
+  onStartSeparate?: () => void
   onRename?: () => void
   onDelete?: () => void
 }
@@ -52,6 +55,7 @@ export function characterMenu(isLeader: boolean, h: CharacterMenuActions): Chara
         ? (h.onRemoveLeader ? [{ label: 'Remove as leader', icon: 'star' as const, iconColor: 'var(--leader)', onClick: h.onRemoveLeader }] : [])
         : (h.onMakeLeader ? [{ label: 'Make team leader', icon: 'star' as const, iconColor: 'var(--leader)', onClick: h.onMakeLeader }] : []))
     ],
+    h.onStartSeparate ? [{ label: 'Start a separate agent…', icon: 'play' as const, onClick: h.onStartSeparate }] : [],
     h.onRename ? [{ label: 'Rename…', icon: 'editor' as const, onClick: h.onRename }] : [],
     h.onDelete ? [{ label: 'Delete…', icon: 'trash' as const, danger: true, onClick: h.onDelete }] : []
   ]

@@ -9,16 +9,17 @@ import { useAdvancedMode } from '@renderer/services/advancedMode'
 import type { DiskUsageResult } from '@renderer/lib/workspace'
 import { OfficeAgent, tickFor } from './officeTypes'
 import { characterStatus, showsSignIn } from './agentTableModel'
+import { sinceLabel } from './ownSession'
 import { CharacterPrimaryAction, CharacterMoreMenu, SignInButton, ACTION_ICON_SIZE, ACTION_GLYPH_SIZE } from './CharacterActions'
 
 /**
  * CharacterCard — one tile in the 4-col character grid (2c).
  *
  * Connected: avatar tile + name + provider mono + status dot + activity subtitle.
- * Disconnected: dashed avatar border, dimmed, with a "Connect & operate" button.
+ * Disconnected: dashed avatar border, dimmed, with a "Connect" button.
  * Selected + connected: inset accent ring.
  *
- * Actions live in ONE footer row: the main action on the left (Connect & operate /
+ * Actions live in ONE footer row: the main action on the left (Connect /
  * Stop + Restart / Watch), two quiet icons on the right (pin · ⋯). Settings,
  * events, Open folder, Folder size, the leader switch, Rename and Delete sit in
  * the ⋯ menu (characterMenu — the same list the agents table shows).
@@ -141,19 +142,11 @@ export interface CharacterCardProps {
    * live activity stream — NOT a new data path). When the card is idle this drives a
    * dim "idle · 4m ago" suffix. Absent → just "idle" (never a fabricated time). */
   lastActivity?: number
-}
-
-/** A dim "just now / N m ago / N h ago / N d ago" relative label from an epoch-ms
- *  timestamp. Empty string when unknown, so callers render nothing (no "NaN ago"). */
-function agoLabel(ts?: number): string {
-  if (!ts || !Number.isFinite(ts)) return ''
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000))
-  if (s < 60) return 'just now'
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m ago`
-  const h = Math.floor(m / 60)
-  if (h < 24) return `${h}h ago`
-  return `${Math.floor(h / 24)}d ago`
+  /** The tab on the user's existing session is open (agent.ownSession). */
+  sessionOpen?: boolean
+  onOpenSession?: () => void
+  /** Start an agent of its own next to that session (⋯ menu). */
+  onStartSeparate?: () => void
 }
 
 /** A single "N s / N m / N h" elapsed readout from an epoch-ms start. */
@@ -198,7 +191,10 @@ function CharacterCardView({
   working = false,
   activityText,
   workingSince,
-  lastActivity
+  lastActivity,
+  sessionOpen = false,
+  onOpenSession,
+  onStartSeparate
 }: CharacterCardProps): React.JSX.Element {
   const connected = agent.online
   // Online but not managed from this app (no local session, and no same-host loop
@@ -250,7 +246,7 @@ function CharacterCardView({
     const id = setInterval(() => { if (isWindowActive()) setAgoTick((t) => t + 1) }, 30000)
     return () => clearInterval(id)
   }, [showAgo])
-  const idleAgo = showAgo ? agoLabel(lastActivity) : ''
+  const idleAgo = showAgo ? sinceLabel(lastActivity) : ''
 
   return (
     <div
@@ -478,7 +474,7 @@ function CharacterCardView({
       )}
 
       {/* FOOTER — the actions, in one row under a hairline: the main action on the
-          left (Connect & operate / Operate, Stop + Restart + Console when this app
+          left (Connect / Operate, Stop + Restart + Console when this app
           runs it, Watch when it runs elsewhere), pin + ⋯ on the right.
           marginTop:auto pins it to the bottom so footers line up across a row. */}
       <div
@@ -505,6 +501,9 @@ function CharacterCardView({
           onStop={onStop}
           onRestart={onRestart}
           onWatch={onSelect}
+          ownSession={agent.ownSession}
+          sessionOpen={sessionOpen}
+          onOpenSession={onOpenSession}
         />
         <div style={{ display: 'flex', alignItems: 'center', marginLeft: 'auto', flex: 'none' }}>
           {/* PIN — a per-viewer favourite: filled accent when pinned (lifts the card
@@ -539,6 +538,7 @@ function CharacterCardView({
             onResolveDir={onResolveDir}
             onMakeLeader={onMakeLeader}
             onRemoveLeader={onRemoveLeader}
+            onStartSeparate={onStartSeparate}
             onRename={onRename}
             onDelete={onDelete}
           />

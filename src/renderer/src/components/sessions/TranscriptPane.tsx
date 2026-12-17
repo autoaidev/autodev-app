@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Pill, Button, Icon } from '@renderer/ui'
 import { type SessionMeta, type SessionMsg, baseName, clock } from './types'
 import { renderMarkdown } from '../agent/useMarkdown'
@@ -10,6 +10,78 @@ function initials(label: string): string {
   if (parts.length === 0) return '··'
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
   return (parts[0][0] + parts[1][0]).toUpperCase()
+}
+
+/** One message. Memoised: a tail append re-renders (and re-parses) only new rows. */
+const Message = memo(function Message({ m, agent }: { m: SessionMsg; agent: string }): JSX.Element {
+  if (m.role === 'tool') return <div className="sv-toolblock">{m.text}</div>
+  const who = m.role === 'user' ? 'user' : m.role === 'system' ? 'sys' : 'asst'
+  const author = m.role === 'user' ? 'you' : m.role === 'system' ? 'system' : agent
+  return (
+    <div className={'sv-msg ' + who}>
+      <div className={'sv-av ' + who}>{m.role === 'user' ? 'YOU' : m.role === 'system' ? '··' : initials(agent)}</div>
+      <div className="sv-bubble">
+        <div className="sv-msg-author">{author}{m.ts ? ` · ${clock(m.ts)}` : ''}</div>
+        {/* Assistant / system narration is LLM-authored markdown → render it
+            rich via the SHARED `.dv-md` ruleset (sanitized in useMarkdown).
+            The user's own messages stay literal (pre-wrap from `.sv-bubble`). */}
+        {m.role === 'user' ? (
+          m.text
+        ) : (
+          <div className="dv-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
+        )}
+      </div>
+    </div>
+  )
+})
+
+/**
+ * The scrolling conversation, shared by the Sessions tab and an office character's
+ * "your session" tab. Follows new messages only while the reader is at the bottom;
+ * `resetKey` (the session) jumps back there.
+ */
+export function TranscriptMessages({ msgs, agent, typing, resetKey, empty, lead }: {
+  msgs: SessionMsg[]
+  /** Who the assistant is, for the author line + avatar. */
+  agent: string
+  typing?: boolean
+  resetKey: string
+  empty: ReactNode
+  /** Shown above the first message. */
+  lead?: ReactNode
+}): JSX.Element {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const pinned = useRef(true)
+  const keys = useRef({ map: new WeakMap<SessionMsg, number>(), next: 0 })
+  const keyFor = (m: SessionMsg): number => {
+    let k = keys.current.map.get(m)
+    if (k === undefined) keys.current.map.set(m, (k = keys.current.next++))
+    return k
+  }
+  const toBottom = (): void => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight }
+  useLayoutEffect(() => { pinned.current = true; toBottom() }, [resetKey])
+  useLayoutEffect(() => { if (pinned.current) toBottom() }, [msgs, typing])
+  return (
+    <div
+      className="sv-transcript"
+      ref={ref}
+      onScroll={(e) => {
+        const el = e.currentTarget
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+      }}
+    >
+      {msgs.length === 0 ? <div className="sv-empty">{empty}</div> : lead}
+      {msgs.map((m) => <Message key={keyFor(m)} m={m} agent={agent} />)}
+      {typing && (
+        <div className="sv-msg asst">
+          <div className="sv-av asst">{initials(agent)}</div>
+          <div className="sv-bubble">
+            <span className="sv-typing"><i /><i /><i /></span>
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 /**
@@ -54,14 +126,9 @@ export function TranscriptPane({
   notice?: { kind: 'ok' | 'error'; text: string } | null
   connectSlot?: ReactNode
 }): JSX.Element {
-  const bodyRef = useRef<HTMLDivElement | null>(null)
   const [draft, setDraft] = useState('')
   const [sendErr, setSendErr] = useState('')
   const agent = baseName(session.cwd)
-
-  useEffect(() => {
-    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
-  }, [msgs])
 
   const submit = async (): Promise<void> => {
     const t = draft.trim()
@@ -122,40 +189,7 @@ export function TranscriptPane({
 
       {connectSlot}
 
-      <div className="sv-transcript" ref={bodyRef}>
-        {msgs.length === 0 && <div className="sv-empty">(empty transcript)</div>}
-        {msgs.map((m, i) => {
-          if (m.role === 'tool') {
-            return <div key={i} className="sv-toolblock">{m.text}</div>
-          }
-          const who = m.role === 'user' ? 'user' : m.role === 'system' ? 'sys' : 'asst'
-          const author = m.role === 'user' ? 'you' : m.role === 'system' ? 'system' : agent
-          return (
-            <div key={i} className={'sv-msg ' + who}>
-              <div className={'sv-av ' + who}>{m.role === 'user' ? 'YOU' : m.role === 'system' ? '··' : initials(agent)}</div>
-              <div className="sv-bubble">
-                <div className="sv-msg-author">{author}{m.ts ? ` · ${clock(m.ts)}` : ''}</div>
-                {/* Assistant / system narration is LLM-authored markdown → render it
-                    rich via the SHARED `.dv-md` ruleset (sanitized in useMarkdown).
-                    The user's own messages stay literal (pre-wrap from `.sv-bubble`). */}
-                {m.role === 'user' ? (
-                  m.text
-                ) : (
-                  <div className="dv-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-                )}
-              </div>
-            </div>
-          )
-        })}
-        {session.live && (
-          <div className="sv-msg asst">
-            <div className="sv-av asst">{initials(agent)}</div>
-            <div className="sv-bubble">
-              <span className="sv-typing"><i /><i /><i /></span>
-            </div>
-          </div>
-        )}
-      </div>
+      <TranscriptMessages msgs={msgs} agent={agent} typing={session.live} resetKey={session.id} empty="(empty transcript)" />
 
       <div className="sv-composer">
         <input

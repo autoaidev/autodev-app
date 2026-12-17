@@ -4,6 +4,7 @@ import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycl
 import { useDiskUsage, DiskUsagePopover } from '@renderer/components/DiskUsageButton'
 import type { DiskUsageResult } from '@renderer/lib/workspace'
 import { characterMenu, type CharacterMenuActions } from './characterMenu'
+import { existingSessionLabel, type OwnSession } from './ownSession'
 import type { OfficeAgent } from './officeTypes'
 import './office.css'
 
@@ -11,9 +12,11 @@ import './office.css'
  * The action controls one office character offers, shared by the character card
  * and the agents table so both behave the same:
  *
- *   CharacterPrimaryAction — the one main action: Connect & operate (offline),
- *                            Operate (online, Advanced), Stop + Restart (running
- *                            here), or Watch (online but not managed here).
+ *   CharacterPrimaryAction — the one main action: Connect (offline), Operate
+ *                            (online, Advanced), Stop + Restart (running here),
+ *                            Connect to existing session (the user's own session
+ *                            runs it: only shows it), or Watch (online but not
+ *                            managed here).
  *   CharacterMoreMenu      — the ⋯ menu (characterMenu items, portalled so it is
  *                            never clipped) plus the folder-size popover it opens.
  */
@@ -35,6 +38,12 @@ export interface CharacterPrimaryActionProps {
   onStop?: () => void
   onRestart?: () => void
   onWatch: () => void
+  /** The user's own session of this character / in its folder, if any. */
+  ownSession?: OwnSession
+  /** Its tab is open already. */
+  sessionOpen?: boolean
+  /** Show that session (never starts anything). */
+  onOpenSession?: () => void
   /** Table rows: short copy ("Connect"), an icon-only Console, no "not managed
    *  here" badge (the status column says it). Full wording stays in the labels. */
   compact?: boolean
@@ -56,6 +65,9 @@ export function CharacterPrimaryAction({
   onStop,
   onRestart,
   onWatch,
+  ownSession,
+  sessionOpen = false,
+  onOpenSession,
   compact = false
 }: CharacterPrimaryActionProps): React.JSX.Element | null {
   if (running) {
@@ -100,6 +112,23 @@ export function CharacterPrimaryAction({
       />
     )
   }
+  const existing = existingSessionLabel(ownSession, sessionOpen)
+  if (existing) {
+    return (
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={stopThen(onOpenSession)}
+        aria-label={existing}
+        title={existing}
+        className="ad-cta ad-cta-primary ad-cta-wrap"
+        style={{ color: 'var(--accent)', paddingLeft: 10, paddingRight: 10 }}
+      >
+        <Icon name="eye" size={11} />
+        <span>{existing}</span>
+      </Button>
+    )
+  }
   if (elsewhere) {
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -134,28 +163,19 @@ export function CharacterPrimaryAction({
   // Basic hides Operate for an already-online character (operating a live terminal
   // is an Advanced action); an offline character always gets Connect.
   if (!advanced && connected) return null
-  const short = connected ? 'Operate' : 'Connect'
-  const long = compact ? short : connected ? 'Operate' : advanced ? 'Connect & operate' : 'Connect'
+  const label = connected ? 'Operate' : 'Connect'
   return (
     <Button
       variant="secondary"
       size="sm"
       onClick={stopThen(onOperate)}
       disabled={busy}
-      aria-label={connected ? `Operate ${name}` : advanced ? `Connect & operate ${name}` : `Connect ${name}`}
+      aria-label={`${label} ${name}`}
       title={connected ? `Open a live console for ${name}` : `Start ${name} on this computer`}
       className="ad-cta ad-cta-primary"
       style={{ color: 'var(--accent)', paddingLeft: 10, paddingRight: 10 }}
     >
-      <Icon name="play" size={10} />
-      {busy ? (
-        'Connecting…'
-      ) : (
-        <>
-          <span className="ad-cta-long">{long}</span>
-          {short !== long && <span className="ad-cta-short">{short}</span>}
-        </>
-      )}
+      <Icon name="play" size={10} /> {busy ? 'Connecting…' : label}
     </Button>
   )
 }
@@ -172,6 +192,8 @@ export interface CharacterMoreMenuProps extends Omit<CharacterMenuActions, 'onFo
  *  hands the same object to the card and the table row. */
 export interface CharacterHandlers extends Omit<CharacterMoreMenuProps, 'agent' | 'pinned'> {
   onOperate: () => void
+  /** Show the user's existing session. */
+  onOpenSession?: () => void
   onStop?: () => void
   onRestart?: () => void
   /** Provider-aware re-auth (grok → the sign-in modal). */
