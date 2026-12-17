@@ -28,7 +28,7 @@ import {
   parseOpenFolderArg,
   isWindows
 } from './shellIntegration'
-import { readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
+import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
 import { homedir } from 'os'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
@@ -37,7 +37,7 @@ import { OperatePtys } from './operatePtys'
 import { OwnSessionStarter, knownPlace } from './ownSessionStart'
 import { OwnSessionPresence, OwnSessionReporter, type OwnSessionRef } from './ownSessionPresence'
 import { releaseOfficeConnection, isTrackedByGit } from './mcpJsonEdit'
-import { dropAdoptedSessions, forgetWake } from './sessionWake'
+import { bypasses, dropAdoptedSessions, retryTurnOff, turnOff } from './sessionWake'
 import { removeOfficeFolders, forgetCharacter, removalDecision } from './folderRemoval'
 import { readTodoStatus } from './todoStatus'
 import { installFileLog, fileLogInfo } from './logFile'
@@ -89,6 +89,7 @@ const sessions = new SessionManager()
 const ownSessionRefs = (): OwnSessionRef[] =>
   cf.listAttached().filter((a) => cf.isSessionOperated(a.entry)).map((a) => ({ officeSlug: a.officeSlug, agentId: a.agentId, folder: a.entry.path }))
 const OWN_SESSION_TICK_MS = 5000
+function realPathOf(p: string): string { try { return realpathSync.native(p) } catch { return p } }
 /** Terminals of this app that run a user's own session (the card's "Connect"), by PTY id. */
 const ownSessionPtys = new Map<string, { folder: string; at: number }>()
 const ownSessionStarter = new OwnSessionStarter({
@@ -125,6 +126,8 @@ for (const a of cf.listAttached()) {
     cf.patchCharacterFolder(a.officeSlug, a.agentId, { sessionsChecked: true })
   } catch { /* tried again at the next start */ }
 }
+// "Office messages may start work" that couldn't be turned off when it should have been.
+for (const x of retryTurnOff((p) => ownSessionRefs().some((r) => ws.samePath(realPathOf(r.folder), p)))) console.warn(`[wake] still on in ${x.path}: ${x.error}`)
 const ptys = new PtyManager()
 const office = new PixelOfficeClient()
 office.ownSessions = ownSessions
@@ -826,9 +829,9 @@ ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
 // in the sandboxed renderer is unreliable (it can return false without ever
 // showing a dialog), which silently no-op'd destructive actions — so route them
 // through the OS dialog instead. Returns true only when the user confirms.
-ipcMain.handle('dialog:confirm', async (_e, message: string, detail?: string) => {
+ipcMain.handle('dialog:confirm', async (_e, message: string, detail?: string, cancelFirst?: boolean) => {
   const r = await dialog.showMessageBox(mainWindow ?? undefined as unknown as BrowserWindow, {
-    type: 'question', buttons: ['Cancel', 'OK'], defaultId: 1, cancelId: 0, message, detail
+    type: 'question', buttons: ['Cancel', 'OK'], defaultId: cancelFirst === true ? 0 : 1, cancelId: 0, message, detail
   })
   return r.response === 1
 })
@@ -1239,7 +1242,8 @@ ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
   const removed = res.removed
   // Drop the office's "own folder" mappings (and only the office connections WE
   // added there) — the folders themselves are untouched.
-  try { for (const e of cf.clearOfficeFolders(officeSlug)) releaseFolder(e) } catch { /* best effort */ }
+  for (const a of cf.attachedForOffice(officeSlug)) wakeOffFirst(a.entry)
+  try { for (const e of cf.clearOfficeFolders(officeSlug)) releaseOfficeConnection(e.path, e) } catch { /* best effort */ }
   // Nothing but the office marker left → remove the office folder too, so it no
   // longer counts as "On this machine".
   ws.removeOfficeDirIfEmpty(root)
@@ -1338,21 +1342,22 @@ function sessionOperatedAt(path: string): cf.AttachedRef | null {
  *  itself is never touched. Returns the dropped entry. */
 function detachCharacterFolder(officeSlug: string, agentId: string): { entry: cf.CharacterFolderEntry; manual: string[] } | null {
   try {
+    const there = cf.characterFolderFor(officeSlug, agentId, undefined)
+    const wake = there ? wakeOffFirst(there) : { manual: [] }
     const gone = cf.clearCharacterFolder(officeSlug, agentId)
     if (!gone) return null
-    const r = releaseFolder(gone)
-    return { entry: gone, manual: r.manual }
+    const r = releaseOfficeConnection(gone.path, gone)
+    return { entry: gone, manual: [...r.manual, ...r.errors, ...wake.manual] }
   } catch { return null }
 }
 
-/** A character leaves its folder: take back the office connection AutoDev added, and the
- *  user's "office messages may start turns" there. `wakeOff`: it was on. */
-function releaseFolder(e: cf.CharacterFolderEntry): { manual: string[]; wakeOff: boolean } {
-  let wakeOff = false
-  const errors: string[] = []
-  try { wakeOff = forgetWake(e.path, e) } catch (x) { errors.push(String((x as Error)?.message ?? x)) }
-  const r = releaseOfficeConnection(e.path, e)
-  return { manual: [...r.manual, ...r.errors, ...errors], wakeOff }
+/** A character leaves its folder: office messages may no longer start work there. Done
+ *  BEFORE its folder is forgotten. What can't be turned off stays on record (sessionWake
+ *  wake.json) and is tried again at every start; the user is told. */
+function wakeOffFirst(e: cf.CharacterFolderEntry): { manual: string[]; wakeOff: boolean } {
+  try { return { manual: [], wakeOff: turnOff(e.path, e) } } catch (x) {
+    return { manual: [`Office messages may still start work in your session in ${e.path}, because it couldn’t be turned off: ${String((x as Error)?.message ?? x)} AutoDev tries again when it starts.`], wakeOff: true }
+  }
 }
 
 /** forgetCharacter's app wiring (deleted / roster-removed attached character). */
@@ -1516,14 +1521,14 @@ ipcMain.handle('characterFolder:switchConnection', officeOp(async (_e: unknown, 
 
 /** The user's own switch: may office messages start turns in the session that runs this
  *  character (sessionWake.ts)? Set only from the switch itself. */
-ipcMain.handle('characterFolder:wake', async (_e, officeSlug: string, agentId: string) => {
-  const s = await office.sessionWake(String(officeSlug), String(agentId))
-  if (!s || 'error' in s) return s
+ipcMain.handle('characterFolder:wake', async (_e, officeSlug: string, agentId: string, localOnly?: boolean) => {
+  const s = await office.sessionWake(String(officeSlug), String(agentId), localOnly === true)
   const dir = cf.characterFolderFor(String(officeSlug), String(agentId), undefined)?.path
-  // What its conversation was last in counts more than what a new one would start with.
-  const file = dir ? (await sessions.forFolder({ cwd: dir, provider: 'claude', only: true })).session?.file : undefined
-  const mode = file ? await lastPermissionMode(file) : undefined
-  return mode ? { ...s, bypasses: mode === 'bypassPermissions' } : s
+  if (!s || !dir) return s
+  const conv = (await sessions.forFolder({ cwd: dir, provider: 'claude', only: true })).session
+  // (Windows doesn't say which folder a process is in, and asking takes seconds.)
+  const here = process.platform === 'win32' ? [] : ((await agentProcessesNow()) ?? []).filter((p) => p.provider === 'claude' && !p.owned && ((p.cwd && ws.samePath(p.cwd, dir)) || (conv && p.record?.sessionId === conv.id)))
+  return { ...s, bypasses: bypasses(dir, { transcript: conv?.file ? await lastPermissionMode(conv.file) : undefined, argv: here.map((p) => p.argv ?? []) }) }
 })
 ipcMain.handle('characterFolder:setWake', officeOp((_e: unknown, officeSlug: string, agentId: string, on: boolean) => office.setSessionWake(String(officeSlug), String(agentId), on === true)))
 
@@ -1570,12 +1575,13 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
     // Moving to another folder: take back only what we added in the old one.
     let manual: string[] = []
     if (moving && prev) {
-      const r = releaseFolder(prev)
-      manual = r.manual
-      if (r.wakeOff && (opts?.mode ?? 'loop') === 'session') manual.push('Office messages no longer start work in its session: that was allowed for the old folder only. Turn it on again here if you want it.')
+      const w = wakeOffFirst(prev)
+      const r = releaseOfficeConnection(prev.path, prev)
+      manual = [...r.manual, ...r.errors, ...w.manual]
+      if (w.wakeOff && (opts?.mode ?? 'loop') === 'session') manual.push('Office messages no longer start work in its session: that was allowed for the old folder only. Turn it on again here if you want it.')
     } else if (prev?.mode === 'session' && opts?.mode === 'loop') {
       // A loop runs it now; the session there is no longer the character.
-      try { forgetWake(prev.path, prev); cf.patchCharacterFolder(officeSlug, id, { wakeCopy: undefined }) } catch (e) { manual.push(String((e as Error)?.message ?? e)) }
+      manual.push(...wakeOffFirst(prev).manual)
     }
     cf.setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, c.path, {
       gitExclude: opts?.gitExclude !== false,

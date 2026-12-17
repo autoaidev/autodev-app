@@ -29,6 +29,8 @@ function folder(entry: unknown = HTTP, o: { repo?: boolean; name?: string } = {}
   return dir
 }
 const deps = (dir: string, over: object = {}): any => ({ dir, key: KEY, knownServer: NAME, cliKnows: async () => true, ...over })
+const off = (dir: string, key = KEY): boolean => W.turnOff(dir, { keyHash: keyHash(key) })
+const RECORD = path.join(process.env.HOME, '.autodev', 'wake.json')
 const claude = (projects: object): void => fs.writeFileSync(CLAUDE, JSON.stringify({ oauthAccount: { secret: 1 }, projects, numStartups: 7 }, null, 2), { mode: 0o600 })
 beforeEach(() => { fs.rmSync(process.env.HOME!, { recursive: true, force: true }); fs.mkdirSync(process.env.HOME!, { recursive: true }) })
 
@@ -38,7 +40,7 @@ test('mcp-operate: kept in the user’s home by real path, owner-only, other dec
   fs.mkdirSync(path.dirname(CONSENT), { recursive: true })
   fs.writeFileSync(CONSENT, JSON.stringify({ note: 1, folders: { '/elsewhere': { sessionWake: ISO }, [dir]: { officeWorker: ISO } } }))
   const before = fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')
-  await W.setWake(deps(dir), true, undefined, T)
+  await W.turnOn(deps(dir), T)
   assert.deepEqual(json(CONSENT), { note: 1, folders: { '/elsewhere': { sessionWake: ISO }, [dir]: { officeWorker: ISO, sessionWake: ISO } } })
   assert.equal(fs.statSync(CONSENT).mode & 0o777, 0o600)
   assert.equal((await W.wakeLocal(deps(dir))).since, ISO)
@@ -46,7 +48,7 @@ test('mcp-operate: kept in the user’s home by real path, owner-only, other dec
   assert.equal(W.consentSince(link), ISO, 'the same folder by another path')
   assert.equal(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'), before)
   assert.ok(!fs.existsSync(CLAUDE))
-  await W.setWake(deps(dir), false)
+  await off(dir)
   assert.deepEqual(json(CONSENT).folders[dir], { officeWorker: ISO })
 })
 
@@ -54,7 +56,7 @@ test('mcp-operate with a CLI that doesn’t know it: not offered, nothing writte
   const dir = folder({ command: 'autodev', args: ['mcp-operate', path.join(base, `f${n}`)] })
   const d = deps(dir, { cliKnows: async () => false })
   assert.equal((await W.wakeLocal(d)).blocked, 'old-cli')
-  await assert.rejects(W.setWake(d, true))
+  await assert.rejects(W.turnOn(d))
   assert.ok(!fs.existsSync(CONSENT))
 })
 
@@ -72,19 +74,20 @@ test('http: a copy of the whole entry in Claude’s local scope; never in .mcp.j
   claude({ [dir]: { hasTrustDialogAccepted: true, mcpServers: { mine: { command: 'y' } } }, '/other': { a: 1 } })
   const was = fs.readFileSync(CLAUDE, 'utf8'), file = fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')
   assert.deepEqual(await W.wakeLocal(deps(dir)), { via: 'http', server: NAME })
-  const told: string[] = []
-  const { copy } = await W.setWake(deps(dir), true, (c: string) => { told.push(c); assert.equal(fs.readFileSync(CLAUDE, 'utf8'), was, 'on record before the key is copied') }, T)
-  assert.equal(copy, NAME); assert.deepEqual(told, [NAME])
+  await W.turnOn(deps(dir), T)
+  assert.deepEqual(json(RECORD).on.map((x: any) => [x.path, x.project, x.server, x.ours]), [[dir, dir, NAME, true]])
+  assert.ok(!fs.readFileSync(RECORD, 'utf8').includes('agt_'))
+  assert.equal(fs.statSync(RECORD).mode & 0o777, 0o600)
   const after = json(CLAUDE)
   assert.deepEqual(after.projects[dir].mcpServers, { mine: { command: 'y' }, [NAME]: { ...HTTP, headers: { ...HTTP.headers, 'X-Autodev-Wake': `on:${ISO}` } } })
   assert.deepEqual([after.oauthAccount, after.numStartups, after.projects['/other']], [{ secret: 1 }, 7, { a: 1 }])
   assert.equal(fs.statSync(CLAUDE).mode & 0o777, 0o600)
   assert.equal(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'), file)
-  assert.equal((await W.wakeLocal(deps(dir, { copy }))).since, ISO)
+  assert.equal((await W.wakeLocal(deps(dir))).since, ISO)
   // Turned on anew (after a stop): a new value, still one entry.
-  await W.setWake(deps(dir, { copy }), true, undefined, new Date('2026-12-17T11:00:00.000Z'))
+  await W.turnOn(deps(dir), new Date('2026-12-17T11:00:00.000Z'))
   assert.equal(json(CLAUDE).projects[dir].mcpServers[NAME].headers['X-Autodev-Wake'], 'on:2026-12-17T11:00:00.000Z')
-  await W.setWake(deps(dir, { copy }), false)
+  await off(dir)
   assert.equal(fs.readFileSync(CLAUDE, 'utf8'), was)
   assert.ok(!fs.existsSync(`${CLAUDE}.lock`))
 })
@@ -94,10 +97,9 @@ test('http: the user’s own local entry keeps everything but the header', async
   claude({ [dir]: { mcpServers: { mine: HTTP } } })
   const was = fs.readFileSync(CLAUDE, 'utf8')
   assert.deepEqual(await W.wakeLocal(deps(dir)), { via: 'http', server: 'mine' })
-  const r = await W.setWake(deps(dir), true, undefined, T)
-  assert.deepEqual(r, {}, 'nothing of ours was added')
+  await W.turnOn(deps(dir), T)
   assert.equal(json(CLAUDE).projects[dir].mcpServers.mine.headers['X-Autodev-Wake'], `on:${ISO}`)
-  await W.setWake(deps(dir), false)
+  await off(dir)
   assert.equal(fs.readFileSync(CLAUDE, 'utf8'), was)
 })
 
@@ -107,13 +109,12 @@ test('http: where it can’t be set for this folder alone, it isn’t', async ()
   fs.copyFileSync(path.join(folder(), '.mcp.json'), path.join(sub, '.mcp.json'))
   assert.equal(W.claudeProjectOf(sub), repo)
   assert.equal((await W.wakeLocal(deps(sub))).blocked, 'subfolder')
-  await assert.rejects(W.setWake(deps(sub), true))
+  await assert.rejects(W.turnOn(deps(sub)))
   const tree = path.join(base, `w${n++}`); git(repo, 'worktree', 'add', '-q', tree)
   assert.equal(W.claudeProjectOf(tree), repo, 'a worktree shares its repository’s')
   // Switched on in the shared file: said, not touched.
   const shared = folder({ ...HTTP, headers: { ...HTTP.headers, 'x-autodev-wake': 'on' } })
   assert.deepEqual(await W.wakeLocal(deps(shared)), { via: 'http', server: NAME, since: 'on', blocked: 'shared-file' })
-  await assert.rejects(W.setWake(deps(shared), false))
   // Another server of that name there.
   const taken = folder(); claude({ [taken]: { mcpServers: { [NAME]: { command: 'z' } } } })
   assert.equal((await W.wakeLocal(deps(taken))).blocked, 'name-taken')
@@ -122,50 +123,112 @@ test('http: where it can’t be set for this folder alone, it isn’t', async ()
 
 test('a renewed office key: the copy is out of date, and turning it on again replaces it', async () => {
   const dir = folder()
-  const { copy } = await W.setWake(deps(dir), true, undefined, T)
+  await W.turnOn(deps(dir), T)
   fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { [NAME]: { ...HTTP, headers: { Authorization: 'Bearer agt_NEW_000000' } } } }))
-  const d = deps(dir, { key: 'agt_NEW_000000', copy })
+  const d = deps(dir, { key: 'agt_NEW_000000' })
   assert.equal((await W.wakeLocal(d)).stale, true)
-  await W.setWake(d, true, undefined, T)
+  await W.turnOn(d, T)
   assert.equal((await W.wakeLocal(d)).stale, undefined)
   assert.ok(!fs.readFileSync(CLAUDE, 'utf8').includes(KEY))
 })
 
-test('the connection ends or the character moves: nothing carries over, and no key stays behind', async () => {
+test('off needs nothing but this computer, and leaves no key behind', async () => {
   const dir = folder()
-  const { copy } = await W.setWake(deps(dir), true, undefined, T)
-  W.setConsent(dir, ISO)
-  assert.equal(W.forgetWake(dir, { mcpServer: NAME, wakeCopy: copy }), true)
+  await W.turnOn(deps(dir), T); W.setConsent(dir, ISO)
+  assert.equal(W.wakeHere(dir).since, ISO, 'shown as on without asking the office')
+  fs.rmSync(path.join(dir, '.mcp.json'))
+  assert.equal(W.turnOff(dir), true)
   assert.ok(!fs.readFileSync(CLAUDE, 'utf8').includes(KEY))
   assert.equal(W.consentSince(dir), undefined)
-  assert.equal(W.forgetWake(dir, { mcpServer: NAME, wakeCopy: copy }), false)
-  // The user's own entry, known by its key: only the header goes.
-  claude({ [dir]: { mcpServers: { mine: { ...HTTP, headers: { ...HTTP.headers, 'X-Autodev-Wake': 'on' } } } } })
-  assert.equal(W.forgetWake(dir, { keyHash: keyHash(KEY) }), true)
-  assert.deepEqual(json(CLAUDE).projects[dir].mcpServers.mine, HTTP)
+  assert.deepEqual(json(RECORD).on, [])
+  assert.equal(W.turnOff(dir), false)
+  assert.equal(W.wakeHere(dir), null)
+})
+
+test('an entry the user made is never deleted, whatever its name', async () => {
+  const dir = folder()
+  await W.turnOn(deps(dir), T)
+  const put = (e: object): void => { const c = json(CLAUDE); c.projects[dir].mcpServers[NAME] = e; fs.writeFileSync(CLAUDE, JSON.stringify(c)) }
+  const theirs = { type: 'http', url: URL, headers: { Authorization: 'Bearer agt_SOMEONE_ELSE' } }
+  put(theirs)
+  off(dir)
+  assert.deepEqual(json(CLAUDE).projects[dir].mcpServers[NAME], theirs)
+  // Our copy, changed by the user since: only the header goes.
+  fs.writeFileSync(CLAUDE, JSON.stringify({ projects: { [dir]: { mcpServers: {} } } }))
+  await W.turnOn(deps(dir), T)
+  put({ ...json(CLAUDE).projects[dir].mcpServers[NAME], timeout: 5 })
+  off(dir)
+  assert.deepEqual(json(CLAUDE).projects[dir].mcpServers[NAME], { ...HTTP, timeout: 5 })
+})
+
+test('off that fails says so, is shown as not known to be off, and is done at a later start', async () => {
+  const dir = folder()
+  claude({ [dir]: { mcpServers: {} } })
+  await W.turnOn(deps(dir), T)
+  fs.chmodSync(CLAUDE, 0)
+  try {
+    assert.throws(() => off(dir), /can’t be read/)
+    assert.match(W.wakeHere(dir).broken, /can’t be read/)
+    assert.equal(json(RECORD).on[0].off, true)
+    assert.equal(W.retryTurnOff(() => true).length, 1, 'still not')
+  } finally { fs.chmodSync(CLAUDE, 0o600) }
+  // Moved away, not a repository any more, the character forgotten: the record knows where.
+  fs.rmSync(dir, { recursive: true })
+  assert.deepEqual(W.retryTurnOff(() => true), [])
+  assert.ok(!fs.readFileSync(CLAUDE, 'utf8').includes(KEY))
+  assert.deepEqual(json(RECORD).on, [])
+  // The same for mcp-operate's.
+  const op = folder({ command: 'autodev', args: ['mcp-operate', path.join(base, `f${n}`)] })
+  await W.turnOn(deps(op), T)
+  const good = fs.readFileSync(CONSENT, 'utf8')
+  fs.writeFileSync(CONSENT, '{ broken')
+  assert.throws(() => off(op), /isn’t valid JSON/)
+  fs.writeFileSync(CONSENT, good)
+  assert.deepEqual(W.retryTurnOff(() => true), [])
+  assert.equal(W.consentSince(op), undefined)
+})
+
+test('at start: what has no character any more is turned off, the rest stays', async () => {
+  const stays = folder(), gone = folder()
+  for (const d of [stays, gone]) await W.turnOn(deps(d), T)
+  assert.deepEqual(W.retryTurnOff((p: string) => p === stays), [])
+  assert.equal(W.wakeHere(stays, { keyHash: keyHash(KEY) }).since, ISO)
+  assert.equal(W.wakeHere(gone, { keyHash: keyHash(KEY) }), null)
+})
+
+test('signed out while it was being turned on: nothing is written', async () => {
+  const dir = folder(); let signedIn = true
+  const op = folder({ command: 'autodev', args: ['mcp-operate', path.join(base, `f${n}`)] })
+  await assert.rejects(W.turnOn(deps(op, { cliKnows: async () => { signedIn = false; return true }, still: () => signedIn })), /signed out/)
+  await assert.rejects(W.turnOn(deps(dir, { still: () => false })), /signed out/)
+  assert.ok(!fs.existsSync(CLAUDE) && !fs.existsSync(CONSENT))
 })
 
 test('Claude’s settings file: its lock is respected, a broken file is left alone', async () => {
   const dir = folder(); claude({})
   fs.mkdirSync(`${CLAUDE}.lock`)
   const was = fs.readFileSync(CLAUDE, 'utf8')
-  await assert.rejects(W.setWake(deps(dir), true), /Claude is busy/)
+  await assert.rejects(W.turnOn(deps(dir)), /Claude is busy/)
   assert.equal(fs.readFileSync(CLAUDE, 'utf8'), was)
   const old = new Date(Date.now() - 60_000); fs.utimesSync(`${CLAUDE}.lock`, old, old)
-  await W.setWake(deps(dir), true, undefined, T)
+  await W.turnOn(deps(dir), T)
   assert.ok(json(CLAUDE).projects[dir].mcpServers[NAME], 'one left behind doesn’t block for ever')
   fs.writeFileSync(CLAUDE, '{ broken')
-  await assert.rejects(W.setWake(deps(folder()), true))
+  await assert.rejects(W.turnOn(deps(folder())))
   assert.equal(fs.readFileSync(CLAUDE, 'utf8'), '{ broken')
 })
 
 test('does the session ask before it acts?', () => {
   const dir = folder()
-  assert.equal(W.startsBypassing(dir), false)
+  assert.equal(W.bypasses(dir), 'unknown', 'nothing says')
+  assert.equal(W.bypasses(dir, { transcript: 'bypassPermissions' }), true)
+  assert.equal(W.bypasses(dir, { transcript: 'default' }), false)
+  for (const a of [['claude', '--dangerously-skip-permissions'], ['claude', '--permission-mode', 'bypassPermissions'], ['claude', '--permission-mode=bypassPermissions']]) assert.equal(W.bypasses(dir, { transcript: 'default', argv: [a] }), true, a.join(' '))
+  assert.equal(W.bypasses(dir, { argv: [['claude', '--allow-dangerously-skip-permissions']] }), 'unknown', 'only makes it possible')
   fs.mkdirSync(path.join(process.env.HOME!, '.claude')); fs.writeFileSync(path.join(process.env.HOME!, '.claude', 'settings.json'), '{"permissions":{"defaultMode":"bypassPermissions"}}')
-  assert.equal(W.startsBypassing(dir), true)
+  assert.equal(W.bypasses(dir), true)
   fs.mkdirSync(path.join(dir, '.claude')); fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), '{"permissions":{"defaultMode":"default"}}')
-  assert.equal(W.startsBypassing(dir), false, 'the folder’s own setting wins')
+  assert.equal(W.bypasses(dir), false, 'the folder’s own setting wins')
 })
 
 test('a loop’s stored session that is older than the attachment was the user’s: dropped', () => {
@@ -182,9 +245,17 @@ test('a loop’s stored session that is older than the attachment was the user�
   assert.deepEqual(json(file), { 'grok-tui': 'own', 'grok-cli': 'unknown', 'claude-cli': 'kept', 'opencode-cli-cleared-at': '5' })
   assert.deepEqual(W.dropAdoptedSessions(dir, attached, now), [])
   assert.deepEqual(W.dropAdoptedSessions(dir, undefined, now), [], 'unknown: left as it is')
-  // attachedAt used to move with every save: the loop's own session isn't taken for an older one.
-  grok('mine', now - 1000); fs.writeFileSync(file, JSON.stringify({ 'grok-acp': 'mine' }))
-  assert.deepEqual(W.dropAdoptedSessions(dir, new Date(now + 3600_000).toISOString(), now), [])
+  // attachedAt used to move with every save, and the state file may be a new one: the
+  // folder's older traces of AutoDev show that this session is the loop's own.
+  grok('mine', now - 3600_000); fs.rmSync(file); fs.writeFileSync(file, JSON.stringify({ 'grok-acp': 'mine', 'opencode-cli': ses(now - 3600_000) }))
+  fs.writeFileSync(path.join(dir, '.autodev', 'PROGRAM.md'), 'x'); const day = new Date(now - 86_400_000); fs.utimesSync(path.join(dir, '.autodev', 'PROGRAM.md'), day, day)
+  const later = new Date(now + 3600_000).toISOString()
+  assert.deepEqual(W.dropAdoptedSessions(dir, later, now), [])
+  // Every trace new (a restored copy): its first prompt still says whose it is.
+  fs.rmSync(path.join(dir, '.autodev', 'PROGRAM.md'))
+  fs.writeFileSync(file, JSON.stringify({ 'grok-acp': 'mine' }))
+  fs.writeFileSync(path.join(process.env.GROK_HOME!, 'sessions', encodeURIComponent(dir), 'mine', 'chat_history.jsonl'), '{"type":"user","content":"Read .autodev/PROGRAM.md first"}\n')
+  assert.deepEqual(W.dropAdoptedSessions(dir, later, now), [])
 })
 
 test('what is said: the switch, the office and the session together', async () => {
@@ -196,7 +267,12 @@ test('what is said: the switch, the office and the session together', async () =
   assert.match(st(a('off'), { via: 'http', server: NAME }), /^off: Off\./)
   assert.match(st(a('off'), http), /^wait: Waiting for the session to reconnect\. .*\/mcp.*“pixel-office-ceo”.*Reconnect/)
   assert.match(C.wakeStatus({ ...a('off'), ownSession: { folder: '/x', running: false, setUp: true } }, http).text, /next session you start/)
-  assert.match(st(a('on', { listening: true }), http), /^ok: Listening/)
+  assert.match(st(a('on', { listening: true }), http), /^ok: Ana is listening.*several computers/)
+  const away = (state: string, o: object = {}): any => ({ ...a(state, o), ownSession: { folder: '/x', running: false, setUp: true } })
+  assert.match(st(away('on', { listening: true }), http), /^wait: A session of Ana is listening, but AutoDev sees none running on this computer/)
+  assert.match(st(away('on', { listening: true }), { via: 'http', server: NAME }), /^wait: Off here/)
+  assert.match(st({ ...a('on'), wake: undefined }, http), /^wait: On here/)
+  assert.match(st(a('on', { listening: true }), { ...http, broken: 'X can’t be read.' }), /^bad: AutoDev can’t tell whether this is on/)
   assert.match(st(a('on', { listening: true, heldUntil: new Date(Date.now() + 600_000).toISOString() }), op), /held until .*people’s still come through/)
   assert.doesNotMatch(st(a('on', { listening: true, heldUntil: '2020-01-01T00:00:00Z' }), op), /held/)
   assert.match(st(a('on'), op), /^wait: On, but no session is listening/)
@@ -209,7 +285,10 @@ test('what is said: the switch, the office and the session together', async () =
   assert.match(text, /^This session bypasses permissions/)
   for (const part of [/without asking you first/, /session’s permissions/, /Claude usage limit/, /Who can send/, /whole repository/]) assert.match(text, part)
 
+  assert.match(C.confirmText(a('off'), { via: 'operate', server: NAME, bypasses: 'unknown' }), /^AutoDev can’t tell whether this session asks/)
+
   const ui = await importBundled('test/_office.entry.tsx')
+  assert.doesNotMatch(ui.wake({ agent: { ...a('on'), wake: undefined }, local: http }), /disabled=""/, 'on here: can be turned off without the office')
   const off = ui.wake({ agent: a('off'), local: { via: 'operate', server: NAME } })
   assert.match(off, /role="switch" aria-checked="false"/)
   assert.doesNotMatch(off, /bypasses permissions/)

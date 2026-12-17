@@ -242,4 +242,9 @@ test('the permission mode a conversation was last in', async () => {
   assert.equal(await lastPermissionMode(f), 'bypassPermissions')
   writeFileSync(f, '{"type":"user"}\n')
   assert.equal(await lastPermissionMode(f), undefined)
+  // As in a real VS Code session: on the user's messages, no line of its own. Text that
+  // only mentions it isn't it.
+  const user = (o: object): string => JSON.stringify({ type: 'user', message: { role: 'user', content: 'x' }, ...o })
+  writeFileSync(f, [user({ permissionMode: 'bypassPermissions' }), user({ toolUseResult: { permissionMode: 'default' } }), user({ message: { content: '"permissionMode":"plan"' } }), '{"type":"assistant"}'].join('\n') + '\n')
+  assert.equal(await lastPermissionMode(f), 'bypassPermissions')
 })

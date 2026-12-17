@@ -29,19 +29,20 @@ function useWake(agent: OfficeAgent | null, enabled: boolean) {
   const inFlight = useRef(false)
   const office = agent?.officeSlug ?? '', id = agent?.id ?? ''
   const key = `${office}/${id}`
-  const on = enabled && wakeOffered(agent)
+  const offered = wakeOffered(agent)
+  const on = enabled && !!agent
   const seen = agent?.wake ? `${agent.wake.state}${agent.wake.listening}` : ''
   useEffect(() => { setLocal(null); setError('') }, [key])
   // Read again whenever the office's side changes, and when the other place switched it.
   useEffect(() => {
     if (!on) { setLocal(null); return }
     let live = true
-    const load = (): void => void window.api.sessionWake(office, id).then((s) => { if (live && !inFlight.current) setLocal(s && !('error' in s) ? s : null) }, () => { /* no control then */ })
+    const load = (): void => void window.api.sessionWake(office, id, !offered).then((s) => { if (live && !inFlight.current) setLocal(s && (offered || s.since) ? s : null) }, () => { /* as it was */ })
     const changed = (e: Event): void => { if ((e as CustomEvent<string>).detail === key) load() }
     load()
     window.addEventListener(CHANGED, changed); window.addEventListener(SWITCHED, changed)
     return () => { live = false; window.removeEventListener(CHANGED, changed); window.removeEventListener(SWITCHED, changed) }
-  }, [on, office, id, key, seen])
+  }, [on, offered, office, id, key, seen])
   const state = agent?.wake?.state
   useEffect(() => { if (state && state !== 'stopped') setResumed(key) }, [key, state])
 
@@ -50,7 +51,7 @@ function useWake(agent: OfficeAgent | null, enabled: boolean) {
     inFlight.current = true
     setError('')
     try {
-      if (to && !(await window.api.confirmDialog(W.confirm(agent.name), confirmText(agent, local)))) return
+      if (to && !(await window.api.confirmDialog(W.confirm(agent.name), confirmText(agent, local), true))) return
       setBusy(true)
       const s = await window.api.sessionWakeSet(office, id, to)
       if (s && 'error' in s) { setError(s.error); return }
@@ -89,7 +90,7 @@ export function WakeView({ agent, local, busy, error, resumed, compact = false, 
   const st = wakeStatus(agent, local, resumed)
   const on = !!local.since
   // What can't be turned on can still be turned off; an owner's no only concerns "on".
-  const off = local.blocked === 'shared-file' || (!on && (!!why || agent.wake?.state === 'blocked'))
+  const off = local.blocked === 'shared-file' || (!on && (!!why || !wakeOffered(agent) || agent.wake?.state === 'blocked'))
   const small: React.CSSProperties = { fontSize: compact ? 'var(--fs-desc)' : 'var(--fs-meta)', lineHeight: 1.5, color: 'var(--tx-4)' }
   return (
     <div style={{ display: 'grid', gap: compact ? 4 : 7 }}>
@@ -99,7 +100,7 @@ export function WakeView({ agent, local, busy, error, resumed, compact = false, 
       </div>
       <div role="status" style={{ ...small, color: why && !on ? 'var(--tx-4)' : TONE[st.tone] }}>{why && !on ? why : st.text}</div>
       {error && <div role="alert" style={{ ...small, color: 'var(--st-error)' }}>{error}</div>}
-      {local.bypasses && !(why && !on) && <div style={{ ...small, color: 'var(--st-error)', fontWeight: 600 }}>{W.bypass}</div>}
+      {local.bypasses && !(why && !on) && <div style={local.bypasses === true ? { ...small, color: 'var(--st-error)', fontWeight: 600 } : { ...small, color: 'var(--st-needsyou)' }}>{local.bypasses === true ? W.bypass : W.mayBypass}</div>}
       {!compact && <>
         <div style={small}>{W.what(agent.name)}</div>
         <div style={small}>{W.who}</div>

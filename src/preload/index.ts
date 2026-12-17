@@ -281,9 +281,9 @@ export type OfficeConnectionSwitch =
 export interface SessionWakeSwitch {
   via: 'operate' | 'http'; server: string; since?: string
   blocked?: 'subfolder' | 'project-unknown' | 'old-cli' | 'shared-file' | 'name-taken'
-  stale?: boolean; repo?: boolean
+  stale?: boolean; repo?: boolean; broken?: string
   /** Its Claude acts without asking for permission. */
-  bypasses?: boolean
+  bypasses?: boolean | 'unknown'
 }
 
 export interface CharacterFolderInfo {
@@ -378,7 +378,8 @@ const api = {
     server?: McpJsonEntry
   }): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> =>
     ipcRenderer.invoke('mcp:apply', opts),
-  confirmDialog: (message: string, detail?: string) => ipcRenderer.invoke('dialog:confirm', message, detail),
+  // `cancelFirst`: Enter cancels (for what shouldn't be confirmed by accident).
+  confirmDialog: (message: string, detail?: string, cancelFirst?: boolean) => ipcRenderer.invoke('dialog:confirm', message, detail, cancelFirst),
   // "Run remotely on a cloud VM" (AUT-54) — drives the bundled CLI's `login` / `remote run`.
   // Secrets go to the CLI on stdin (never argv); remoteStart shows a NATIVE consent dialog
   // for what is forwarded, then streams progress via onRemoteProgress until the PR (or error).
@@ -594,7 +595,8 @@ const api = {
   officeConnectionSwitch: (officeSlug: string, agentId: string, to: 'operate' | 'http'): Promise<OfficeConnectionSwitch> =>
     ipcRenderer.invoke('characterFolder:switchConnection', officeSlug, agentId, to),
   // May office messages start turns in the session that runs this character? null = it has no such session here.
-  sessionWake: (officeSlug: string, agentId: string): Promise<SessionWakeSwitch | null | { error: string }> => ipcRenderer.invoke('characterFolder:wake', officeSlug, agentId),
+  // `localOnly`: only whether it is on here (the office doesn't know the switch or can't be reached).
+  sessionWake: (officeSlug: string, agentId: string, localOnly?: boolean): Promise<SessionWakeSwitch | null> => ipcRenderer.invoke('characterFolder:wake', officeSlug, agentId, localOnly),
   sessionWakeSet: (officeSlug: string, agentId: string, on: boolean): Promise<SessionWakeSwitch | null | { error: string }> => ipcRenderer.invoke('characterFolder:setWake', officeSlug, agentId, on),
   characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }):
     Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string; untrack?: string[] }> =>

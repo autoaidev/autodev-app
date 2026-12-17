@@ -301,7 +301,9 @@ export async function lastPermissionMode(file: string): Promise<string | undefin
   let mode: string | undefined
   try {
     await readLinesBackward(file, (line) => {
-      mode = /"type":"permission-mode"/.test(line) ? /"permissionMode":"([A-Za-z]+)"/.exec(line)?.[1] : undefined
+      // On any line (a user's message carries it, too), but only as a field of its own.
+      if (!line.includes('"permissionMode"')) return true
+      try { const m = (JSON.parse(line) as { permissionMode?: unknown }).permissionMode; if (typeof m === 'string' && m) mode = m } catch { /* a cut line */ }
       return mode === undefined
     })
   } catch { /* unreadable */ }

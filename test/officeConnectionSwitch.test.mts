@@ -103,6 +103,20 @@ test('headers AutoDev doesn’t know on the http entry survive there and back', 
   assert.equal(mcp(dir), text.replace(KEY, d.key))
 })
 
+test('a wake header on the http entry isn’t put back by switching there and back', async () => {
+  const entry = (h: object): string => JSON.stringify({ mcpServers: { [NAME]: { type: 'http', url: OFFICE, headers: { 'X-Team': 'a', ...h, Authorization: `Bearer ${KEY}` } } } }, null, 2)
+  const dir = folder({ text: entry({ 'x-autodev-wake': 'on' }), repo: true }); const d = deps(dir)
+  assert.equal((await SW.switchToOperate(d)).ok, true)
+  assert.doesNotMatch(d.saved.text, /wake/i)
+  assert.equal((await SW.switchToHttp(d)).ok, true)
+  assert.equal(mcp(dir), entry({}))
+  // A template saved before this.
+  assert.equal((await SW.switchToOperate(d)).ok, true)
+  d.saved = { server: NAME, text: d.saved.text.replace('"X-Team"', '"X-Autodev-Wake": "on:2", "X-Team"') }
+  assert.equal((await SW.switchToHttp(d)).ok, true)
+  assert.doesNotMatch(mcp(dir), /wake/i)
+})
+
 test('switching back uses the character’s current key', async () => {
   const dir = folder()
   const d = deps(dir)
@@ -425,7 +439,19 @@ test('end to end: the launcher really starts and signs in before the entry is re
   assert.ok(!fs.existsSync(claudeFile) && consent() === undefined, 'nothing so far turned it on')
   assert.ok((await c.setSessionWake('team', '7', true)).since)
   assert.equal((await c.sessionWake('team', '7')).via, 'http')
-  assert.equal(CF.characterFolderFor('team', '7', '')!.wakeCopy, NAME)
+  // Off works signed out and with the office gone.
+  c._authed = false
+  assert.ok((await c.sessionWake('team', '7')).since)
+  assert.equal(await c.setSessionWake('team', '7', false), null)
+  assert.ok(!fs.readFileSync(claudeFile, 'utf8').includes('agt_'))
+  c._authed = true
+  // Signing out while it is being turned on: off it stays.
+  const racing = c.setSessionWake('team', '7', true)
+  c.logout()
+  assert.ok((await racing).error)
+  assert.ok(!fs.existsSync(claudeFile) || !fs.readFileSync(claudeFile, 'utf8').includes('agt_'))
+  c.base = BASE; c._authed = true
+  assert.ok((await c.setSessionWake('team', '7', true)).since)
   assert.ok(fs.readFileSync(claudeFile, 'utf8').includes(KEY))
   const sw = await c.switchOfficeConnection('team', '7', 'operate')
   assert.deepEqual([sw.ok, sw.wakeOff], [true, true])
@@ -435,7 +461,6 @@ test('end to end: the launcher really starts and signs in before the entry is re
   await c.setSessionWake('team', '7', true)
   c.logout()
   assert.ok(!fs.readFileSync(claudeFile, 'utf8').includes('agt_'))
-  assert.equal(CF.characterFolderFor('team', '7', '')!.wakeCopy, undefined)
   c.base = BASE; c._authed = true
   assert.equal((await c.sessionWake('team', '7')).since, undefined, 'signing in again doesn’t turn it on')
   // a launcher that can't start leaves the working entry alone

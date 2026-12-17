@@ -69,9 +69,6 @@ export interface CharacterFolderEntry {
   /** The user's http entry that was switched to `autodev mcp-operate`, verbatim but with
    *  the key cut out (officeConnectionSwitch.ts) — what switching back restores. */
   savedEntry?: { server: string; text: string }
-  /** The server AutoDev copied into Claude's local scope here to carry the user's
-   *  "office messages may start turns" switch (sessionWake.ts). */
-  wakeCopy?: string
   /** The loop's stored sessions were checked for one that was the user's (once). */
   sessionsChecked?: boolean
 }
@@ -157,7 +154,6 @@ function parseCharacterFolders(file: string): CharacterFoldersFile {
       if (typeof x.keyHash === 'string' && /^[0-9a-f]{8,64}$/.test(x.keyHash)) entry.keyHash = x.keyHash
       const sv = x.savedEntry as { server?: unknown; text?: unknown } | undefined
       if (sv && typeof sv === 'object' && typeof sv.server === 'string' && typeof sv.text === 'string') entry.savedEntry = { server: sv.server, text: sv.text }
-      if (typeof x.wakeCopy === 'string') entry.wakeCopy = x.wakeCopy
       if (x.sessionsChecked === true) entry.sessionsChecked = true
       ;(out.offices[key] ??= {})[id] = entry
     }
@@ -252,7 +248,6 @@ export function setCharacterFolder(
     // office connection, so a later detach still removes only what we added.
     ...(samePlace && prev.mcpServer ? { mcpServer: prev.mcpServer, mcpAdded: prev.mcpAdded, mcpTrustAdded: prev.mcpTrustAdded } : {}),
     ...(samePlace && prev.savedEntry ? { savedEntry: prev.savedEntry } : {}),
-    ...(samePlace && prev.wakeCopy ? { wakeCopy: prev.wakeCopy } : {}),
     // A folder attached from now on has nothing to check: the CLI no longer does that.
     ...(samePlace && !prev.sessionsChecked ? {} : { sessionsChecked: true }),
     ...(prev?.keyHash ? { keyHash: prev.keyHash } : {})
@@ -311,7 +306,7 @@ export function recordKeyStored(officeSlug: string, agentId: string, keyHash: st
 }
 
 /** Change one character's entry in place. No-op when it isn't attached. */
-export function patchCharacterFolder(officeSlug: string, agentId: string, patch: Partial<Pick<CharacterFolderEntry, 'wakeCopy' | 'sessionsChecked'>>, file: string = characterFoldersPath()): void {
+export function patchCharacterFolder(officeSlug: string, agentId: string, patch: Partial<Pick<CharacterFolderEntry, 'sessionsChecked'>>, file: string = characterFoldersPath()): void {
   const data = readCharacterFolders(file)
   const e = data.offices[officeKey(officeSlug)]?.[String(agentId ?? '').trim()]
   if (!e) return

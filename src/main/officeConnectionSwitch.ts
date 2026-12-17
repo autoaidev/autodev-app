@@ -208,11 +208,11 @@ export async function switchToOperate(d: SwitchDeps): Promise<SwitchResult> {
   // Read again right before the edit (the check above took a while) and match by key again.
   const src = read(file)
   if (src === null || connectionState(d.dir, d.key, d.knownServer).server !== server) return undone('Your .mcp.json changed meanwhile, so it was left as it is.', [back()])
-  let saved = d.saved ?? null
+  let saved = d.saved ? { server: d.saved.server, text: withoutWake(d.saved.text) } : null
   if (now.kind === 'http') {
     const text = valueText(src, server)?.split(d.key).join(KEY_SLOT)
     if (!text || !text.includes(KEY_SLOT)) return undone('The old entry couldn’t be kept for switching back.', [back()])
-    saved = { server, text }
+    saved = { server, text: withoutWake(text) }
   }
   const r = upsertServerText(src, server, d.operateEntry)
   if (!r.ok) return undone(`Your .mcp.json couldn’t be changed: ${r.error}.`, [back()])
@@ -224,6 +224,17 @@ export async function switchToOperate(d: SwitchDeps): Promise<SwitchResult> {
     return undone(`Couldn’t write: ${why(e)}.`, [back()]) // .mcp.json is written last: untouched
   }
   return { ok: true, state: after }
+}
+
+/** An entry's text without the wake header: what was allowed once isn't put back unasked. */
+function withoutWake(text: string): string {
+  const src = `{"e":${text}}`
+  const p = parseMcpText(src)
+  const headers = p.ok ? (p.root.e as { headers?: unknown } | null)?.headers : undefined
+  if (!headers || typeof headers !== 'object') return text
+  let out = src
+  for (const k of Object.keys(headers)) if (k.trim().toLowerCase() === 'x-autodev-wake') out = editJson(out, ['e', 'headers', k], undefined)
+  return out.slice(5, -1)
 }
 
 const KEY_SETTINGS = ['serverApiKey', 'wsUrl', 'serverBaseUrl', 'webhookSlug']
@@ -258,7 +269,7 @@ export async function switchToHttp(d: SwitchDeps): Promise<SwitchResult> {
   if (now.kind === 'none' || !now.server) return { error: 'This character has no office connection of its own in this folder’s .mcp.json.' }
   if (now.ownKey) return { error: `“${now.server}” holds its key itself; change it by hand.` }
   const server = now.server
-  const saved = d.saved?.server === server ? d.saved : undefined
+  const saved = d.saved?.server === server ? { server, text: withoutWake(d.saved.text) } : undefined
   const fresh = { type: 'http', url: d.officeUrl, headers: { Authorization: `Bearer ${KEY_SLOT}` } }
   const tracked = (d.isTracked ?? isTrackedByGit)(d.dir, '.mcp.json')
   if (tracked !== false) return { manual: { file, server, entry: (saved?.text ?? JSON.stringify(fresh, null, 2)).split(KEY_SLOT).join('<the character’s office key>'), why: trackedWhy(tracked) } }
