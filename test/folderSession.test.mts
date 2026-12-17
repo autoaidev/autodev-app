@@ -216,3 +216,17 @@ test('a 1.2 GB transcript opens from its end only, and its tail streams complete
     assert.ok(existsSync(f))
   } finally { process.env.HOME = prevHome }
 })
+
+test('the session a loop stored for itself, per runner', async () => {
+  const { storedSessionId } = await import('../src/main/folderSession.ts')
+  const { fallsBackToNewest } = await import('../src/main/runnerDefaults.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'stored-'))
+  assert.equal(storedSessionId(dir, 'grok-acp'), undefined)
+  mkdirSync(join(dir, '.autodev'))
+  writeFileSync(join(dir, '.autodev', 'session-state.json'), JSON.stringify({ 'grok-acp': 'abc', 'claude-cli-cleared-at': '1' }))
+  assert.equal(storedSessionId(dir, 'grok-acp'), 'abc')
+  assert.equal(storedSessionId(dir, 'claude-cli'), undefined)
+  writeFileSync(join(dir, '.autodev', 'session-state.json'), '{')
+  assert.equal(storedSessionId(dir, 'grok-acp'), undefined)
+  assert.deepEqual(['grok-tui', 'grok-cli', 'grok-acp', 'opencode-cli', 'opencode-sdk', 'claude-cli', 'claude-tui', 'copilot-cli'].map(fallsBackToNewest), [true, true, true, true, false, false, false, false])
+})

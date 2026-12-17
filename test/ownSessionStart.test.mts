@@ -163,3 +163,35 @@ test('may an agent of ours continue a default folder’s conversation?', async (
   assert.equal(await ask({ procs: null, id: undefined }), 'no', 'there is nothing to continue')
   assert.equal(await ask({ lastSeen: 1e12 - 1000 }), 'yes', 'in the gap of a restart')
 })
+
+test('may a loop of ours start? it resumes its own stored session, so the user’s next to it is no conflict', async () => {
+  const OWN = 'aaaaaaaa-1111-4111-8111-111111111111'
+  const ask = (provider: string, o: object, over: object): Promise<boolean> => rig(over).starter.loopWouldJoin('/code', provider, { fallback: false, ...o })
+  const unrelated = (provider: string, cwd = '/elsewhere') => proc({ provider, cwd, record: undefined, argv: [provider] })
+  // Unrelated agents elsewhere, with or without a folder (Windows), or no list at all.
+  for (const provider of ['opencode', 'copilot', 'grok', 'claude']) for (const procs of [[unrelated(provider)], [unrelated(provider, '')], null]) {
+    assert.equal(await ask(provider, { stored: OWN, fallback: provider !== 'copilot' }, { procs }), false, provider)
+    assert.equal(await ask(provider, { fallback: true }, { procs }), false, `${provider}, newest`)
+  }
+  // The project is open in VS Code, on the user's own conversation.
+  assert.equal(await ask('claude', { stored: OWN }, { procs: [proc({ cwd: '/code', record: { sessionId: ID } })] }), false)
+  assert.equal(await ask('copilot', { stored: OWN }, { procs: [unrelated('copilot', '/code')] }), false, 'the newest one there is the user’s')
+  assert.equal(await ask('claude', { stored: undefined }, { procs: [proc({ cwd: '/code' })] }), false, 'nothing stored: it starts a new one')
+  assert.equal(await ask('claude', { stored: OWN }, { lastSeen: 1e12 - 1000 }), false)
+  // Really the same one.
+  assert.equal(await ask('claude', { stored: ID }, { procs: [proc({ cwd: '/other', record: { sessionId: ID } })] }), true)
+  assert.equal(await ask('grok', { stored: ID }, { procs: [proc({ provider: 'grok', cwd: '', record: undefined, argv: ['grok', '--resume', ID] })] }), true)
+  assert.equal(await ask('copilot', { stored: ID }, { procs: [unrelated('copilot', '/code')] }), true, 'in the folder, and its own is the newest')
+  // Runners that take the newest one: a session in the folder, or one that just left it.
+  assert.equal(await ask('grok', { fallback: true }, { procs: [unrelated('grok', '/code')] }), true)
+  assert.equal(await ask('grok', { fallback: true }, { lastSeen: 1e12 - 1000 }), true)
+  assert.equal(await ask('grok', { stored: ID, fallback: true }, { procs: [{ ...unrelated('grok', '/code'), owned: true }] }), false, 'AutoDev’s own')
+})
+
+test('a batch can share one process list', async () => {
+  let scans = 0
+  const processes = async () => { scans++; return [] }
+  const { s, starter } = rig()
+  await starter.loopWouldJoin('/code', 'claude', { stored: ID, fallback: false, processes })
+  assert.deepEqual([scans, s.checks], [1, 0])
+})

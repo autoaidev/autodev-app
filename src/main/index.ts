@@ -1,4 +1,5 @@
-import { resolveOperateProvider } from './runnerDefaults'
+import { fallsBackToNewest, resolveOperateProvider, toAutodevProvider } from './runnerDefaults'
+import { storedSessionId } from './folderSession'
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
 import { join, isAbsolute, basename } from 'path'
 import { AgentManager } from './agentManager'
@@ -8,7 +9,7 @@ import { SessionManager, sessionFamily } from './sessionManager'
 import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
-import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
+import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync } from './cli'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
@@ -31,7 +32,7 @@ import { readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } fro
 import { homedir } from 'os'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
-import { detectRunningAgents, agentStillIn, agentProcessesNow, type RunningAgent } from './runningAgents'
+import { detectRunningAgents, agentStillIn, agentProcessesNow, batchScan, type RunningAgent } from './runningAgents'
 import { OperatePtys } from './operatePtys'
 import { OwnSessionStarter, knownPlace } from './ownSessionStart'
 import { OwnSessionPresence, OwnSessionReporter, type OwnSessionRef } from './ownSessionPresence'
@@ -135,9 +136,15 @@ const ownSessionReporter = new OwnSessionReporter({
 })
 /** An agent we are about to start in a character's default folder would continue the
  *  folder's conversation: does the user have that one open (or can't we tell)? */
-async function conversationInUse(dir: string, provider: string): Promise<boolean> {
-  if (cf.runsAttached(dir)) return false // an attached folder is never resumed by Operate
-  return (await ownSessionStarter.inUse(dir, sessionFamily(provider))).open !== 'no'
+async function conversationInUse(dir: string, provider: string): Promise<'yes' | 'no' | 'unknown'> {
+  if (cf.runsAttached(dir)) return 'no' // an attached folder is never resumed by Operate
+  return (await ownSessionStarter.inUse(dir, sessionFamily(provider))).open
+}
+type ProcessScan = () => Promise<RunningAgent[] | null>
+/** …and a loop, which resumes by its own rules, in an attached folder too. */
+function loopWouldJoin(dir: string, provider: string, processes?: ProcessScan): Promise<boolean> {
+  const id = toAutodevProvider(provider)
+  return ownSessionStarter.loopWouldJoin(dir, sessionFamily(id), { stored: storedSessionId(dir, id), fallback: fallsBackToNewest(id) && !cf.runsAttached(dir), processes })
 }
 const ownSessionTimer = setInterval(() => {
   if (!office.isConnected() || !ownSessionRefs().length) return
@@ -390,7 +397,7 @@ async function refreshOfficePresence(maxAgeMs = 0): Promise<void> {
 //     folder KEPT; the renderer closes their log panes with a short note.
 // A failed/malformed fetch is skipped, an empty roster never removes, and a
 // per-office busy flag keeps overlapping polls from double-spawning.
-interface HostedOffice { slug: string; known: Set<string>; attempts: Map<string, number>; busy: boolean }
+interface HostedOffice { slug: string; known: Set<string>; attempts: Map<string, number>; refused: RefusedStarts; busy: boolean }
 const hostedOffices = new Map<string, HostedOffice>()
 /** Failed auto-start attempts per character before we stop retrying it. */
 const HOSTED_MAX_ATTEMPTS = 3
@@ -406,7 +413,7 @@ type HostedOfficeEvent =
 function hostOffice(slug: string, rosterIds: string[]): void {
   if (!slug) return
   const key = slug.toLowerCase()
-  const h = hostedOffices.get(key) ?? { slug, known: new Set<string>(), attempts: new Map<string, number>(), busy: false }
+  const h = hostedOffices.get(key) ?? { slug, known: new Set<string>(), attempts: new Map<string, number>(), refused: new RefusedStarts(), busy: false }
   for (const id of rosterIds) h.known.add(String(id))
   hostedOffices.set(key, h)
   scheduleOfficePoll()
@@ -421,16 +428,17 @@ function unhostOffice(slug: string): void {
  * being OPERATED (two processes in one dir fight over the office connection).
  * Returns the paths whose loop started (or was already running).
  */
-/** `refused`: the user's own session has (or may have) the folder's conversation open, and a
- *  loop always continues that one. */
+/** `refused`: the user's own session has (or may have) the conversation open that the loop
+ *  would carry on. */
 async function startPreparedLoops(agents: Array<{ path: string; provider: string }>): Promise<{ started: string[]; refused: string[] }> {
   const started: string[] = []
   const refused: string[] = []
+  const scan = batchScan()
   for (const a of agents) {
     if (manager.isOperating(a.path)) continue
+    if (!manager.isRunning(a.path) && await loopWouldJoin(a.path, a.provider || manager.readState(a.path).provider || '', scan)) { refused.push(a.path); continue }
     const added = manager.add(a.path)
     if ((added as { error?: string })?.error) continue // bind should have written settings.json; skip if not a workspace
-    if (!manager.isRunning(a.path) && await conversationInUse(a.path, a.provider || manager.readState(a.path).provider || '')) { refused.push(a.path); continue }
     const r = await manager.start(a.path, a.provider)
     if ('ok' in r) started.push(a.path)
   }
@@ -489,6 +497,7 @@ async function reconcileHostedOffice(key: string, h: HostedOffice, roster: Offic
 
   for (const e of plan.start) {
     if (!stillHosted()) return
+    if (await h.refused.waiting(e.id, loopWouldJoin)) continue
     const prep = await office.spawnOffice(h.slug, [{ agentId: e.id, provider: '' }])
     if (!stillHosted()) return // Stop office / sign-out landed while we prepared — don't start
     if ('error' in prep) {
@@ -502,11 +511,17 @@ async function reconcileHostedOffice(key: string, h: HostedOffice, roster: Offic
       }
       continue
     }
-    h.known.add(e.id)
     h.attempts.delete(e.id)
     const res = await startPreparedLoops(prep.agents)
     const started = new Set(res.started)
-    if (res.refused.length) broadcast('office:hosted', { kind: 'failed', officeSlug: h.slug, officeName, name: e.name, error: LOOP_WOULD_JOIN } satisfies HostedOfficeEvent)
+    const notYet = prep.agents.find((a) => res.refused.includes(a.path))
+    if (notYet) {
+      // Not "known": tried again once that session is closed.
+      if (h.refused.refuse(e.id, notYet)) broadcast('office:hosted', { kind: 'failed', officeSlug: h.slug, officeName, name: e.name, error: `${LOOP_WOULD_JOIN} AutoDev starts it once that session is closed.` } satisfies HostedOfficeEvent)
+      continue
+    }
+    h.known.add(e.id)
+    h.refused.started(e.id)
     const agents = prep.agents.filter((a) => started.has(a.path))
       .map((a) => ({ agentId: a.agentId, name: a.name, path: a.path, provider: a.provider }))
     if (agents.length) {
@@ -772,7 +787,7 @@ ipcMain.handle('agent:start', async (_e, path: string, provider?: string) => {
   // A character run by the user's own session gets no AutoDev loop.
   const own = sessionOperatedAt(path)
   if (own) return { error: `${own.entry.name || 'This character'} is run by your own session in this folder, so AutoDev doesn’t start a loop here. To run one, turn on “Run an AutoDev loop here” in the character’s settings.` }
-  if (!manager.isRunning(path) && !manager.isOperating(path) && await conversationInUse(path, provider || manager.readState(path).provider || '')) return { error: LOOP_WOULD_JOIN }
+  if (!manager.isRunning(path) && !manager.isOperating(path) && await loopWouldJoin(path, provider || manager.readState(path).provider || '')) return { error: LOOP_WOULD_JOIN }
   return manager.start(path, provider)
 })
 ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
@@ -1091,7 +1106,7 @@ ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string
       manager.stop(cwd) // kills the loop + marks stay-stopped so the supervisor won't respawn it
     }
   } catch { /* pre-stop is best-effort — never block the operate launch */ }
-  const r = await office.operate(officeSlug, agentId, agentSlug, provider ?? '', { separate: separate === true, conversationInUse })
+  const r = await office.operate(officeSlug, agentId, agentSlug, provider ?? '', { separate: separate === true, conversationInUse, loopWouldJoin })
   // Register the operating character as a tracked Agents-tab row (Change 1) so it
   // shows in the fleet while its Operate PTY runs. De-registered on PTY exit (see
   // the ptys 'exit' handler). Idempotent by scratch dir — re-operating never dupes.

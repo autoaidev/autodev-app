@@ -22,7 +22,8 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
 function emit(): void { listeners.forEach((cb) => cb()) }
 
-function setNote(slug: string, text: string, tone: 'ok' | 'warn'): void {
+/** A one-line note under the office's header; gone after a while. */
+export function setNote(slug: string, text: string, tone: 'ok' | 'warn'): void {
   notes = { ...notes, [slug]: { text, tone, at: Date.now() } }
   const old = timers.get(slug)
   if (old) clearTimeout(old)

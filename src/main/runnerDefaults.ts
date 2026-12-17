@@ -57,6 +57,12 @@ export function toAutodevProvider(provider?: string): string {
   return 'claude-cli'
 }
 
+/** With no session of its own stored, does this runner's CLI take the folder's newest one?
+ *  (autodev-cli dispatcher; never in an attached folder.) */
+export function fallsBackToNewest(providerId: string): boolean {
+  return providerId.startsWith('grok') || providerId === 'opencode-cli'
+}
+
 export type ProviderSource = 'override' | 'agent' | 'user-default' | 'built-in'
 
 /**

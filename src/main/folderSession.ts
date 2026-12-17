@@ -12,7 +12,7 @@
  * Read-only. Async fs, bounded reads (transcripts reach gigabytes). Pure Node, so it
  * is unit-tested directly (test/folderSession.test.mts).
  */
-import { promises as fsp } from 'fs'
+import { promises as fsp, readFileSync } from 'fs'
 import { join, resolve, sep } from 'path'
 
 // ── bounded backwards line reader ────────────────────────────────────────────
@@ -294,4 +294,13 @@ async function headLines(file: string, bytes: number): Promise<string[]> {
     if (bytesRead < size) lines.pop()
     return lines.filter((l) => l.trim())
   } finally { await fh.close() }
+}
+
+/** The session AutoDev's loop in `dir` stored for itself and resumes (a full provider id:
+ *  autodev-cli keeps one per runner in `.autodev/session-state.json`). */
+export function storedSessionId(dir: string, providerId: string): string | undefined {
+  try {
+    const id = (JSON.parse(readFileSync(join(dir, '.autodev', 'session-state.json'), 'utf8')) as Record<string, unknown>)[providerId]
+    return typeof id === 'string' && id ? id : undefined
+  } catch { return undefined }
 }

@@ -86,7 +86,7 @@ type Api = {
     provider?: string,
     name?: string,
     separate?: boolean
-  ) => Promise<{ ok?: boolean; cwd?: string; mcpUrl?: string; command?: string; error?: string }>
+  ) => Promise<{ ok?: boolean; cwd?: string; mcpUrl?: string; command?: string; error?: string; note?: string }>
   officeEnsureWorkspace: (
     officeSlug: string,
     agentId: string,
@@ -185,7 +185,7 @@ export async function operate(
   officeSlug: string,
   agent: OfficeAgent,
   opts?: { separate?: boolean }
-): Promise<{ ok: true; id: string; reused?: boolean } | { error: string }> {
+): Promise<{ ok: true; id: string; reused?: boolean; note?: string } | { error: string }> {
   seenSlugs.add(officeSlug)
   const baseId = `op-${officeSlug}-${agent.id}`
   const existing = terms.find((t) => t.id === baseId || t.id.startsWith(`${baseId}#`))
@@ -223,7 +223,7 @@ export async function operate(
   dropEnded([id])
   activeId = id
   emit()
-  return { ok: true, id }
+  return { ok: true, id, ...(r.note ? { note: String(r.note) } : {}) }
 }
 
 /**

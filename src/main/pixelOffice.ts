@@ -85,7 +85,7 @@ async function fetchRetry(url: string, init: RequestInit = {}, ms = 12_000, trie
  */
 
 /** Why a loop wasn't started in a folder whose conversation the user has (or may have) open. */
-export const LOOP_WOULD_JOIN = 'Not started: your own session is open in this folder, or AutoDev couldn’t rule that out, and this runner would continue the same conversation. Close that session first, or choose an interactive runner (TUI) for a separate one.'
+export const LOOP_WOULD_JOIN = 'Not started: your own session has, or may have, the conversation open that this agent would continue. Two copies at once lose messages. Close that session first.'
 
 /** How old the view of the user's own sessions may be when a roster is read. */
 const OWN_SESSION_FRESH_MS = 3000
@@ -2010,12 +2010,13 @@ export class PixelOfficeClient {
 
   /** `separate`: the user chose an agent of its own next to their session → a new
    *  conversation. `conversationInUse` is asked last, right before the command is handed
-   *  out, for a character in its default folder: true = the folder's conversation is open
-   *  in the user's session, or that can't be ruled out, so it must not be continued. */
+   *  out, for a character in its default folder: unless 'no', the folder's conversation
+   *  isn't continued, and `note` says why a new one was started. `loopWouldJoin`: the same
+   *  for a runner that is a loop, which can't start a new one and is refused. */
   async operate(
     officeSlug: string, agentId: string, agentSlug: string, provider = '',
-    opts: { separate?: boolean; conversationInUse?: (dir: string, provider: string) => Promise<boolean> } = {}
-  ): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string } | { error: string }> {
+    opts: { separate?: boolean; conversationInUse?: (dir: string, provider: string) => Promise<'yes' | 'no' | 'unknown'>; loopWouldJoin?: (dir: string, provider: string) => Promise<boolean> } = {}
+  ): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string; note?: string } | { error: string }> {
     const refused = sessionOperateRefusal(officeSlug, agentId, agentSlug)
     if (refused) return { error: refused }
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
@@ -2100,8 +2101,8 @@ export class PixelOfficeClient {
         if (!cliJs) return { error: 'The bundled autodev CLI could not be located — reinstall the app or set AUTODEV_CLI_JS.' }
         const { cmd, baseEnv } = nodeRunner()
         const electronRunAsNode = !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE']
-        // A loop always carries on its folder's conversation; it can't be told not to.
-        if (!made.attached && await opts.conversationInUse?.(dir, provider)) return { error: LOOP_WOULD_JOIN }
+        // A loop always carries on its conversation; it can't be told not to.
+        if (await opts.loopWouldJoin?.(dir, providerId)) return { error: LOOP_WOULD_JOIN }
         const command = buildLoopOperateCommand({ nodeCmd: cmd, cliJs, dir, provider: providerId, electronRunAsNode })
         dbg('operate: ACP loop wired', agentSlug || agentId, '→', url, 'cwd', dir, 'provider', providerId, 'cmd', command)
         return { ok: true, cwd: dir, mcpUrl: url, command }
@@ -2113,7 +2114,12 @@ export class PixelOfficeClient {
       // An attached folder is the user's: never resume THEIR latest claude/grok
       // session there; claude gets the character's office connection from the
       // local-only .autodev/office-mcp.json.
-      const command = made.attached ? attachedOperateCommand(buildOperateCommand(provider, false)) : this.resolveOperateCommand(dir, provider, opts.separate === true || await opts.conversationInUse?.(dir, provider) === true)
+      const inUse = made.attached || opts.separate ? 'no' : await opts.conversationInUse?.(dir, provider) ?? 'no'
+      const command = made.attached ? attachedOperateCommand(buildOperateCommand(provider, false)) : this.resolveOperateCommand(dir, provider, opts.separate === true || inUse !== 'no')
+      // Never a blank conversation without a word.
+      const note = inUse === 'no' ? undefined
+        : inUse === 'yes' ? 'Started a new conversation, because the last one is open in another session on this computer.'
+          : 'Started a new conversation, because AutoDev couldn’t tell whether the last one is still open on this computer. To carry it on, close your other sessions of this agent and connect again.'
       // PRE-CHECK the provider binary is resolvable BEFORE handing the command to a
       // PTY — otherwise a missing CLI surfaces only as a cryptic node-pty "File not
       // found" (win32) or a silent shell "command not found". Surface a clear,
@@ -2121,7 +2127,7 @@ export class PixelOfficeClient {
       const missing = missingProviderBin(command)
       if (missing) { dbg('operate: provider CLI missing', command.split(' ')[0]); return { error: missing } }
       dbg('operate: wired', agentSlug || agentId, '→', url, 'cwd', dir, 'cmd', command)
-      return { ok: true, cwd: dir, mcpUrl: url, command }
+      return { ok: true, cwd: dir, mcpUrl: url, command, ...(note ? { note } : {}) }
     } catch (e) { dbg('operate error', e); return { error: String((e as Error)?.message ?? e) } }
   }
 

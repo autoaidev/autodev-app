@@ -40,7 +40,7 @@ import {
 import * as officeService from '../services/officeService'
 import * as localLoopsService from '../services/localLoopsService'
 import * as termRegistry from '../services/termRegistry'
-import { useHostedNotes } from '../services/hostedOffice'
+import { setNote as setOfficeNote, useHostedNotes } from '../services/hostedOffice'
 import { onPathRemap } from '../services/pathRemap'
 import { useAgents } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
@@ -753,6 +753,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         else setActionErr(r.error)
         return
       }
+      if ('note' in r && r.note) setOfficeNote(a.officeSlug, `${a.name}: ${r.note}`, 'warn')
       void officeService.refresh()
       // Its terminal starts once the pane is up: catch the card up with it.
       if (a.ownSession?.setUp) setTimeout(() => void officeService.refresh(), 1500)

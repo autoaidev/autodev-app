@@ -123,18 +123,33 @@ test('Operate in a default folder: a new conversation when it is separate or in 
     c.getJson = async () => ({ data: { apiKey: 'agt_x', slug: 'dev', roster: [] } })
     c.bindWorkspaceToOffice = async () => ({ ok: true })
     const asked: string[] = []
-    const inUse = (v: boolean) => async (dir: string, p: string): Promise<boolean> => { asked.push(p); return v }
+    const inUse = (v: string) => async (dir: string, p: string): Promise<string> => { asked.push(p); return v }
+    const joins = (v: boolean) => async (dir: string, p: string): Promise<boolean> => { asked.push(p); return v }
     const bin = join(home, 'bin'); mkdirSync(bin)
     const { writeFileSync } = await import('node:fs')
     for (const b of ['claude', 'grok']) writeFileSync(join(bin, b), '#!/bin/sh\n', { mode: 0o755 })
     process.env.PATH = `${bin}:${process.env.PATH}`
     const cmd = async (provider: string, o: object): Promise<any> => c.operate('team', '9', 'dev', provider, o)
-    assert.match((await cmd('claude', { conversationInUse: inUse(false) })).command, /^claude --continue /)
-    assert.doesNotMatch((await cmd('claude', { conversationInUse: inUse(true) })).command, /--continue/)
-    assert.doesNotMatch((await cmd('claude', { separate: true, conversationInUse: inUse(false) })).command, /--continue/)
+    assert.match((await cmd('claude', { conversationInUse: inUse('no') })).command, /^claude --continue /)
+    assert.equal((await cmd('claude', { conversationInUse: inUse('no') })).note, undefined)
+    const taken = await cmd('claude', { conversationInUse: inUse('yes') })
+    assert.doesNotMatch(taken.command, /--continue/)
+    assert.match(taken.note, /new conversation, because the last one is open/)
+    // Windows can't say whose folder another grok works in: a new one, but never silently.
+    const unsure = await cmd('grok-tui', { conversationInUse: inUse('unknown') })
+    assert.doesNotMatch(unsure.command, /--continue/)
+    assert.match(unsure.note, /couldn’t tell whether the last one is still open.*close your other sessions/)
+    const apart = await cmd('claude', { separate: true, conversationInUse: inUse('yes') })
+    assert.doesNotMatch(apart.command, /--continue/)
+    assert.equal(apart.note, undefined, 'asked for')
     assert.doesNotMatch((await cmd('grok-tui', { separate: true })).command, /--continue/)
-    assert.equal((await cmd('grok-acp', { conversationInUse: inUse(true) })).error, LOOP_WOULD_JOIN)
-    assert.ok((await cmd('grok-acp', { conversationInUse: inUse(false) })).ok, 'nobody there: as always')
+    assert.equal((await cmd('grok-acp', { loopWouldJoin: joins(true) })).error, LOOP_WOULD_JOIN)
+    assert.ok((await cmd('grok-acp', { conversationInUse: inUse('unknown'), loopWouldJoin: joins(false) })).ok, 'nobody has its conversation: as always')
+    // Attached to the user's folder: asked as well.
+    const mine = join(home, 'mine'); mkdirSync(mine)
+    setCharacterFolder('team', { id: '9', slug: 'dev' }, mine, { mode: 'loop' })
+    assert.equal((await cmd('grok-acp', { loopWouldJoin: joins(true) })).error, LOOP_WOULD_JOIN)
+    assert.equal(asked.at(-1), 'grok-acp')
   } finally { process.env.HOME = prev }
 })
 

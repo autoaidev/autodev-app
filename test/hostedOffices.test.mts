@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop } from '../src/main/hostedOffices.ts'
+import { planHostedOfficeChanges, readLoopIdentity, type HostedRosterEntry, type HostedTrackedLoop, RefusedStarts } from '../src/main/hostedOffices.ts'
 
 const R = '/w/acme'
 const entry = (id: string, slug: string, over: Partial<HostedRosterEntry> = {}): HostedRosterEntry =>
@@ -120,4 +120,22 @@ test('readLoopIdentity reads slug, agentId and wsUrl endpoint', () => {
   assert.deepEqual(r.ids.sort(), ['42', 'ada', 'ada-ws'])
   assert.equal(r.name, 'Ada')
   assert.deepEqual(readLoopIdentity(join(dir, 'missing')), { ids: [] })
+})
+
+test('a character not started because its conversation is open: told once, started when it is free', async () => {
+  const r = new RefusedStarts(30_000)
+  let inUse = true; let asked = 0
+  const check = async (path: string, provider: string): Promise<boolean> => { asked++; assert.deepEqual([path, provider], ['/r/ada', 'grok-acp']); return inUse }
+  assert.equal(await r.waiting('2', check, 0), false, 'never refused: go on')
+  assert.equal(r.refuse('2', { path: '/r/ada', provider: 'grok-acp' }, 0), true)
+  assert.equal(r.refuse('2', { path: '/r/ada', provider: 'grok-acp' }, 1), false, 'only told once')
+  assert.equal(await r.waiting('2', check, 10_000), true)
+  assert.equal(asked, 0, 'not on every poll')
+  assert.equal(await r.waiting('2', check, 31_000), true)
+  inUse = false
+  assert.equal(await r.waiting('2', check, 62_000), false)
+  assert.equal(asked, 2)
+  // It must still count as new then: refusing may neither track it nor mark it known.
+  const p = planHostedOfficeChanges({ roster: [entry('1', 'lead'), entry('2', 'ada')], known: new Set(['1']), tracked: [loop('lead')] })
+  assert.deepEqual(p.start.map((e) => e.id), ['2'])
 })

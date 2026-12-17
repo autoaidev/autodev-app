@@ -636,6 +636,17 @@ export function parseWindowsProcesses(json: string, selfPid = -1): RunningAgent[
   return out
 }
 
+/** PowerShell alone can take many seconds to start on a busy PC. */
+export const scanTimeoutMs = (platform: NodeJS.Platform): number => (platform === 'win32' ? 20_000 : 5000)
+
+/** The process list for starting several agents in a row: on Windows one for all of them
+ *  (each costs a PowerShell start), elsewhere a fresh look before each. */
+export function batchScan(platform: NodeJS.Platform = process.platform, scan: () => Promise<RunningAgent[] | null> = agentProcessesNow): () => Promise<RunningAgent[] | null> {
+  if (platform !== 'win32') return () => scan()
+  let one: Promise<RunningAgent[] | null> | undefined
+  return () => (one ??= scan())
+}
+
 /**
  * EVERY agent process of this user right now, with command lines — for deciding whether
  * a conversation is open somewhere before opening it here. Null when that can't be told
@@ -643,7 +654,7 @@ export function parseWindowsProcesses(json: string, selfPid = -1): RunningAgent[
  */
 export async function agentProcessesNow(o: { platform?: NodeJS.Platform; timeoutMs?: number; home?: string } = {}): Promise<RunningAgent[] | null> {
   const platform = o.platform ?? process.platform
-  const ms = o.timeoutMs ?? 5000
+  const ms = o.timeoutMs ?? scanTimeoutMs(platform)
   const uid = typeof process.getuid === 'function' ? process.getuid() : -1
   const run = async (): Promise<RunningAgent[] | null> => {
     if (platform === 'linux') {

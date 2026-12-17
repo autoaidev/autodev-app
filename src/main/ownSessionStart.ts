@@ -155,6 +155,31 @@ export class OwnSessionStarter {
     return v
   }
 
+  /**
+   * Would a LOOP of AutoDev's join a conversation the user has open? A loop resumes the
+   * session it stored itself (`stored`); only some runners fall back to the folder's newest
+   * one when they have none (`fallback`). So the user's own conversation next to it is no
+   * conflict, and what can't be told (an unrelated agent elsewhere, no process list) never
+   * stops the user's office: that takes a process that has this conversation, or one in
+   * this folder that may have it.
+   */
+  async loopWouldJoin(folder: string, provider: string, o: { stored?: string; fallback: boolean; processes?: () => Promise<readonly AgentProcess[] | null> }): Promise<boolean> {
+    if (!o.stored && !o.fallback) return false
+    let newest: string | undefined | null = null // not asked yet
+    const newestId = async (): Promise<string | undefined> => (newest === null ? (newest = (await this.d.conversation(folder, provider, true)).id) : newest)
+    const id = o.stored ?? await newestId()
+    if (!id) return false
+    const scan = o.processes ?? this.d.processes
+    for (const p of (await scan()) ?? (await scan()) ?? []) {
+      if (p.owned) continue
+      if (p.record?.sessionId === id || (p.argv ?? []).some((a) => a.includes(id))) return true
+      if (p.provider !== provider || p.record || !p.cwd || !this.d.sameFolder(p.cwd, folder)) continue
+      // In this folder, without saying what it has open: most likely the newest one.
+      if (!o.stored || await newestId() === id) return true
+    }
+    return !o.stored && this.now() - (this.d.lastSeen?.(folder) ?? -Infinity) < RESTART_GAP_MS
+  }
+
   /** The spawn presents what it was given; each permit is good for one. */
   take(folder: string, command: string | undefined): boolean {
     const i = this._permits.findIndex((p) => p.until > this.now() && p.command === command && this.d.sameFolder(p.folder, folder))

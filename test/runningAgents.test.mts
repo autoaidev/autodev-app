@@ -307,3 +307,14 @@ test('Windows: what AutoDev started is told apart by its parents', () => {
   ]), 5)!
   assert.deepEqual(list.map((x) => [x.pid, !!x.owned, x.startedAt]), [[7, true, 1797501048079], [8, false, undefined]])
 })
+
+test('a batch of starts: one process list on Windows, with time for PowerShell; a fresh one elsewhere', async () => {
+  const { batchScan, scanTimeoutMs } = await import('../src/main/runningAgents.ts')
+  for (const [platform, want] of [['win32', 1], ['linux', 3], ['darwin', 3]] as const) {
+    let n = 0
+    const scan = batchScan(platform, async () => { n++; return [] })
+    await Promise.all([scan(), scan()]); await scan()
+    assert.equal(n, want, platform)
+  }
+  assert.ok(scanTimeoutMs('win32') >= 15_000 && scanTimeoutMs('linux') <= 5000)
+})

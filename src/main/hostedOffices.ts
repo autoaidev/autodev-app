@@ -103,6 +103,32 @@ export function planHostedOfficeChanges(input: HostedPlanInput): HostedPlan {
   return { start, remove, markKnown }
 }
 
+/**
+ * New characters that weren't started because the user's own session has their
+ * conversation open. They stay "new", so every reconcile offers them again: told to the
+ * user once, checked again at most every `everyMs`, started when the conflict is gone.
+ */
+export class RefusedStarts {
+  private readonly _by = new Map<string, { path: string; provider: string; next: number }>()
+  private readonly everyMs: number
+  constructor(everyMs = 30_000) { this.everyMs = everyMs }
+  /** true = the first time → tell the user. */
+  refuse(id: string, a: { path: string; provider: string }, now = Date.now()): boolean {
+    const first = !this._by.has(id)
+    this._by.set(id, { ...a, next: now + this.everyMs })
+    return first
+  }
+  /** Still not to be started? */
+  async waiting(id: string, stillInUse: (path: string, provider: string) => Promise<boolean>, now = Date.now()): Promise<boolean> {
+    const r = this._by.get(id)
+    if (!r) return false
+    if (now < r.next) return true
+    r.next = now + this.everyMs
+    return stillInUse(r.path, r.provider)
+  }
+  started(id: string): void { this._by.delete(id) }
+}
+
 /** The office identity + display name a bound workspace carries in its settings. */
 export function readLoopIdentity(path: string): { ids: string[]; name?: string } {
   try {
