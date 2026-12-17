@@ -1,0 +1,143 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, Icon } from '@renderer/ui'
+import type { OfficeAgent } from './officeTypes'
+import { CONNECTION_COPY as C, reloadStep } from './connectionCopy'
+
+/**
+ * How a character's own `.mcp.json` entry reaches the office, and switching it. Nothing
+ * changes until the user picks a switch AND confirms it (main: officeConnectionSwitch.ts).
+ *
+ *   ConnectionSection — in the character's settings: the type in use, either direction.
+ *   ConnectionOffer   — next to its session: offered once for a plain http entry, and
+ *                       "Keep http" is remembered.
+ */
+type State = Awaited<ReturnType<typeof window.api.officeConnection>>
+type Manual = { file: string; server: string; entry: string; why: string }
+
+/** Switched in one place (settings / next to the session) → the other shows it too. */
+const SWITCHED = 'autodev:office-connection'
+
+function useConnection(agent: OfficeAgent | null, enabled: boolean) {
+  const [state, setState] = useState<State | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [manual, setManual] = useState<Manual | null>(null)
+  const inFlight = useRef(false)
+  const office = agent?.officeSlug ?? ''
+  const id = agent?.id ?? ''
+  useEffect(() => {
+    setState(null); setNote(null); setManual(null)
+    if (!enabled || !id) return
+    let live = true
+    const load = (): void => void window.api.officeConnection(office, id).then((s) => { if (live) setState(s) }, () => { /* no control then */ })
+    const onSwitched = (e: Event): void => { if (!inFlight.current && (e as CustomEvent<string>).detail === `${office}/${id}`) { setNote(null); setManual(null); load() } }
+    load()
+    window.addEventListener(SWITCHED, onSwitched)
+    return () => { live = false; window.removeEventListener(SWITCHED, onSwitched) }
+  }, [office, id, enabled])
+  const own = agent?.ownSession
+  const change = useCallback(async (to: 'http' | 'operate', server: string, ask = true): Promise<void> => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setNote(null); setManual(null)
+    try {
+      const c = to === 'operate' ? C.confirmOperate : C.confirmHttp
+      if (ask && !(await window.api.confirmDialog(c.title, c.detail(server)))) return
+      setBusy(true)
+      const r = await window.api.officeConnectionSwitch(office, id, to)
+      if ('ok' in r) { setState(r.state); setNote({ ok: true, text: C.done(to) + reloadStep(own) }); window.dispatchEvent(new CustomEvent(SWITCHED, { detail: `${office}/${id}` })) }
+      else if ('manual' in r) setManual(r.manual)
+      else setNote({ ok: false, text: r.hint ? `${r.error} ${r.hint}` : r.error })
+    } catch (e) {
+      setNote({ ok: false, text: String((e as Error)?.message ?? e) })
+    } finally { inFlight.current = false; setBusy(false) }
+  }, [office, id, own])
+  return { state, busy, note, manual, change }
+}
+
+function Outcome({ note, manual }: { note: { ok: boolean; text: string } | null; manual: Manual | null }): React.JSX.Element | null {
+  if (manual) return <ManualSteps manual={manual} />
+  return note ? <div role="status" style={{ marginTop: 8, fontSize: 'var(--fs-meta)', lineHeight: 1.5, color: note.ok ? 'var(--st-running)' : 'var(--st-error)' }}>{note.text}</div> : null
+}
+
+/** git tracks the file: the exact change, to make by hand. Holds no key. */
+export function ManualSteps({ manual }: { manual: Manual }): React.JSX.Element {
+  return (
+    <div role="status" style={{ marginTop: 8, fontSize: 'var(--fs-meta)', lineHeight: 1.5, color: 'var(--tx-2)' }}>
+      {C.manual(manual.why.charAt(0).toUpperCase() + manual.why.slice(1), manual.server)}
+      <pre style={{ margin: '6px 0', padding: '8px 10px', overflow: 'auto', userSelect: 'text', background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-input)', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)' }}>{manual.entry}</pre>
+      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', wordBreak: 'break-all' }}>{manual.file}</span>
+    </div>
+  )
+}
+
+/** The settings section's body for a known state (separate so tests can render it). */
+export function ConnectionView({ name, state, busy, onChange }: {
+  name: string
+  state: { kind: 'http' | 'operate' | 'none'; server?: string; keyStale?: boolean; ownKey?: boolean }
+  busy: boolean
+  onChange: (to: 'http' | 'operate', ask?: boolean) => void
+}): React.JSX.Element {
+  const operate = state.kind === 'operate'
+  return (
+    <>
+      <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', lineHeight: 1.45 }}>
+        Now: <strong>{operate ? C.operate : C.http}</strong> <span style={{ color: 'var(--tx-5)' }}>· “{state.server}” in .mcp.json</span>
+      </div>
+      <div style={{ fontSize: 'var(--fs-meta)', color: state.keyStale ? 'var(--st-error)' : 'var(--tx-5)', lineHeight: 1.5, margin: '4px 0 8px' }}>
+        {state.keyStale ? C.keyStale : state.ownKey ? C.ownKey : C.benefit(name)}
+      </div>
+      {!state.ownKey && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {state.keyStale && <Button variant="primary" size="sm" disabled={busy} onClick={() => onChange('operate', false)}>{busy ? 'Checking…' : C.renewKey}</Button>}
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => onChange(operate ? 'http' : 'operate')}>
+            {busy ? (operate ? 'Switching…' : 'Checking the new connection…') : operate ? C.toHttp : C.toOperate}
+          </Button>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function ConnectionSection({ agent, enabled, labelStyle }: { agent: OfficeAgent | null; enabled: boolean; labelStyle: React.CSSProperties }): React.JSX.Element | null {
+  const c = useConnection(agent, enabled)
+  if (!agent || !c.state || 'error' in c.state || c.state.kind === 'none') return null
+  const s = c.state
+  return (
+    <div style={{ borderTop: '1px solid var(--bd-2)', paddingTop: 14, marginBottom: 18 }}>
+      <span style={labelStyle}>{C.label}</span>
+      <ConnectionView name={agent.name} state={s} busy={c.busy} onChange={(to, ask) => void c.change(to, s.server ?? '', ask)} />
+      <Outcome note={c.note} manual={c.manual} />
+    </div>
+  )
+}
+
+const KEEP = 'autodev.connection.keepHttp'
+const kept = (): string[] => { try { const v = JSON.parse(localStorage.getItem(KEEP) ?? '[]') as unknown; return Array.isArray(v) ? v.map(String) : [] } catch { return [] } }
+
+export function ConnectionOffer({ agent }: { agent: OfficeAgent }): React.JSX.Element | null {
+  const key = `${agent.officeSlug}/${agent.id}`
+  const [hidden, setHidden] = useState(() => kept().includes(key))
+  const c = useConnection(agent, !hidden && agent.ownSession?.setUp === true)
+  if (hidden || !c.state || 'error' in c.state) return null
+  const s = c.state
+  // Once switched, only what happened stays, until the pane is left.
+  if (s.kind !== 'http' && !c.note) return null
+  return (
+    <div style={{ padding: '8px 14px', borderBottom: '1px solid var(--bd-2)', fontSize: 'var(--fs-desc)', lineHeight: 1.5, color: 'var(--tx-3)' }}>
+      {s.kind === 'http' && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ flex: '1 1 280px', minWidth: 0 }}><span style={{ color: 'var(--tx-2)' }}>{C.offer(agent.name)}</span> {C.benefit(agent.name)}</span>
+          <Button variant="secondary" size="sm" disabled={c.busy} onClick={() => void c.change('operate', s.server ?? '')}>
+            <Icon name="bolt" size={11} /> {c.busy ? 'Checking the new connection…' : C.toOperate}
+          </Button>
+          <Button variant="ghost" size="sm" disabled={c.busy} onClick={() => {
+            try { localStorage.setItem(KEEP, JSON.stringify([...new Set([...kept(), key])])) } catch { /* only for now then */ }
+            setHidden(true)
+          }}>{C.keepHttp}</Button>
+        </div>
+      )}
+      <Outcome note={c.note} manual={c.manual} />
+    </div>
+  )
+}

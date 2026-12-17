@@ -266,6 +266,13 @@ export type CharacterFolderCheck =
       sessionReuse: boolean
     }
   | { ok: false; error: string; hint?: string }
+/** How a character's own .mcp.json entry reaches the office (main officeConnectionSwitch.ts). */
+export interface OfficeConnectionState { kind: 'http' | 'operate' | 'none'; server?: string; keyStale?: boolean; ownKey?: boolean }
+export type OfficeConnectionSwitch =
+  | { ok: true; state: OfficeConnectionState }
+  | { manual: { file: string; server: string; entry: string; why: string } }
+  | { error: string; hint?: string }
+
 export interface CharacterFolderInfo {
   /** The folder the character runs in (attached or default). */
   path: string
@@ -564,6 +571,10 @@ const api = {
   characterFolderGet: (officeSlug: string, agentSlug: string, agentId: string): Promise<CharacterFolderInfo> =>
     ipcRenderer.invoke('characterFolder:get', officeSlug, agentSlug, agentId),
   // Attach to `path`, or back to the default folder with null. Applies on the next start.
+  officeConnection: (officeSlug: string, agentId: string): Promise<OfficeConnectionState | { error: string }> =>
+    ipcRenderer.invoke('characterFolder:connection', officeSlug, agentId),
+  officeConnectionSwitch: (officeSlug: string, agentId: string, to: 'operate' | 'http'): Promise<OfficeConnectionSwitch> =>
+    ipcRenderer.invoke('characterFolder:switchConnection', officeSlug, agentId, to),
   characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }):
     Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string; untrack?: string[] }> =>
     ipcRenderer.invoke('characterFolder:set', officeSlug, agent, path, opts),

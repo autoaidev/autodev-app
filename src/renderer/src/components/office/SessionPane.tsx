@@ -7,6 +7,7 @@ import { TranscriptMessages } from '../sessions/TranscriptPane'
 import '../sessions/sessions.css'
 import './office.css'
 import { existingSession, sinceLabel } from './ownSession'
+import { ConnectionOffer } from './ConnectionControl'
 import { characterStatus } from './agentTableModel'
 import { providerLabel } from './CharacterCard'
 import { officeStatusWorking, type OfficeAgent } from './officeTypes'
@@ -98,6 +99,8 @@ export function SessionPane({ agent, folder, active, onSend, onConnect, connecti
             : connectButton}
         </div>
       )}
+
+      <ConnectionOffer agent={agent} />
 
       {session ? (
         <TranscriptMessages

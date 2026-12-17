@@ -18,9 +18,10 @@ import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedO
 import { isOfficeAgentPresent } from './officePresence'
 import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence } from './ownSessionPresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { characterFolderFor, sessionOperateRefusal, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection } from './mcpJsonEdit'
-import { installCliShim, keylessOfficeEntry } from './cliShim'
+import { installCliShim, keylessOfficeEntry, tryOfficeBridge } from './cliShim'
+import { connectionState, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
@@ -2192,6 +2193,65 @@ export class PixelOfficeClient {
     } catch (e) {
       return { error: `Couldn’t set up the office connection — ${String((e as Error)?.message ?? e)}` }
     }
+  }
+
+  /** The character's current key + endpoints (GET credentials never rotates it). */
+  private async _connectionOf(officeSlug: string, agentId: string): Promise<{ key: string; url: string; binding: Record<string, unknown>; entry: CharacterFolderEntry } | { error: string }> {
+    if (!this._authed) return { error: 'Not connected to a pixel-office.' }
+    const entry = characterFolderFor(officeSlug, agentId, undefined)
+    if (!entry) return { error: 'This character doesn’t work in a folder of yours.' }
+    try {
+      const c = (await this.getJson(`/api/offices/${encodeURIComponent(officeSlug)}/agents/${encodeURIComponent(agentId)}/credentials`))?.data ?? {}
+      const key = typeof c.apiKey === 'string' ? c.apiKey : ''
+      if (!key) return { error: 'The office didn’t return a key for this character.' }
+      const slug = String(c.slug || entry.slug || agentId)
+      return {
+        key, entry,
+        url: safeMcpUrl(c.mcpUrl, this.base, `${this.base}/api/office-mcp`),
+        binding: {
+          serverBaseUrl: this.base, serverApiKey: key, webhookSlug: slug,
+          wsUrl: safeWsUrl(c.wsUrl, this.base, `${this.base.replace(/^http/, 'ws')}/ws?token=${key}&endpoint=${slug}`)
+        }
+      }
+    } catch (e) { return { error: String((e as Error)?.message ?? e) } }
+  }
+
+  /** How the character's entry in its folder's .mcp.json reaches the office. */
+  async officeConnection(officeSlug: string, agentId: string): Promise<ConnectionState | { error: string }> {
+    const c = await this._connectionOf(officeSlug, agentId)
+    return 'error' in c ? c : connectionState(c.entry.path, c.key, c.entry.mcpServer)
+  }
+
+  private readSettings(dir: string): Record<string, unknown> {
+    try { return JSON.parse(readFileSync(join(dir, '.autodev', 'settings.json'), 'utf8')) as Record<string, unknown> } catch { return {} }
+  }
+
+  /** Switch that entry (the user chose it) — see officeConnectionSwitch.ts. */
+  async switchOfficeConnection(officeSlug: string, agentId: string, to: 'operate' | 'http'): Promise<SwitchResult> {
+    const c = await this._connectionOf(officeSlug, agentId)
+    if ('error' in c) return c
+    const dir = c.entry.path
+    const { cmd, baseEnv } = nodeRunner()
+    const cliJs = resolveCliJs()
+    if (to === 'operate' && !cliJs) return { error: 'The bundled autodev CLI could not be located, so nothing was changed.' }
+    const shim = installCliShim({ node: cmd, cliJs: cliJs ?? '', electronRunAsNode: !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE'] })
+    const d: SwitchDeps = {
+      dir, key: c.key, officeUrl: c.url, saved: c.entry.savedEntry, knownServer: c.entry.mcpServer,
+      binding: { ...attachedSettingsPatch(this.readSettings(dir), c.entry), ...c.binding },
+      operateEntry: keylessOfficeEntry(shim, dir),
+      confirmPrivate: ensureAutodevExcluded,
+      tryStart: () => tryOfficeBridge(shim, dir),
+      remember: (s) => {
+        recordConnectionSwitch(officeSlug, agentId, { ...s, keyHash: keyHash(c.key) })
+        this.recordProvisioned(dir) // sign-out takes the key out of the folder
+      },
+      keepBinding: !isSessionOperated(c.entry)
+    }
+    if (to === 'http') return switchToHttp(d)
+    const r = await switchToOperate(d)
+    // Edited by hand from here: the key is stored already, so sign-out must know the folder.
+    if ('manual' in r) this.recordProvisioned(dir)
+    return r
   }
 
   /**

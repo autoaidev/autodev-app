@@ -341,6 +341,9 @@ export function ensureCharacterConnection(dir: string, want: {
     const w = upsertMcpServer(file, want.ours, want.entry, 0o644)
     return 'error' in w ? { ok: true, status: 'local-only', server: base, reason: w.error } : { ok: true, status: 'updated', server: want.ours }
   }
+  // The user's own entry, switched to the key-less form earlier: one per folder is enough.
+  const keyless = Object.keys(servers).find((n) => isOperateEntryFor(servers[n], dir))
+  if (keyless) return { ok: true, status: 'existing', server: keyless }
   const name = freeServerName(servers, base)
   const w = upsertMcpServer(file, name, want.entry, 0o644)
   if ('error' in w) return { ok: true, status: 'local-only', server: base, reason: w.error }
@@ -401,6 +404,19 @@ export const ATTACHED_GENERATED = [
 export function isAutodevKeyedEntry(e: Record<string, unknown>): boolean {
   const args = Array.isArray(e.args) ? e.args.map(String) : []
   return args.includes('mcp-operate') && entryKey(e) !== null
+}
+
+/** A key-less `mcp-operate <dir>` entry: the bridge of the character whose key is in
+ *  `<dir>/.autodev/settings.json`. */
+export function isOperateEntryFor(e: Record<string, unknown> | undefined, dir: string): boolean {
+  const args = Array.isArray(e?.args) ? e.args.map(String) : []
+  return args[0] === 'mcp-operate' && args[1] === dir && entryKey(e as Record<string, unknown>) === null
+}
+
+/** The note for a reused entry that was switched to the key-less form and stays in the
+ *  file after a detach / sign-out took the key away. */
+export function keylessLeftNote(server: string, character: string): string {
+  return `Your .mcp.json entry “${server}” was left in place. It can’t connect as ${character} any more, because the key it used was removed from .autodev/settings.json.`
 }
 
 /** The office binding AutoDev writes into `.autodev/settings.json`. */
@@ -483,6 +499,10 @@ export function releaseOfficeConnection(
       if (drop.has(n)) continue // removed just now, or already reported as "remove by hand"
       manual.push(keyStillThereNote(n, who))
     }
+  }
+  // The user's entry, switched to the key-less form: it stays, but its key goes (below).
+  if (reuse && opts.unbind !== false && isOperateEntryFor(servers[conn.mcpServer as string], dir)) {
+    manual.push(keylessLeftNote(conn.mcpServer as string, conn.name || conn.slug || 'this character'))
   }
   const name = conn.mcpServer
   if (name && conn.mcpAdded === true && conn.mcpTrustAdded) {

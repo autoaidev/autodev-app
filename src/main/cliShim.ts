@@ -10,6 +10,7 @@
  */
 import * as nodePath from 'path'
 import { homedir } from 'os'
+import { spawn } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync } from 'fs'
 
 export function cliShimPath(home: string = homedir(), win = process.platform === 'win32'): string {
@@ -44,4 +45,48 @@ export function installCliShim(o: { node: string; cliJs: string; electronRunAsNo
  *  from `<dir>/.autodev/settings.json` (git-excluded) at runtime. */
 export function keylessOfficeEntry(shim: string, dir: string): Record<string, unknown> {
   return { command: shim, args: ['mcp-operate', dir] }
+}
+
+/**
+ * Start the key-less office connection of `dir` once, through the launcher, and wait for
+ * the office's answer to `initialize`. Null = it works; else why not. Runs without the
+ * presence socket (it must not look like a session), and is ended right after.
+ */
+export function tryOfficeBridge(shim: string, dir: string, timeoutMs = 25_000): Promise<string | null> {
+  return new Promise((done) => {
+    const win = process.platform === 'win32'
+    const env = { ...process.env }
+    for (const k of Object.keys(env)) if (k.startsWith('AUTODEV_') || k === 'ELECTRON_RUN_AS_NODE') delete env[k]
+    const child = spawn(win ? `"${shim}"` : shim, ['mcp-operate', win ? `"${dir}"` : dir, '--no-socket'], { cwd: dir, env, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    let over = false
+    const end = (r: string | null): void => {
+      if (over) return
+      over = true
+      clearTimeout(t)
+      // Closing its input ends the bridge cleanly; make sure of it.
+      try { child.stdin.end() } catch { /* gone */ }
+      setTimeout(() => child.kill(), 1500).unref?.()
+      done(r)
+    }
+    const t = setTimeout(() => end('it didn’t answer in time'), timeoutMs)
+    child.on('error', (e) => end(e.message))
+    child.on('exit', (code) => end(err.trim().split('\n').pop()?.slice(0, 200) || `it ended with code ${code}`))
+    child.stdin.on('error', () => { /* reported by exit */ })
+    child.stderr.on('data', (b) => { err = (err + String(b)).slice(-4000) })
+    child.stdout.on('data', (b) => {
+      out += String(b)
+      for (const line of out.split('\n').slice(0, -1)) {
+        try {
+          const m = JSON.parse(line) as { id?: unknown; result?: unknown; error?: { message?: unknown } }
+          if (m.id !== 'autodev-check') continue
+          end(m.result ? null : String(m.error?.message ?? 'the office refused it').slice(0, 200))
+          return
+        } catch { /* not ours */ }
+      }
+      out = out.slice(out.lastIndexOf('\n') + 1)
+    })
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 'autodev-check', method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'autodev-app', version: '1' } } }) + '\n')
+  })
 }

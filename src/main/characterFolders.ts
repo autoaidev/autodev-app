@@ -66,6 +66,9 @@ export interface CharacterFolderEntry {
   /** Put the key-less `pixel-office-<slug>` entry in the folder's (untracked)
    *  `.mcp.json` so Claude sessions there connect as the character (default true). */
   connectSessions?: boolean
+  /** The user's http entry that was switched to `autodev mcp-operate`, verbatim but with
+   *  the key cut out (officeConnectionSwitch.ts) — what switching back restores. */
+  savedEntry?: { server: string; text: string }
 }
 
 export interface CharacterFoldersFile {
@@ -147,6 +150,8 @@ function parseCharacterFolders(file: string): CharacterFoldersFile {
       if (x.mode === 'session' || x.mode === 'loop') entry.mode = x.mode
       if (typeof x.connectSessions === 'boolean') entry.connectSessions = x.connectSessions
       if (typeof x.keyHash === 'string' && /^[0-9a-f]{8,64}$/.test(x.keyHash)) entry.keyHash = x.keyHash
+      const sv = x.savedEntry as { server?: unknown; text?: unknown } | undefined
+      if (sv && typeof sv === 'object' && typeof sv.server === 'string' && typeof sv.text === 'string') entry.savedEntry = { server: sv.server, text: sv.text }
       ;(out.offices[key] ??= {})[id] = entry
     }
   }
@@ -238,6 +243,7 @@ export function setCharacterFolder(
     // Same folder again (e.g. the git choice changed): keep what we know about its
     // office connection, so a later detach still removes only what we added.
     ...(samePlace && prev.mcpServer ? { mcpServer: prev.mcpServer, mcpAdded: prev.mcpAdded, mcpTrustAdded: prev.mcpTrustAdded } : {}),
+    ...(samePlace && prev.savedEntry ? { savedEntry: prev.savedEntry } : {}),
     ...(prev?.keyHash ? { keyHash: prev.keyHash } : {})
   }
   ;(data.offices[office] ??= {})[id] = entry
@@ -267,6 +273,19 @@ export function recordCharacterConnection(
   e.mcpTrustAdded = (ours && e.mcpTrustAdded === true) || conn.mcpTrustAdded === true
   writeCharacterFolders(data, file)
   return e
+}
+
+/** Remember (or forget) the entry a connection switch replaced. Whose entry it is stays
+ *  as recorded: switching never makes the user's entry ours. Throws when not attached. */
+export function recordConnectionSwitch(officeSlug: string, agentId: string, s: { server: string; saved: { server: string; text: string } | null; keyHash: string }, file: string = characterFoldersPath()): void {
+  const data = readCharacterFolders(file)
+  const e = data.offices[officeKey(officeSlug)]?.[String(agentId ?? '').trim()]
+  if (!e) throw new Error('the character isn’t attached to this folder any more')
+  if (e.mcpServer !== s.server) { e.mcpServer = s.server; e.mcpAdded = false; e.mcpTrustAdded = false }
+  e.keyHash = s.keyHash
+  if (s.saved) e.savedEntry = s.saved
+  else delete e.savedEntry
+  writeCharacterFolders(data, file)
 }
 
 /** Drop ONE character's mapping (the folder itself is never touched). Returns the

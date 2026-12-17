@@ -1446,6 +1446,17 @@ ipcMain.handle('characterFolder:get', (_e, officeSlug: string, agentSlug: string
   }
 })
 
+/** How the character's own .mcp.json entry there reaches the office, and switching it
+ *  (http ↔ autodev mcp-operate) — only ever on the user's explicit choice. */
+ipcMain.handle('characterFolder:connection', (_e, officeSlug: string, agentId: string) => office.officeConnection(String(officeSlug), String(agentId)))
+const switchingConnection = new Set<string>()
+ipcMain.handle('characterFolder:switchConnection', officeOp(async (_e: unknown, officeSlug: string, agentId: string, to: 'operate' | 'http') => {
+  const k = `${officeSlug}/${agentId}`
+  if (switchingConnection.has(k)) return { error: 'Already switching.' }
+  switchingConnection.add(k)
+  try { return await office.switchOfficeConnection(String(officeSlug), String(agentId), to === 'http' ? 'http' : 'operate') } finally { switchingConnection.delete(k) }
+}))
+
 /** Attach a character to a folder (path) or back to its default folder (null).
  *  Applies on the character's next start — a running loop keeps its folder. */
 ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }) => {
