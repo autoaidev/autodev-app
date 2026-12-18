@@ -8,9 +8,10 @@ import { Button, InfoTip } from '@renderer/ui'
  * server; before this they were two hand-rolled forms with divergent label casing
  * (Title Case vs ALL-CAPS) and opposite Connect-button states. This component is
  * the single source: ALL-CAPS field labels (matching the app's section-label
- * convention — SETTINGS / SETUP), and ONE Connect rule — disabled-until-valid,
- * rendered with the shared token <Button> so its disabled state is identical in
- * both places. Token-only styling (theme.css vars); no hardcoded colour.
+ * convention — SETTINGS / SETUP), and ONE Connect rule — always the live primary
+ * blue <Button> (disabled only while connecting); Enter or a click with a missing /
+ * malformed field focuses that field and says why right at the button, instead of a
+ * greyed button that reads as broken. Token-only styling (theme.css vars); no hardcoded colour.
  *
  * The surrounding copy (title / description) is parametrised so each tab keeps its
  * own voice while the field set + button behave identically.
@@ -110,6 +111,10 @@ export function SignInForm({
   const baseRef = React.useRef<HTMLInputElement>(null)
   const [testing, setTesting] = React.useState(false)
   const [test, setTest] = React.useState<{ ok: boolean; msg: string } | null>(null)
+  const emailRef = React.useRef<HTMLInputElement>(null)
+  const passwordRef = React.useRef<HTMLInputElement>(null)
+  // Why the last submit attempt was refused (missing/malformed field). Cleared on edit.
+  const [missing, setMissing] = React.useState<string | null>(null)
 
   const baseValid = urlLooksValid(base)
   const baseMalformed = base.trim() !== '' && !baseValid
@@ -118,7 +123,27 @@ export function SignInForm({
   // Clear any prior test result when the URL changes.
   const onBaseChange = (v: string): void => {
     if (test) setTest(null)
+    setMissing(null)
     onBase(v)
+  }
+
+  const submit = (): void => {
+    if (loading) return
+    if (valid) {
+      setMissing(null)
+      onSubmit()
+      return
+    }
+    if (!base.trim() || !baseValid) {
+      setMissing(!base.trim() ? 'Enter the Server URL.' : 'The Server URL must start with https://')
+      baseRef.current?.focus()
+    } else if (!email) {
+      setMissing('Enter your email.')
+      emailRef.current?.focus()
+    } else {
+      setMissing('Enter your password.')
+      passwordRef.current?.focus()
+    }
   }
 
   const testConnection = React.useCallback(async (): Promise<void> => {
@@ -166,7 +191,7 @@ export function SignInForm({
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          if (valid && !loading) onSubmit()
+          submit()
         }}
         style={{
           width,
@@ -268,11 +293,15 @@ export function SignInForm({
         <label style={{ display: 'block', marginBottom: 11 }}>
           <span style={fieldLabel}>EMAIL</span>
           <input
+            ref={emailRef}
             className="signin-input"
             type="email"
             autoComplete="username"
             value={email}
-            onChange={(e) => onEmail(e.target.value)}
+            onChange={(e) => {
+              setMissing(null)
+              onEmail(e.target.value)
+            }}
             placeholder={emailPlaceholder}
             style={inputStyle}
           />
@@ -282,16 +311,20 @@ export function SignInForm({
         <label style={{ display: 'block', marginBottom: 11 }}>
           <span style={fieldLabel}>PASSWORD</span>
           <input
+            ref={passwordRef}
             className="signin-input"
             type="password"
             autoComplete="current-password"
             value={password}
-            onChange={(e) => onPassword(e.target.value)}
+            onChange={(e) => {
+              setMissing(null)
+              onPassword(e.target.value)
+            }}
             style={inputStyle}
           />
         </label>
 
-        {error && (
+        {(error || missing) && (
           <div
             role="alert"
             style={{
@@ -307,10 +340,10 @@ export function SignInForm({
             <span aria-hidden style={{ fontWeight: 700 }}>
               !
             </span>{' '}
-            <span>{error}</span>
+            <span>{missing ?? error}</span>
           </div>
         )}
-        <Button variant="primary" type="submit" block disabled={loading || !valid} style={{ marginTop: 10 }}>
+        <Button variant="primary" type="submit" block disabled={loading} style={{ marginTop: 10 }}>
           {loading ? connectingLabel : submitLabel}
         </Button>
 
