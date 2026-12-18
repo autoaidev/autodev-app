@@ -2630,7 +2630,7 @@ export class PixelOfficeClient {
    * tracked workspace so the renderer can subscribe to each loop's `agent:log`
    * stream. `overrides` maps an agentId → the provider to launch it with.
    */
-  async spawnOffice(officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>):
+  async spawnOffice(officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>, opts?: { wholeOfficeOffline?: boolean }):
     Promise<{ ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>; rosterIds: string[]; skipped?: Array<{ agentId: string; name: string; reason: string }> }
            | { error: string; online?: string[]; onlineIds?: string[] }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
@@ -2642,6 +2642,13 @@ export class PixelOfficeClient {
         : Array.isArray(ags?.agents) ? ags.agents
         : Array.isArray(ags) ? ags : []
       if (!roster.length) return { error: 'This office has no characters to spawn.' }
+      // "Run it here anyway" (an office that last ran under another account here): the
+      // WHOLE office must be offline, checked against fresh server presence, so it can
+      // never start a second copy beside the live one. No onlineIds → never retried.
+      if (opts?.wholeOfficeOffline) {
+        const live = roster.filter((a) => isOfficeAgentPresent(a)).map((a) => String(a.name ?? a.slug ?? a.id))
+        if (live.length) return { error: `Not started: this office is running right now (${live.slice(0, 3).join(', ')}), most likely under the other account. Stop it there first.` }
+      }
 
       // A non-empty `overrides` list is an explicit SELECTION of which characters to
       // spawn — the renderer passes only the offline/pending ones for a partial

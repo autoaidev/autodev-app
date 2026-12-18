@@ -1159,8 +1159,8 @@ ipcMain.handle('office:connectOwnSession', officeOp(async (_e: unknown, officeSl
 // grouped under the office, count toward runningCount (Stop all activates), stream
 // to `agent:log`, and survive backgrounding. Idempotent: manager.add skips an
 // already-tracked path and manager.start no-ops an already-running loop.
-ipcMain.handle('office:spawnOffice', officeOp(async (_e: unknown, officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>) => {
-  const prep = await office.spawnOffice(officeSlug, overrides)
+ipcMain.handle('office:spawnOffice', officeOp(async (_e: unknown, officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>, opts?: { wholeOfficeOffline?: boolean }) => {
+  const prep = await office.spawnOffice(officeSlug, overrides, { wholeOfficeOffline: opts?.wholeOfficeOffline === true })
   if ('error' in prep) return prep
   // MUTUAL EXCLUSION (reverse of office:operate): a character currently being
   // OPERATED (an interactive PTY in its scratch dir) gets no tracked loop — two

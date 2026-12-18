@@ -48,6 +48,8 @@ export interface OfficeCardProps {
    *  there, not as this user: no Spawn/Stop (that would start a second copy) — Open map
    *  and watching only. */
   otherAccount?: string
+  /** "Run it here anyway" for an otherAccount office (asks first; offline offices only). */
+  onRunHereAnyway?: () => void
 }
 
 export function OfficeCard({
@@ -62,7 +64,8 @@ export function OfficeCard({
   onOpenBrowser,
   workingIds,
   liveElsewhere: liveElsewhereProp = false,
-  otherAccount
+  otherAccount,
+  onRunHereAnyway
 }: OfficeCardProps): React.JSX.Element {
   // Another account's office is watch-only here, like one managed elsewhere.
   const liveElsewhere = liveElsewhereProp && !otherAccount
@@ -227,6 +230,23 @@ export function OfficeCard({
               }
             >
               {busy === 'spawning' ? 'Spawning…' : spawnLabel(toStart, total)}
+            </Button>
+          </div>
+        )}
+        {/* Another account's office, fully offline: a clear SECONDARY override for when
+            the machine match is wrong (cloned VM, shared machine-id, sudo). It asks
+            first, and is not offered while any character is live (second copy). */}
+        {otherAccount && onRunHereAnyway && toStart > 0 && online === 0 && (
+          <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
+            <Button
+              variant="secondary"
+              size="sm"
+              block
+              disabled={busy === 'spawning'}
+              onClick={onRunHereAnyway}
+              title="Asks first. Use it when this computer only looks like the other account's (cloned VM, container, copied Windows) or you ran it with sudo."
+            >
+              {busy === 'spawning' ? 'Starting…' : 'Run it here anyway'}
             </Button>
           </div>
         )}

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { importBundled } from './_bundle.mts'
 
-const { spawnPending, startedHere, spawnLabel, spawnOutcome } =
+const { spawnPending, startedHere, spawnLabel, spawnOutcome, runHereAnywayBlock, runHereAnywayConfirm } =
   await importBundled<typeof import('../src/renderer/src/components/office/spawnCount.ts')>('src/renderer/src/components/office/spawnCount.ts')
 
 const ag = (id: string, over: Record<string, unknown> = {}) => ({ id, online: false, ...over })
@@ -58,4 +58,17 @@ test('click: a real refusal stays an error; success is started', () => {
   assert.deepEqual(spawnOutcome({ error: 'E', online: ['Z'] }, ['a']), { kind: 'error', message: 'E (online: Z)' })
   assert.deepEqual(spawnOutcome({ error: 'E', online: ['Z'], onlineIds: ['z'] }, ['a']).kind, 'error')
   assert.deepEqual(spawnOutcome({ ok: true, agents: [] }, ['a']), { kind: 'started' })
+})
+
+test('run it here anyway: offered only while the whole office is offline', () => {
+  assert.equal(runHereAnywayBlock([ag('a'), ag('b')], 'bob'), null)
+  const block = runHereAnywayBlock([ag('a'), ag('b', { online: true, name: 'Lead' })], 'bob')
+  assert.ok(block && /running right now \(Lead\)/.test(block) && /bob/.test(block), String(block))
+})
+
+test('run it here anyway: the confirmation says it normally runs under the other account', () => {
+  const c = runHereAnywayConfirm('Acme', 'bob', 'alice')
+  assert.match(c.title, /Run Acme here as alice\?/)
+  assert.match(c.detail, /normally runs under the bob account/)
+  assert.match(c.detail, /second copy/)
 })

@@ -41,7 +41,7 @@ import * as officeService from '../services/officeService'
 import * as localLoopsService from '../services/localLoopsService'
 import * as termRegistry from '../services/termRegistry'
 import { setNote as setOfficeNote, useHostedNotes, isAutoStarting } from '../services/hostedOffice'
-import { spawnPending, startedHere, spawnOutcome } from '../components/office/spawnCount'
+import { spawnPending, startedHere, spawnOutcome, runHereAnywayBlock, runHereAnywayConfirm } from '../components/office/spawnCount'
 import { onPathRemap } from '../services/pathRemap'
 import { useAgents } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
@@ -880,12 +880,23 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // Spawn the WHOLE office as tracked loops (block-if-any-online); the registry opens
   // read-only log panes for the returned loops.
-  const spawnOffice = useCallback(async (g: OfficeGroup) => {
+  const spawnOffice = useCallback(async (g: OfficeGroup, opts?: { anyway?: boolean }) => {
     if (spawningOffice) return
     // Another account's office on this computer runs under that account — starting it
-    // here would be a second copy as this user.
+    // here would be a second copy as this user. "Run it here anyway" overrides that
+    // (the machine match can be wrong: cloned VM, shared machine-id, sudo), after a
+    // confirmation, and only while the whole office is offline (re-checked by main
+    // against fresh presence).
     const owner = otherAccountOf.get(g.slug)
-    if (owner) { setActionErr(`${g.name} belongs to the ${owner} account on this computer and runs under it. Start it from that account.`); return }
+    const anyway = !!owner && opts?.anyway === true
+    if (owner && !anyway) { setActionErr(`${g.name} belongs to the ${owner} account on this computer and runs under it. Start it from that account.`); return }
+    if (anyway) {
+      const block = runHereAnywayBlock(g.agents, owner!)
+      if (block) { setActionErr(block); return }
+      const c = runHereAnywayConfirm(g.name, owner!)
+      if (!(await window.api.confirmDialog(c.title, c.detail, true))) return
+    }
+    const spawnOpts = anyway ? { wholeOfficeOffline: true } : undefined
     // Connect ONLY the offline/unconnected characters — clicking this when some are
     // already live starts just the REST ("Connect N more"), and re-clicking after
     // adding a character dynamically starts the newly-added ones. No-op when the
@@ -914,12 +925,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       } else {
         setLeaderNotes((prev) => { if (!prev[g.slug]) return prev; const n = { ...prev }; delete n[g.slug]; return n })
       }
-      let r = await window.api.officeSpawnOffice(g.slug, selection)
+      let r = await window.api.officeSpawnOffice(g.slug, selection, spawnOpts)
       let outcome = spawnOutcome(r, selection.map((s) => s.agentId))
-      // Some came online between the count and the click: start just the rest.
-      if (outcome.kind === 'retry') {
+      // Some came online between the count and the click: start just the rest
+      // (never for "Run it here anyway" — main refuses a partly-live office outright).
+      if (outcome.kind === 'retry' && !anyway) {
         const ids = outcome.ids
-        r = await window.api.officeSpawnOffice(g.slug, selection.filter((s) => ids.includes(s.agentId)))
+        r = await window.api.officeSpawnOffice(g.slug, selection.filter((s) => ids.includes(s.agentId)), spawnOpts)
         outcome = spawnOutcome(r, ids)
       }
       if (outcome.kind === 'already-running') { actions.toast('Already running'); void officeService.refresh(); return }
@@ -1568,6 +1580,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     startable={startableIn(g)}
                     onSelect={() => setSelectedSlug(g.slug)}
                     onSpawn={() => spawnOffice(g)}
+                    onRunHereAnyway={() => spawnOffice(g, { anyway: true })}
                     onStop={() => stopOffice(g)}
                     onOpenBrowser={() => openBrowser(g.slug)}
                     otherAccount={otherAccountOf.get(g.slug)}
@@ -1675,6 +1688,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-3)' }} title="Start or stop it from that account. Starting it here would make a second copy.">
                   {otherAccountOf.get(selectedGroup.slug)}'s office · runs under that account on this computer
                 </span>
+              )}
+              {otherAccountOf.has(selectedGroup.slug) && online === 0 && startable > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={spawningOffice === selectedGroup.slug}
+                  onClick={() => spawnOffice(selectedGroup, { anyway: true })}
+                  title="Asks first. Use it when this computer only looks like the other account's (cloned VM, container, copied Windows) or you ran it with sudo."
+                >
+                  {spawningOffice === selectedGroup.slug ? 'Starting…' : 'Run it here anyway'}
+                </Button>
               )}
               {running && !otherAccountOf.has(selectedGroup.slug) && (
                 <Button variant="secondary" size="sm" danger disabled={stoppingOffice === selectedGroup.slug} onClick={() => stopOffice(selectedGroup)}>
