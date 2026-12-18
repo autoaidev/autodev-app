@@ -1277,7 +1277,13 @@ ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, op
 ipcMain.handle('office:offices', () => office.offices())
 ipcMain.handle('office:setupUrl', (_e, officeSlug: string, agentId: string) => office.setupUrl(officeSlug, agentId))
 ipcMain.handle('office:connectSession', (_e, officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string) => office.connectSession(officeSlug, officeId, cwd, sessionId, name))
-ipcMain.handle('office:createOffice', (_e, name: string, description: string, withLeader?: boolean) => office.createOffice(name, description, typeof withLeader === 'boolean' ? withLeader : undefined))
+ipcMain.handle('office:createOffice', async (_e, name: string, description: string, withLeader?: boolean) => {
+  const r = await office.createOffice(name, description, typeof withLeader === 'boolean' ? withLeader : undefined)
+  // Made on this computer: give it its folder now, so it is listed under "On this
+  // machine" before anything runs in it. Never fails the create.
+  if ('ok' in r) { try { ws.ensureOfficeDir(r.office.slug) } catch { /* best effort */ } }
+  return r
+})
 ipcMain.handle('office:templates', () => office.officeTemplates())
 ipcMain.handle('office:generateTeam', (_e, officeId: number, prompt: string, count: number, opts?: { templateId?: string; adjustments?: string; withLeader?: boolean }) => office.generateTeam(officeId, prompt, count, opts))
 // Make sure an office has a team leader (keeps an existing one; picks or adds a Lead).

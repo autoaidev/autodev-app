@@ -154,6 +154,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Whether the live Events side-panel is shown (Team tab). Toggleable + persisted
   // per-viewer; defaults ON. localStorage is best-effort (private windows throw).
   // User-resizable panels (drag the hairlines; double-click resets). Persisted per machine.
+  // Folded rail sections a viewer opened (per viewer; folded unless opened).
+  const [openSections, setOpenSections] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem('autodev.office.openSections') ?? '[]') as string[]) } catch { return new Set() }
+  })
+  const toggleSection = useCallback((key: string) => {
+    setOpenSections((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(key)) next.add(key)
+      try { localStorage.setItem('autodev.office.openSections', JSON.stringify([...next])) } catch { /* ignore */ }
+      return next
+    })
+  }, [])
   const [railW, setRailW] = usePersistedSize('autodev.office.railW', 282, 200, 520)
   const [gridH, setGridH] = usePersistedSize('autodev.office.gridH', 260, 72, 1200)
   const [eventsW, setEventsW] = usePersistedSize('autodev.office.eventsW', 320, 220, 720)
@@ -675,13 +687,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       // One foreign account → keep it visibly part of "on this machine"; several →
       // a per-user header so the rail stays unambiguous.
       label: foreignUsers.length === 1 ? `On this machine · other account (${u})` : `${u} · other account`,
-      offices: foreignByUser.get(u) as OfficeGroup[]
+      offices: foreignByUser.get(u) as OfficeGroup[],
+      collapsible: true
     }))
 
+    // Yours first. Offices other people run (another account here, or another computer)
+    // come last and start folded; their headers toggle them.
     return [
-      { key: 'local', label: 'On this machine', offices: local },
-      ...foreignSections,
-      { key: 'elsewhere', label: 'Running elsewhere', offices: elsewhere },
+      { key: 'local', label: 'On this machine', offices: local, collapsible: false },
       // Account offices with no footprint on this machine (offline, never spawned
       // here). Still spawnable — Spawn materializes the workspace — just not claimed
       // as already-present. Keeps "On this machine" honest.
@@ -690,8 +703,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       {
         key: 'other',
         label: local.length || elsewhere.length || foreignSections.length ? 'Your other offices' : 'Your offices',
-        offices: otherOffices
-      }
+        offices: otherOffices,
+        collapsible: false
+      },
+      ...foreignSections,
+      { key: 'elsewhere', label: 'Running elsewhere', offices: elsewhere, collapsible: true }
     ]
   }, [sortedOffices, localByKey, localLoopOwners, localOfficeSlugs])
 
@@ -1469,26 +1485,40 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               </Button>
             </div>
           )}
-          {/* Grouped rail: LOCAL offices on top, then "running elsewhere", then
-              offline — a fixed order the Sort control can't override. Within each
+          {/* Grouped rail: your offices on top (on this machine, then your other
+              offices); offices run by another account or computer last, folded until
+              their header is clicked — a fixed order the Sort control can't override. Within each
               group the existing officeSort order is preserved (sortedOffices is
               partitioned in place). Empty groups omit their header entirely. */}
-          {officeSections.map((section) =>
-            section.offices.length === 0 ? null : (
+          {officeSections.map((section) => {
+            if (section.offices.length === 0) return null
+            const folded = section.collapsible && !openSections.has(section.key)
+            const headStyle: React.CSSProperties = {
+              padding: '4px 2px 0',
+              fontSize: 'var(--fs-section)',
+              fontWeight: 600,
+              letterSpacing: 'var(--ls-section)',
+              textTransform: 'uppercase',
+              color: 'var(--tx-dim)'
+            }
+            return (
               <React.Fragment key={section.key}>
-                <div
-                  style={{
-                    padding: '4px 2px 0',
-                    fontSize: 'var(--fs-section)',
-                    fontWeight: 600,
-                    letterSpacing: 'var(--ls-section)',
-                    textTransform: 'uppercase',
-                    color: 'var(--tx-dim)'
-                  }}
-                >
-                  {section.label}
-                </div>
-                {section.offices.map((g) => (
+                {section.collapsible ? (
+                  <button
+                    type="button"
+                    aria-expanded={!folded}
+                    title={folded ? 'Show these offices' : 'Hide these offices'}
+                    onClick={() => toggleSection(section.key)}
+                    style={{ ...headStyle, display: 'flex', alignItems: 'center', gap: 6, width: '100%', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', minHeight: 28 }}
+                  >
+                    <span aria-hidden="true" style={{ display: 'inline-block', width: 10, transform: folded ? 'none' : 'rotate(90deg)', transition: 'transform 120ms' }}>▸</span>
+                    <span style={{ flex: 1, minWidth: 0 }}>{section.label}</span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>{section.offices.length}</span>
+                  </button>
+                ) : (
+                  <div style={headStyle}>{section.label}</div>
+                )}
+                {!folded && section.offices.map((g) => (
                   <OfficeCard
                     key={g.slug}
                     group={g}
@@ -1509,7 +1539,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 ))}
               </React.Fragment>
             )
-          )}
+          })}
         </div>
       </div>
 
