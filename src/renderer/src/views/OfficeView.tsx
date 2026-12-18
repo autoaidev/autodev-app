@@ -15,7 +15,7 @@ import { BulkModelModal, type BulkModelAdapter } from '../modals/BulkModelModal'
 import { BulkOfficeMcpModal } from '../modals/BulkOfficeMcpModal'
 import { AgentStream } from '../components/office/AgentStream'
 import { SessionPane, ExistingSessionPanel } from '../components/office/SessionPane'
-import { paneFor, tabAfterClose, existingSession, bulkStartable, secondCopyNote } from '../components/office/ownSession'
+import { paneFor, tabAfterClose, existingSession, secondCopyNote } from '../components/office/ownSession'
 import { EventsPanel } from '../components/office/EventsPanel'
 import { OfficeRoom } from '../components/office/OfficeRoom'
 import { OfficeChat } from '../components/office/OfficeChat'
@@ -40,7 +40,8 @@ import {
 import * as officeService from '../services/officeService'
 import * as localLoopsService from '../services/localLoopsService'
 import * as termRegistry from '../services/termRegistry'
-import { setNote as setOfficeNote, useHostedNotes } from '../services/hostedOffice'
+import { setNote as setOfficeNote, useHostedNotes, isAutoStarting } from '../services/hostedOffice'
+import { spawnPending, startedHere, spawnOutcome } from '../components/office/spawnCount'
 import { onPathRemap } from '../services/pathRemap'
 import { useAgents } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
@@ -631,6 +632,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     (a: OfficeAgent): boolean => !!a.online && !isLocalAgent(a),
     [isLocalAgent]
   )
+  // This app already runs (or is bringing up) the character — a tracked loop that's
+  // up but not online yet, a same-host loop, or one the hosted reconcile just
+  // auto-started. "Spawn/Connect N more" never counts these.
+  const isStartedHere = useCallback((a: OfficeAgent): boolean => {
+    const e = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+    return startedHere({
+      localActivity: e?.path ? e.activity : undefined,
+      sameHostLoop: localLoopOwners.has(a.slug?.toLowerCase() ?? '') || localLoopOwners.has(String(a.id).toLowerCase()),
+      autoStarting: isAutoStarting(a.id)
+    })
+  }, [localByKey, localLoopOwners])
 
   // ── office-rail GROUPING ──────────────────────────────────────────────────
   // Local offices ALWAYS sit on top, regardless of the activity Sort — a remote
@@ -863,8 +875,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // already live starts just the REST ("Connect N more"), and re-clicking after
     // adding a character dynamically starts the newly-added ones. No-op when the
     // whole office is already online.
-    const pending = g.agents.filter(bulkStartable)
-    if (pending.length === 0) return // (characters run by the user's own session are never started)
+    const pending = spawnPending(g.agents, isStartedHere)
+    // Nothing left to start (everything came up meanwhile, or the user's own session
+    // runs it): not an error — just catch up with what's running.
+    if (pending.length === 0) { void officeService.refresh(); return }
     setActionErr(''); setSpawningOffice(g.slug)
     try {
       // Team leader BEFORE spawning, so a newly added Lead gets a terminal too. An
@@ -885,12 +899,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       } else {
         setLeaderNotes((prev) => { if (!prev[g.slug]) return prev; const n = { ...prev }; delete n[g.slug]; return n })
       }
-      const r = await window.api.officeSpawnOffice(g.slug, selection)
+      let r = await window.api.officeSpawnOffice(g.slug, selection)
+      let outcome = spawnOutcome(r, selection.map((s) => s.agentId))
+      // Some came online between the count and the click: start just the rest.
+      if (outcome.kind === 'retry') {
+        const ids = outcome.ids
+        r = await window.api.officeSpawnOffice(g.slug, selection.filter((s) => ids.includes(s.agentId)))
+        outcome = spawnOutcome(r, ids)
+      }
+      if (outcome.kind === 'already-running') { actions.toast('Already running'); void officeService.refresh(); return }
       if ('error' in r) {
-        const online = (r as { online?: string[] }).online
-        const who = online && online.length ? ` (online: ${online.join(', ')})` : ''
         if (isAuthError(r.error)) handleAuthExpiry()
-        else setActionErr(r.error + who)
+        else setActionErr(outcome.kind === 'error' ? outcome.message : r.error)
         return
       }
       setSpawnedOffices((prev) => new Set(prev).add(g.slug))
@@ -910,7 +930,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       if (isAuthError(msg)) handleAuthExpiry()
       else setActionErr(msg)
     } finally { setSpawningOffice(''); setTargetRev((n) => n + 1) }
-  }, [spawningOffice, handleAuthExpiry, leaderChoices, leaderUnsupported])
+  }, [spawningOffice, handleAuthExpiry, leaderChoices, leaderUnsupported, isStartedHere, actions])
 
   const stopOffice = useCallback(async (g: OfficeGroup) => {
     if (stoppingOffice) return
@@ -1203,7 +1223,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const total = selectedGroup?.agents.length ?? 0
   const online = selectedGroup?.onlineCount ?? 0
   // Offline characters AutoDev would start (not the ones the user's own session runs).
-  const startableIn = (g: OfficeGroup): number => g.agents.filter(bulkStartable).length
+  const startableIn = (g: OfficeGroup): number => spawnPending(g.agents, isStartedHere).length
   const startable = selectedGroup ? startableIn(selectedGroup) : 0
   // Scope the operate pane to the SELECTED office (registry buckets by owning slug).
   const officeTerms = selectedGroup ? termRegistry.listForOffice(selectedGroup.slug) : []

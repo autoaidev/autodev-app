@@ -45,6 +45,20 @@ function names(list: string[]): string {
   return `${list[0]}, ${list[1]} and ${list.length - 2} more`
 }
 
+/** Characters the reconcile auto-started, until the fleet shows their loop (agentId → when). */
+const autoStarted = new Map<string, number>()
+const AUTO_STARTING_MS = 60_000
+
+/** True for a moment after the reconcile auto-started this character, so "Spawn N
+ *  more" doesn't offer it before its loop shows up in the fleet. */
+export function isAutoStarting(agentId: string, now = Date.now()): boolean {
+  const at = autoStarted.get(String(agentId))
+  if (at == null) return false
+  if (now - at < AUTO_STARTING_MS) return true
+  autoStarted.delete(String(agentId))
+  return false
+}
+
 let started = false
 /** Subscribe to main's `office:hosted` events once (idempotent). */
 export function ensureHostedOfficeListener(): void {
@@ -54,6 +68,8 @@ export function ensureHostedOfficeListener(): void {
   started = true
   api.onOfficeHosted((ev) => {
     if (ev.kind === 'started') {
+      const now = Date.now()
+      for (const a of ev.agents) autoStarted.set(String(a.agentId), now)
       // Same as a manual spawn's success wiring, but without stealing focus from a
       // pane the user may be reading.
       termRegistry.openLogs(ev.officeSlug, ev.officeName, ev.agents, { focus: false })

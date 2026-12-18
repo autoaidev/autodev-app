@@ -2627,7 +2627,7 @@ export class PixelOfficeClient {
    */
   async spawnOffice(officeSlug: string, overrides?: Array<{ agentId: string; provider?: string }>):
     Promise<{ ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>; rosterIds: string[]; skipped?: Array<{ agentId: string; name: string; reason: string }> }
-           | { error: string; online?: string[] }> {
+           | { error: string; online?: string[]; onlineIds?: string[] }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     if (!officeSlug) return { error: 'Pick an office to spawn.' }
     try {
@@ -2660,10 +2660,12 @@ export class PixelOfficeClient {
       // uses — WS OR MCP, so a live operate-mode TUI also blocks a double-driving loop
       // spawn). The renderer filters to offline, so this now only trips on a race.
       // Checked BEFORE any workspace is written so a blocked call has no side effects.
-      const online = selected.filter((a) => isOfficeAgentPresent(a))
-                           .map((a) => String(a.name ?? a.slug ?? a.id))
+      const onlineAgents = selected.filter((a) => isOfficeAgentPresent(a))
+      const online = onlineAgents.map((a) => String(a.name ?? a.slug ?? a.id))
       if (online.length) {
-        return { error: `Can't spawn — ${online.length} character(s) already online: ${online.join(', ')}.`, online }
+        // onlineIds lets the renderer tell "came online meanwhile" (start the rest,
+        // or nothing to do) from a real refusal.
+        return { error: `Can't spawn — ${online.length} character(s) already online: ${online.join(', ')}.`, online, onlineIds: onlineAgents.map((a) => String(a.id)) }
       }
 
       // Per-agent provider override (renderer's per-row dropdown). Falls back to

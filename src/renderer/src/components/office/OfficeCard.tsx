@@ -3,6 +3,7 @@ import { Pill, Button, Icon } from '@renderer/ui'
 import { identityTokens } from '@renderer/services/identity'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { OfficeGroup, tickFor, TickState } from './officeTypes'
+import { spawnLabel } from './spawnCount'
 
 /**
  * OfficeCard — one office in the 282px rail (2c).
@@ -202,7 +203,7 @@ export function OfficeCard({
                   : 'Start every character in this office as a tracked loop'
               }
             >
-              {busy === 'spawning' ? 'Spawning…' : online > 0 ? `Spawn ${total - online} more` : 'Spawn office'}
+              {busy === 'spawning' ? 'Spawning…' : spawnLabel(toStart, total)}
             </Button>
           </div>
         )}

@@ -475,7 +475,7 @@ const api = {
     { ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>
       /** `refused` = not started because the user has that folder's conversation open. */
       skipped?: Array<{ agentId: string; name: string; reason: string; refused?: true }> }
-    | { error: string; online?: string[] }
+    | { error: string; online?: string[]; onlineIds?: string[] }
   > => ipcRenderer.invoke('office:spawnOffice', officeSlug, overrides),
   officeStopOffice: (officeSlug: string): Promise<{ ok: true; stopped: number } | { error: string }> =>
     ipcRenderer.invoke('office:stopOffice', officeSlug),
