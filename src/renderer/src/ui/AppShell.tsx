@@ -134,11 +134,15 @@ export function NavItem({
   )
 }
 
-/** The running/needs-you status cluster in the nav bar. */
+/** The running/needs-you status cluster in the nav bar. The "N running" half is a
+ *  button that opens Fleet (the at-a-glance table of every agent); the "N need you"
+ *  half jumps to the first agent awaiting attention. Two sibling buttons inside one
+ *  pill — never a button nested in a button. */
 export function RunPill({
   running,
   needsYou,
   onNeedsYouClick,
+  onOpen,
   className,
   style,
   ...rest
@@ -148,18 +152,36 @@ export function RunPill({
   /** Invoked when the "N need you" tally is clicked (AppShell wires this to
    *  useAppActions().focusAttention). Presentational otherwise — no app context. */
   onNeedsYouClick?: () => void
+  /** Invoked when the running count is clicked (AppShell wires this to Fleet). */
+  onOpen?: () => void
 } & React.HTMLAttributes<HTMLDivElement>): React.JSX.Element {
   // Status truth: never a green dot beside a zero. At 0 running the pill goes grey
-  // + reads "idle"; only once agents are actually working does it turn green.
+  // + reads "Nothing running"; only once agents are actually working does it turn green.
   const active = running > 0
+  const label = active ? `${running} running` : 'Nothing running'
+  const textStyle: React.CSSProperties = {
+    fontFamily: 'var(--font-sans)',
+    fontSize: 'var(--fs-desc)',
+    fontWeight: 600,
+    fontFeatureSettings: 'var(--fvn-tabular)',
+    // A plain button reset that keeps the global :focus-visible ring
+    // (`all: unset` inline would wipe the outline for keyboard users).
+    background: 'transparent',
+    border: 'none',
+    padding: 0,
+    margin: 0,
+    lineHeight: 1.2
+  }
   return (
     <div
-      className={className}
+      className={['ad-runpill', className].filter(Boolean).join(' ')}
       style={{
         display: 'flex',
         alignItems: 'center',
         gap: 7,
-        padding: '5px 10px',
+        padding: '0 10px',
+        height: 26,
+        boxSizing: 'border-box',
         borderRadius: 'var(--r-button)',
         background: 'var(--bg-input)',
         border: '1px solid var(--bd-field)',
@@ -167,17 +189,30 @@ export function RunPill({
         flex: 'none',
         ...style
       }}
-      title={active ? `${running} agent${running === 1 ? '' : 's'} running on this computer` : 'No agents are running on this computer'}
       {...rest}
     >
-      <StatusDot status={active ? 'running' : 'idle'} />
-      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-desc)', fontWeight: 500, color: active ? 'var(--tx-2)' : 'var(--tx-dim)' }}>
-        {/* "idle" alone read as "the app is idle?" — say what is (not) running. */}
-        {active ? `${running} running` : 'nothing running'}
-      </span>
+      <button
+        type="button"
+        onClick={onOpen}
+        title={
+          (active ? `${running} agent${running === 1 ? ' is' : 's are'} running on this computer` : 'No agents are running on this computer') +
+          ' — open Fleet'
+        }
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 7,
+          cursor: 'pointer',
+          ...textStyle,
+          color: active ? 'var(--tx-2)' : 'var(--tx-dim)'
+        }}
+      >
+        <StatusDot status={active ? 'running' : 'idle'} />
+        {label}
+      </button>
       {needsYou != null && needsYou > 0 && (
         <>
-          <span style={{ color: 'var(--st-idle)' }}>·</span>
+          <span aria-hidden style={{ color: 'var(--st-idle)' }}>·</span>
           {/* Clickable (R5): jump to the first agent that needs attention so the
               tally isn't a dead-end. AppShell wires onNeedsYouClick to
               useAppActions().focusAttention; AgentsView subscribes and selects it. */}
@@ -186,11 +221,8 @@ export function RunPill({
             onClick={onNeedsYouClick}
             title="Show the agents that need you"
             style={{
-              all: 'unset',
-              cursor: 'pointer',
-              fontFamily: 'var(--font-mono)',
-              fontSize: 'var(--fs-desc)',
-              fontWeight: 500,
+                  cursor: 'pointer',
+              ...textStyle,
               color: 'var(--st-needsyou)'
             }}
           >
@@ -441,7 +473,7 @@ export function AppShell({
   const cli = useCliStatus()
   // The "N need you" tally routes through the typed app-actions bus (was a
   // 'redesign:focus-attention' window event); AgentsView subscribes to select.
-  const { focusAttention, openHelp } = useAppActions()
+  const { focusAttention, openHelp, navigate } = useAppActions()
 
   return (
     <div
@@ -503,7 +535,7 @@ export function AppShell({
             />
           )}
           {running != null && (
-            <RunPill running={running} needsYou={needsYou} onNeedsYouClick={focusAttention} />
+            <RunPill running={running} needsYou={needsYou} onNeedsYouClick={focusAttention} onOpen={() => navigate('fleet')} />
           )}
           {connectionLabel && <ConnectionPill label={connectionLabel} />}
           {right}

@@ -20,7 +20,6 @@ import {
   Checkbox,
   AgentRow
 } from './AgentRow'
-import { useAppActions } from '@renderer/services/appActions'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { useModelCatalog, modelLabel } from '@renderer/lib/providers'
 import { leaderFirst, isLeaderRow } from '@renderer/lib/leader'
@@ -129,7 +128,9 @@ function groupKeyFor(a: AgentState, by: GroupBy, modelName?: string): { key: str
     return { key: `m:${a.provider?.split('-')[0] || ''}:${raw || 'default'}`, label: modelName || 'Provider default', sub: 'model' }
   }
   if (by === 'state') {
-    return { key: `s:${a.activity}`, label: ACTIVITY_LABEL[a.activity], sub: 'state' }
+    // Group by the shown WORD (several activities share "Needs you"), so the
+    // rail never shows two groups with the same header.
+    return { key: `s:${ACTIVITY_LABEL[a.activity]}`, label: ACTIVITY_LABEL[a.activity], sub: 'state' }
   }
   if (by === 'role') {
     const r = roleOf(a)
@@ -435,7 +436,6 @@ export function AgentRail({
   onRunFolder,
   onSpawnInFolder
 }: AgentRailProps): React.JSX.Element {
-  const { openHelp } = useAppActions()
   // Advanced gates the bulk-select workflow (checkboxes + toolbar + Select-all), the
   // extra Group-by partitions, and the file-manager row actions. Basic = office
   // grouping, no bulk chrome.
@@ -702,52 +702,17 @@ export function AgentRail({
 
       {/* list */}
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '4px 6px 0' }}>
-        {filtered.length === 0 &&
-          (agents.length === 0 ? (
-            // Genuinely empty fleet (first run) — guide the next action instead of a
-            // bare "No agents match." (which only makes sense when a filter is on).
-            <div
-              style={{
-                margin: '18px 8px 0',
-                padding: '16px 14px',
-                background: 'var(--bg-input)',
-                border: '1px solid var(--bd-card)',
-                borderRadius: 'var(--r-card)',
-                textAlign: 'center'
-              }}
-            >
-              <div style={{ fontSize: 'var(--fs-meta)', fontWeight: 600, color: 'var(--tx-hi)' }}>
-                No agents yet
-              </div>
-              {/* The CTAs live ONCE in the rail footer (always visible) and in the
-                  centre welcome — this card used to repeat both, so a first-run
-                  screen showed three "New agent" + three "Generate team" buttons. */}
-              <div style={{ margin: '5px 0 10px', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
-                Agents you add appear here. Use <b>New agent</b> below for one agent in a folder, or <b>Generate team…</b> to describe what you want.
-              </div>
-              <button
-                type="button"
-                onClick={openHelp}
-                style={{
-                  all: 'unset',
-                  marginTop: 9,
-                  display: 'inline-block',
-                  cursor: 'pointer',
-                  fontSize: 'var(--fs-desc)',
-                  color: 'var(--accent)'
-                }}
-              >
-                Getting started guide
-              </button>
-            </div>
-          ) : (
+        {/* A genuinely empty fleet shows NOTHING here: the centre welcome is the one
+            place that offers New agent / Generate team (an extra rail card + rail
+            footer used to repeat both, three times over, plus the version twice). */}
+        {filtered.length === 0 && agents.length > 0 && (
             <div style={{ padding: '18px 8px', color: 'var(--tx-5)', fontSize: 'var(--fs-meta)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               No agents match.
               <Button variant="ghost" size="sm" onClick={() => { setQuery(''); setFilter('all') }}>
                 Clear filter
               </Button>
             </div>
-          ))}
+        )}
         {groups.map(([key, g]) => {
           const expanded = !collapsed.has(key)
           // Provider is carried once on the header (R2). Show it only when every
@@ -819,7 +784,8 @@ export function AgentRail({
         })}
       </div>
 
-      {/* footer */}
+      {/* footer — hidden while the fleet is empty (see the list note above). */}
+      {agents.length > 0 && (
       <div
         style={{
           display: 'flex',
@@ -855,6 +821,7 @@ export function AgentRail({
           </div>
         )}
       </div>
+      )}
 
       {menu && (
         <ContextMenu

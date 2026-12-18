@@ -256,6 +256,12 @@ label.field .lbl { color: var(--fg2); font-size: 11px; display: block; margin-bo
   .ad-navbar .ad-nav-item { padding: 8px 10px !important; }
   .ad-navbar .ad-nav-search { width: 140px !important; }
 }
+/* 900px is the window's minimum width. Fleet is the only tab whose bar carries the
+   filter box; tighten the nav tabs so the run pill can still grow ("3 running · 1
+   need you") without pushing Settings off the edge. */
+@media (max-width: 1000px) {
+  .ad-navbar .ad-nav-item { padding: 8px 8px !important; }
+}
 
 /* Agents screen at ~1024px: rail 262 + Inspector 308 left the live center column
    ~450px — the header wrapped onto three lines and the task composer's placeholder

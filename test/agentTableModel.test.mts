@@ -21,12 +21,12 @@ const rows: R[] = [
 ]
 
 test('status: offline beats everything, then sign-in / needs you, working, live', () => {
-  assert.equal(characterStatus({ online: false, needsYou: true, needsAuth: true, working: true }).label, 'OFFLINE')
-  assert.equal(characterStatus({ online: true, needsYou: true, needsAuth: true, working: false }).label, 'SIGN IN')
-  assert.equal(characterStatus({ online: true, needsYou: true, needsAuth: false, working: false }).label, 'NEEDS YOU')
-  assert.equal(characterStatus({ online: true, needsYou: false, needsAuth: false, working: true }).label, 'WORKING')
+  assert.equal(characterStatus({ online: false, needsYou: true, needsAuth: true, working: true }).label, 'Offline')
+  assert.equal(characterStatus({ online: true, needsYou: true, needsAuth: true, working: false }).label, 'Needs you')
+  assert.equal(characterStatus({ online: true, needsYou: true, needsAuth: false, working: false }).label, 'Needs you')
+  assert.equal(characterStatus({ online: true, needsYou: false, needsAuth: false, working: true }).label, 'Working')
   const live = characterStatus({ online: true, needsYou: false, needsAuth: false, working: false })
-  assert.deepEqual([live.label, live.variant], ['LIVE', 'good'])
+  assert.deepEqual([live.label, live.variant], ['Idle', 'good'])
   const ranks = [
     characterStatus({ online: true, needsYou: true, needsAuth: false, working: false }).rank,
     characterStatus({ online: true, needsYou: false, needsAuth: false, working: true }).rank,

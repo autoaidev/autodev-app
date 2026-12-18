@@ -400,7 +400,8 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
       nav={MAIN_NAV}
       rightNav={SETTINGS_NAV}
       onNavChange={(id) => appActions.navigate(id as NavId)}
-      search
+      // No filter box over an empty fleet (nothing to filter).
+      search={agents.length > 0}
       searchValue={search}
       onSearchChange={setSearch}
       // This box FILTERS the table below; ⌘K/Ctrl+K opens the command palette, so
@@ -487,7 +488,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
         {/* Bulk status bar (selection count + bulk verbs + "showing N of M") — the
             whole bulk workflow is Advanced (checkboxes are Advanced-only), so this bar
             is hidden in Basic. Start/Stop-all live in the header, unaffected. */}
-        {advanced && (
+        {advanced && agents.length > 0 && (
           <FleetStatusBar
             selectedCount={selected.size}
             verbs={bulkVerbs}

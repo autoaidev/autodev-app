@@ -2,8 +2,9 @@
  * Pure helpers behind the office agents table (and the card's status pill), kept
  * import-free so the node tests load them directly.
  *
- *   characterStatus — one status language for card + table: OFFLINE / SIGN IN /
- *                     NEEDS YOU / WORKING / LIVE, plus a sort rank (most urgent first).
+ *   characterStatus — the app's one status vocabulary (services/model STATE_LABEL)
+ *                     for card + table: Offline / Needs you (incl. sign-in) / Working /
+ *                     Idle (online, quiet), plus a sort rank (most urgent first).
  *   nextSort        — header click cycle: ascending → descending → back to the
  *                     default order (leader first, then pinned, then the rest).
  *   sortAgentRows   — stable sort by name / provider / status; ties fall back to
@@ -22,11 +23,11 @@ export interface CharacterStatus {
 }
 
 export function characterStatus(s: { online: boolean; needsYou: boolean; needsAuth: boolean; working: boolean }): CharacterStatus {
-  if (!s.online) return { key: 'offline', variant: 'neutral', label: 'OFFLINE', rank: 3 }
-  if (s.needsAuth) return { key: 'sign-in', variant: 'warn', label: 'SIGN IN', rank: 0 }
-  if (s.needsYou) return { key: 'needs-you', variant: 'warn', label: 'NEEDS YOU', rank: 0 }
-  if (s.working) return { key: 'working', variant: 'good', label: 'WORKING', rank: 1 }
-  return { key: 'live', variant: 'good', label: 'LIVE', rank: 2 }
+  if (!s.online) return { key: 'offline', variant: 'neutral', label: 'Offline', rank: 3 }
+  if (s.needsAuth) return { key: 'sign-in', variant: 'warn', label: 'Needs you', rank: 0 }
+  if (s.needsYou) return { key: 'needs-you', variant: 'warn', label: 'Needs you', rank: 0 }
+  if (s.working) return { key: 'working', variant: 'good', label: 'Working', rank: 1 }
+  return { key: 'live', variant: 'good', label: 'Idle', rank: 2 }
 }
 
 export type AgentSortKey = 'name' | 'provider' | 'status'

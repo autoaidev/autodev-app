@@ -82,27 +82,29 @@ export interface AgentState {
   authProvider?: string
 }
 
-/** Human, sentence-case label for each activity. */
-export const ACTIVITY_LABEL: Record<Activity, string> = {
+/**
+ * The ONE status vocabulary, used everywhere in the app (and matched by the web
+ * office): Working · Idle · Offline · Needs you — plus Stopped, only where a local
+ * loop really is stopped. Sentence case, UI font. The finer reason (re-auth, rate
+ * limit, stalled, timed out) lives in the colour, the tooltip and the attention
+ * sentence (attentionSummary), never in a second set of status words.
+ *   needs-auth / rate-limited / stalled → Needs you (the operator has to look)
+ *   crashed → Needs you while the loop lives; Stopped once it has exited
+ *             (see stateLabelForAgent)
+ * `Offline` belongs to office characters (agentTableModel.characterStatus).
+ */
+export const STATE_LABEL: Record<Activity, string> = {
   working: 'Working',
   idle: 'Idle',
   stopped: 'Stopped',
-  stalled: 'Stalled',
-  'needs-auth': 'Needs re-auth',
-  'rate-limited': 'Rate-limited',
-  crashed: 'Crashed'
+  stalled: 'Needs you',
+  'needs-auth': 'Needs you',
+  'rate-limited': 'Needs you',
+  crashed: 'Needs you'
 }
 
-/** Short uppercase STATE badge label (mono) used by the rail/table badges. */
-export const STATE_LABEL: Record<Activity, string> = {
-  working: 'WORKING',
-  idle: 'IDLE',
-  stopped: 'STOPPED',
-  stalled: 'STALLED',
-  'needs-auth': 'NEEDS AUTH',
-  'rate-limited': 'RATE LIMIT',
-  crashed: 'TIMED OUT'
-}
+/** Kept as an alias of STATE_LABEL so older call sites read the same words. */
+export const ACTIVITY_LABEL: Record<Activity, string> = STATE_LABEL
 
 /**
  * The broad TRIAGE set — states worth the operator's eye, whether the agent is
@@ -194,7 +196,7 @@ export function stateColor(a: Activity): string {
   return 'var(--tx-4)'
 }
 
-/** State-badge label (mono, uppercase) for a StatusPill — same data as STATE_LABEL. */
+/** State-badge label for a StatusPill — same data as STATE_LABEL. */
 export function stateLabel(a: Activity): string {
   return STATE_LABEL[a]
 }
@@ -267,7 +269,9 @@ export function describeExit(code?: number | null): string {
  * TIMED OUT — so the badge never disagrees with the exit reason shown elsewhere.
  */
 export function stateLabelForAgent(a: AgentState): string {
-  if (a.activity === 'crashed' && (a.exitCode === 130 || a.exitCode === 143))
+  // A crashed run whose loop has exited (or was interrupted/terminated) really is
+  // stopped; one whose loop is still alive is waiting on the operator.
+  if (a.activity === 'crashed' && (!a.running || a.exitCode === 130 || a.exitCode === 143))
     return STATE_LABEL.stopped
   return STATE_LABEL[a.activity]
 }
@@ -379,18 +383,9 @@ export function agentSlugId(a: AgentState): string {
  * in an attention state (the caller falls back to the normal state label).
  */
 export function attentionTitle(a: AgentState): string | null {
-  switch (a.activity) {
-    case 'needs-auth':
-      return 'NEEDS AUTH'
-    case 'rate-limited':
-      return 'RATE LIMIT'
-    case 'stalled':
-      return 'STALLED'
-    case 'crashed':
-      return a.exitCode === 130 || a.exitCode === 143 ? 'INTERRUPTED' : 'TIMED OUT'
-    default:
-      return null
-  }
+  // Same vocabulary as every other badge (STATE_LABEL); the reason is in
+  // attentionSummary.
+  return ATTENTION_STATES.has(a.activity) ? stateLabelForAgent(a) : null
 }
 
 /**

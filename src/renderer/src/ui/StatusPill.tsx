@@ -46,7 +46,8 @@ export interface StatusPillProps extends React.HTMLAttributes<HTMLSpanElement> {
   label: React.ReactNode
   /** show the leading state dot (default true) */
   dot?: boolean
-  /** monospace, letter-spaced uppercase state label (default true) */
+  /** monospace, letter-spaced label (default false — status words are sentence
+   *  case in the UI font, see services/model STATE_LABEL) */
   mono?: boolean
   /** compact (sm) vs default (md) sizing */
   size?: 'sm' | 'md'
@@ -63,7 +64,7 @@ export function StatusPill({
   variant,
   label,
   dot = true,
-  mono = true,
+  mono = false,
   size = 'md',
   live = false,
   className,

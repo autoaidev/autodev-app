@@ -43,9 +43,11 @@ function gridFor(showCheck: boolean, showModel: boolean, showElapsed: boolean): 
   // [checkbox] · AGENT · OFFICE · STATE · [MODEL] · CURRENT TASK · TASKS · [ELAPSED] · ACTION
   // The bulk-select checkbox is an expert workflow — dropped in Basic (Advanced only).
   const cols = showCheck ? ['14px'] : []
-  // STATE widened to 116px so the tint-pair pill (e.g. "NEEDS AUTH") never clips.
-  cols.push('180px', '112px', '116px')
-  if (showModel) cols.push('132px')
+  // AGENT / OFFICE / MODEL give up width down to a floor at the 900px minimum window,
+  // so the row actions (Start · Restart · Add task) never run off the right edge.
+  // STATE fits the longest sentence-case status pill ("Needs you").
+  cols.push('clamp(140px, 13vw, 180px)', 'clamp(72px, 8vw, 112px)', '104px')
+  if (showModel) cols.push('clamp(96px, 9.5vw, 132px)')
   cols.push('minmax(0,1fr)', '84px')
   if (showElapsed) cols.push('72px')
   // ACTION — widened to fit the explicit lifecycle cluster (Start/Stop + Restart)

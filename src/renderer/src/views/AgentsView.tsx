@@ -430,43 +430,12 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
                     AutoDev generate a whole team.
                   </div>
                   <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
-                    <button
-                      type="button"
-                      onClick={() => setNewAgentOpen(true)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        padding: '6px 14px',
-                        borderRadius: 'var(--r-button)',
-                        background: 'var(--accent)',
-                        border: '1px solid transparent',
-                        color: 'var(--tx-onaccent)',
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: 'var(--fs-meta)',
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}
-                    >
+                    <Button variant="primary" onClick={() => setNewAgentOpen(true)}>
                       New agent
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => appActions.newAgent()}
-                      style={{
-                        padding: '6px 14px',
-                        borderRadius: 'var(--r-button)',
-                        background: 'var(--bg-input)',
-                        border: '1px solid var(--bd-1)',
-                        color: 'var(--tx-2)',
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: 'var(--fs-meta)',
-                        fontWeight: 600,
-                        cursor: 'pointer'
-                      }}
-                    >
+                    </Button>
+                    <Button variant="secondary" onClick={() => appActions.newAgent()}>
                       Generate team…
-                    </button>
+                    </Button>
                   </div>
                   <button
                     type="button"

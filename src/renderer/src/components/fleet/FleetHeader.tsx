@@ -156,6 +156,9 @@ export function FleetHeader({
         <HeaderStat icon="check" value={closedToday} label="closed today" tone="good" />
       </div>
 
+      {/* No agents at all → no fleet-wide verbs (the empty state below offers the
+          way in); two inert buttons over an empty table read as broken. */}
+      {agentCount > 0 && (
       <div style={{ display: 'flex', alignItems: 'center', gap: 7, flex: 'none' }}>
         {/* ONE primary CTA per view — Start all idle is the accent-gradient hero;
             Stop all is demoted to ghost. */}
@@ -177,10 +180,19 @@ export function FleetHeader({
         >
           {busyAction === 'start' ? 'Starting…' : idleCount ? `Start all idle (${idleCount})` : 'Start all idle'}
         </Button>
-        <Button variant="ghost" size="sm" onClick={onStopAll} disabled={busy} aria-busy={busyAction === 'stop' || undefined}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onStopAll}
+          // Stays enabled with nothing local running: it also stops Office
+          // terminals (appActions.stopAll), which this view can't count.
+          disabled={busy}
+          aria-busy={busyAction === 'stop' || undefined}
+        >
           {busyAction === 'stop' ? 'Stopping…' : 'Stop all'}
         </Button>
       </div>
+      )}
     </div>
   )
 }

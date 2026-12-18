@@ -1,6 +1,6 @@
 import React from 'react'
 import { AgentAvatar, Button, Icon, ProviderChip, LeaderBadge } from '@renderer/ui'
-import { OfficeAgent, ChatMessage } from './officeTypes'
+import { OfficeAgent, ChatMessage, officeStatusWorking } from './officeTypes'
 import { ChatTab } from '@renderer/components/agent/ChatTab'
 import { AgentStream } from './AgentStream'
 
@@ -192,7 +192,7 @@ export function OfficeChat({
   const previewFor = (a: OfficeAgent): string =>
     // An offline character's server-side status is stale ("idle"), which contradicted
     // the "offline" in the pane header — offline wins unless there's a real preview.
-    previews.get(a.id) || (a.online ? (a.status && a.status.trim()) || 'Online' : 'Offline')
+    previews.get(a.id) || (a.online ? (a.status && a.status.trim()) || 'Idle' : 'Offline')
 
   return (
     <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
@@ -326,7 +326,7 @@ export function OfficeChat({
                   {selected.name}
                 </div>
                 <div style={{ fontSize: 'var(--fs-tiny)', color: selected.online ? 'var(--st-running)' : 'var(--tx-5)', marginTop: 2 }}>
-                  {selected.online ? 'online' : 'offline'}
+                  {!selected.online ? 'Offline' : officeStatusWorking(selected.status) ? 'Working' : 'Idle'}
                 </div>
               </div>
               {selected.provider && <ProviderChip provider={selected.provider} />}
