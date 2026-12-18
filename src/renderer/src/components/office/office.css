@@ -30,9 +30,29 @@
 }
 .ad-cta-wrap > svg { flex: none; }
 .ad-cc-foot > .ad-cta-wrap { flex: 1 1 0; max-width: max-content; }
-/* "not managed here" next to Watch only when there's room for both + the icons. */
-@container cc (max-width: 261px) {
+/* "not managed here" next to Watch only when there's room for both + the icons
+   (~290px of card content: the chip, Watch, pin and ⋯ on one line). */
+@container cc (max-width: 289px) {
   .ad-cta-elsewhere { display: none !important; }
+}
+
+/* Compact density (short windows, see ui/theme.css): the activity line moves up
+   into the meta row (provider · activity · status), one row less per card. */
+.ad-cc-act-inline { display: none; }
+@media (max-height: 880px) {
+  .ad-cc-act-row { display: none; }
+  .ad-cc-act-inline { display: block; flex: 1 1 0; min-width: 48px; overflow: hidden; }
+  .ad-cc-act-inline > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* Office rail card: in the compact density the "not managed here" hint shares the
+   button row instead of taking its own line. */
+.ad-oc-hint-inline { display: none; }
+@media (max-height: 880px) {
+  .ad-oc-hint-inline {
+    display: inline-flex; align-items: center; gap: 5px; flex: 1 1 calc(50% - 3px); min-width: 0;
+    font-size: var(--fs-tiny); color: var(--tx-dim); white-space: nowrap; overflow: hidden;
+  }
 }
 
 /* Secondary icon buttons (pin, settings, ⋯): a quiet hover so they read as live. */

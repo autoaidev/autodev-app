@@ -248,6 +248,64 @@ function CharacterCardView({
   }, [showAgo])
   const idleAgo = showAgo ? sinceLabel(lastActivity) : ''
 
+  // ACTIVITY LINE. When WORKING, an unmistakable animated indicator: three
+  // typing-style dots (the shared .ad-thinking motion, auto-stilled under
+  // prefers-reduced-motion) + a clear "Working…" / narration line in running green.
+  // When not working, the calm status line (idle / needs-you / raw office status).
+  // Offline shows only "not connected" (Basic drops it). On its own row normally; in
+  // the compact density it rides in the meta row instead (one row less per card).
+  const activity: React.ReactNode = working ? (
+    <div
+      title={workLine}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 7,
+        fontSize: 'var(--fs-desc)',
+        color: stateColor('working'),
+        fontWeight: 600,
+        minWidth: 0
+      }}
+    >
+      {/* three staggered dots — the "typing"/thinking indicator (reduced-motion
+          falls back to static dimmed dots, still clearly present). */}
+      <span className="ad-thinking" aria-hidden="true" style={{ flex: 'none', color: stateColor('working') }}>
+        <i /><i /><i />
+      </span>
+      <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        {workLine}
+      </span>
+      {/* screen-reader-only truth (the dots are aria-hidden). */}
+      <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+        working
+      </span>
+    </div>
+  ) : (
+    (connected || advanced) && (
+      <div
+        style={{
+          fontSize: 'var(--fs-desc)',
+          // Waiting-on-you → amber; online-but-quiet → calm grey (idle); offline
+          // → dim. A quiet online character no longer borrows the working green.
+          color: !connected
+            ? 'var(--tx-4)'
+            : needsYou
+              ? stateColor('needs-auth')
+              : 'var(--tx-4)',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis'
+        }}
+      >
+        {subtitle}
+        {idleAgo && (
+          // Dimmer + smaller than the idle label, so it reads as a quiet timestamp.
+          <span style={{ color: 'var(--tx-ghost)', fontSize: 'var(--fs-tiny)' }}> · {idleAgo}</span>
+        )}
+      </div>
+    )
+  )
+
   return (
     <div
       onClick={onSelect}
@@ -268,7 +326,7 @@ function CharacterCardView({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: 7,
+        gap: 'var(--gap-cc)',
         padding: 'var(--pad-card)',
         borderRadius: 'var(--r-card-lg)',
         // Lifted card (top-lit gradient + composite depth) that carries the PROVIDER
@@ -344,7 +402,7 @@ function CharacterCardView({
           model label (takes the slack, ellipsis) · StatusPill (right, flex:none).
           The two pills are pinned to opposite ends with the model between them, so
           they can never overlap regardless of card width. */}
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, rowGap: 5, minWidth: 0 }}>
+      <div className="ad-cc-meta" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, rowGap: 5, minWidth: 0 }}>
         {agent.provider && (() => {
           // WHICH DRIVER: show the EXACT provider id + its run mode (e.g.
           // "grok-acp · ACP loop" vs "grok-tui · TUI") so the real engine behind a
@@ -382,6 +440,7 @@ function CharacterCardView({
             {modelLabel}
           </span>
         )}
+        {activity && <div className="ad-cc-act-inline">{activity}</div>}
         <StatusPill
           variant={status.variant}
           label={status.label}
@@ -399,57 +458,7 @@ function CharacterCardView({
           green — visually distinct from the calm grey idle line, and never just a
           recolor. When not working, the calm status line (idle / needs-you / raw
           office status). Offline shows only "not connected" (Basic drops it). */}
-      {working ? (
-        <div
-          title={workLine}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 7,
-            fontSize: 'var(--fs-desc)',
-            color: stateColor('working'),
-            fontWeight: 600,
-            minWidth: 0
-          }}
-        >
-          {/* three staggered dots — the "typing"/thinking indicator (reduced-motion
-              falls back to static dimmed dots, still clearly present). */}
-          <span className="ad-thinking" aria-hidden="true" style={{ flex: 'none', color: stateColor('working') }}>
-            <i /><i /><i />
-          </span>
-          <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {workLine}
-          </span>
-          {/* screen-reader-only truth (the dots are aria-hidden). */}
-          <span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
-            working
-          </span>
-        </div>
-      ) : (
-        (connected || advanced) && (
-          <div
-            style={{
-              fontSize: 'var(--fs-desc)',
-              // Waiting-on-you → amber; online-but-quiet → calm grey (idle); offline
-              // → dim. A quiet online character no longer borrows the working green.
-              color: !connected
-                ? 'var(--tx-4)'
-                : needsYou
-                  ? stateColor('needs-auth')
-                  : 'var(--tx-4)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
-            {subtitle}
-            {idleAgo && (
-              // Dimmer + smaller than the idle label, so it reads as a quiet timestamp.
-              <span style={{ color: 'var(--tx-ghost)', fontSize: 'var(--fs-tiny)' }}> · {idleAgo}</span>
-            )}
-          </div>
-        )
-      )}
+      {activity && <div className="ad-cc-act-row" style={{ minWidth: 0 }}>{activity}</div>}
 
       {/* GROK SIGN-IN hint (item 2) — a provider-aware 🔑 affordance for a grok
           character whose loop paused for re-auth. Opens the interactive sign-in
@@ -463,6 +472,7 @@ function CharacterCardView({
           with the calm "idle · Nm ago" line, so it's hidden unless work is live. */}
       {working && latestEvent && latestEvent.trim() && (
         <div
+          className="ad-compact-hide"
           title={latestEvent}
           style={{
             fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)', fontFamily: 'var(--font-mono)',
@@ -485,7 +495,7 @@ function CharacterCardView({
           flexWrap: 'wrap',
           gap: 6,
           marginTop: 'auto',
-          paddingTop: 10,
+          paddingTop: 'var(--pad-cc-foot)',
           borderTop: '1px solid var(--bd-2)',
           minWidth: 0
         }}

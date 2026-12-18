@@ -176,7 +176,7 @@ function TodoSection({ agent, todo }: { agent: AgentState; todo: AgentTasks }): 
   const attention = attentionSummary(agent) // null unless attention (or a root-lock-busy stop)
 
   return (
-    <div style={{ padding: '18px 20px 14px', borderBottom: '1px solid var(--bd-card)' }}>
+    <div style={{ padding: 'var(--pad-panel)', borderBottom: '1px solid var(--bd-card)' }}>
       <SectionLabel
         right={
           <>
@@ -308,7 +308,7 @@ function SessionSection({ agent, onWatch }: { agent: AgentState; onWatch: () => 
   }, [agent.path])
 
   return (
-    <div style={{ padding: '18px 20px', borderBottom: '1px solid var(--bd-card)' }}>
+    <div style={{ padding: 'var(--pad-panel)', borderBottom: '1px solid var(--bd-card)' }}>
       <SectionLabel right={<LinkBtn onClick={() => navigate('sessions')}>All sessions</LinkBtn>}>Session</SectionLabel>
       {session === undefined && <div style={{ color: 'var(--tx-5)', fontSize: 'var(--fs-meta)' }}>Loading…</div>}
       {session === null && (
@@ -456,7 +456,7 @@ function SetupSection({ agent, configRev, onEditSetup, onEditMcp }: { agent: Age
           : null
 
   return (
-    <div style={{ padding: '18px 20px' }}>
+    <div style={{ padding: 'var(--pad-panel)' }}>
       <SectionLabel right={<LinkBtn onClick={onEditSetup}>Edit…</LinkBtn>}>Setup</SectionLabel>
       {/* One hairline card grouping every setup fact — provider/model/office/mcp/files
           read as a single scannable panel (16px rim, interior dividers) rather than a

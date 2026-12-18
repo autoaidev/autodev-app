@@ -715,7 +715,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
           the primary funnel (left, takes the slack) and a persistent context rail
           (right: office target · existing-project shortcut) that stacks under the funnel
           on a narrow window (flex-wrap) — R2b. */}
-      <div style={{ width: '100%', maxWidth: 1040, padding: '28px 32px' }}>
+      <div style={{ width: '100%', maxWidth: 1040, padding: 'var(--pad-page-y) var(--pad-page-x)' }}>
         <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-page-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>
           <Icon name="sparkle" size={17} color="var(--accent)" />Make app
         </h2>

@@ -114,7 +114,7 @@ export function Modal({
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            padding: '16px 20px 14px',
+            padding: 'var(--pad-modal-y) var(--pad-modal-x) calc(var(--pad-modal-y) - 2px)',
             borderBottom: '1px solid var(--bd-2)',
             flexShrink: 0
           }}
@@ -177,7 +177,7 @@ export function Modal({
         </div>
       )}
 
-      <div style={{ padding: '16px 20px', overflow: 'auto', flex: 1, minHeight: 0 }}>{children}</div>
+      <div style={{ padding: 'var(--pad-modal-y) var(--pad-modal-x)', overflow: 'auto', flex: 1, minHeight: 0 }}>{children}</div>
 
       {footer && (
         <div
@@ -185,7 +185,7 @@ export function Modal({
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            padding: '14px 20px',
+            padding: 'calc(var(--pad-modal-y) - 2px) var(--pad-modal-x)',
             borderTop: '1px solid var(--bd-2)',
             // Footer sits on a faintly recessed band so the right-aligned actions
             // read as a distinct action zone under the content.

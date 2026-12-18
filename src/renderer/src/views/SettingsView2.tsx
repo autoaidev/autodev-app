@@ -884,7 +884,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             {/* Advanced mode has been permanently ON since 0.3.63 (the Basic surface was
                 retired — services/advancedMode). The old switch here was a no-op that
                 claimed "Off by default"; say what is actually true instead. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderBottom: 'none' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderBottom: 'none' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>Advanced mode</div>
                 <div style={S.rowDesc}>
@@ -899,7 +899,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             </div>
 
             {/* Appearance — System / Dark / Light. Default System follows the OS. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>Appearance</div>
                 <div style={S.rowDesc}>
@@ -939,7 +939,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 seeds new agents (same app-preference mechanism as default models).
                 The CLI reads `cozempicAutoInit` from each agent's settings at loop
                 start and only acts for Claude agents with cozempic on PATH. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>
                   Cozempic long-session guard (optional)
@@ -1008,7 +1008,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             {/* Always-open sessions — keep a grok agent's warm session alive across
                 loop restarts via the CLI leader+keepalive daemon. Default ON. When
                 off, the CLI's default no-leader behavior. Only affects grok agents. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>
                   Always-open sessions
@@ -1080,7 +1080,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 on, so skills assigned to them in Pixel Office are delivered automatically
                 (written to `.claude/skills/<slug>/SKILL.md`). A UI seed only — existing
                 agents are untouched. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>
                   Enable skill sync from Pixel Office by default
@@ -1151,7 +1151,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 the app launches/operates start with the CLI's `mcpUpdateEnabled` gate
                 on, so MCP servers pushed to them in Pixel Office are applied
                 automatically. A UI seed only — existing agents are untouched. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>
                   Enable MCP sync from Pixel Office by default
@@ -1223,7 +1223,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 the CLI starts a fresh session every N turns (only while the loop is
                 resuming, which is the default). A UI seed only — existing agents are
                 unaffected. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>
                   Reset session every N turns (optional)
@@ -1307,7 +1307,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             {/* Desktop notifications — off by default. When on, the main process
                 only toasts for agent exceptions (needs re-auth / crashed /
                 rate-limited); routine progress stays in-app. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>
                   Desktop notifications
@@ -1378,7 +1378,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 the registry can't be safely touched. Installs/uninstalls HKCU
                 context-menu entries; stays in sync with the tray checkbox. */}
             {shellIntegWin && (
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderTop: '1px solid var(--bd-2)' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={S.rowLabel}>
                     Windows: &ldquo;Open as AutoDev agent&rdquo; right-click menu
@@ -1568,7 +1568,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
               return (
                 <>
                   {/* RUNNER */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '0 0 14px', borderBottom: '1px solid var(--bd-2)' }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '0 0 var(--pad-set-row)', borderBottom: '1px solid var(--bd-2)' }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={S.rowLabel}>
                         Runner
@@ -1637,7 +1637,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   </div>
 
                   {/* MODEL for the chosen runner */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0', borderBottom: '1px solid var(--bd-2)' }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderBottom: '1px solid var(--bd-2)' }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={S.rowLabel}>
                         Model{fam ? ` for ${famLabel}` : ''}
@@ -2025,7 +2025,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             <WorkspaceFolderRow />
             {/* REAL tracked workspaces from listAgents() — each is a folder on disk
                 you added. Replaces the former single fabricated root. */}
-            <div style={{ padding: '14px 0', borderBottom: '1px solid var(--bd-2)' }}>
+            <div style={{ padding: 'var(--pad-set-row) 0', borderBottom: '1px solid var(--bd-2)' }}>
               <div style={S.rowLabel}>Agent workspaces</div>
               <div style={S.rowDesc}>
                 Every agent folder the app is tracking right now — office agents and the ones you added on the Agents tab.
@@ -2239,7 +2239,7 @@ function LogsRow(): JSX.Element {
     }
   }
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '14px 0' }}>
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0' }}>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={S.rowLabel}>Logs</div>
         <div style={S.rowDesc}>
@@ -2274,7 +2274,7 @@ function SettingRow(props: {
         display: 'flex',
         alignItems: 'center',
         gap: 18,
-        padding: '14px 0',
+        padding: 'var(--pad-set-row) 0',
         borderBottom: props.last ? 'none' : '1px solid var(--bd-2)'
       }}
     >
@@ -2678,7 +2678,7 @@ function WorkspaceFolderRow(): JSX.Element {
     <div
       ref={rowRef}
       style={{
-        padding: '14px 0', borderBottom: '1px solid var(--bd-2)',
+        padding: 'var(--pad-set-row) 0', borderBottom: '1px solid var(--bd-2)',
         // brief highlight when another screen sent the user here
         boxShadow: flash ? '0 0 0 2px var(--accent)' : 'none', borderRadius: flash ? 6 : 0,
         transition: 'box-shadow .3s ease'
@@ -2910,7 +2910,7 @@ const S: Record<string, React.CSSProperties> = {
     width: 208,
     flexShrink: 0,
     borderRight: '1px solid var(--bd-nav)',
-    padding: '16px 10px',
+    padding: 'calc(var(--pad-page-y) - 6px) 10px',
     display: 'flex',
     flexDirection: 'column',
     background: 'var(--bg-0)'
@@ -2958,7 +2958,7 @@ const S: Record<string, React.CSSProperties> = {
     flex: 1,
     minWidth: 0,
     overflow: 'auto',
-    padding: '22px 26px'
+    padding: 'var(--pad-page-y) var(--pad-page-x)'
   },
   inner: { maxWidth: 660 },
   sectionTitle: {
@@ -3015,7 +3015,7 @@ const S: Record<string, React.CSSProperties> = {
     background: 'var(--bg-panel)',
     border: '1px solid var(--bd-nav)',
     borderRadius: 9,
-    padding: '15px 16px'
+    padding: 'var(--pad-card) var(--pad-card)'
   },
   cardHead: {
     display: 'flex',

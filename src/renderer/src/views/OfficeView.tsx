@@ -1354,7 +1354,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           minHeight: 0
         }}
       >
-        <div style={{ padding: '15px 15px 12px', borderBottom: '1px solid var(--bd-2)' }}>
+        <div style={{ padding: 'var(--pad-rail-head)', borderBottom: '1px solid var(--bd-2)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ flex: 1, fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>Offices</div>
             <Button variant="primary" size="sm" onClick={() => setShowNewOffice((s) => !s)} title="Create a new office">
@@ -1466,7 +1466,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           )}
         </div>
 
-        <div style={{ flex: 1, overflow: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
+        <div style={{ flex: 1, overflow: 'auto', padding: 'var(--pad-rail)', display: 'flex', flexDirection: 'column', gap: 'var(--gap-rail)', minHeight: 0 }}>
           {boxErr && (
             <div role="alert" style={{ padding: '9px 11px', background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', borderRadius: 'var(--r-card)', color: 'var(--st-error-bright)', fontSize: 'var(--fs-meta)' }}>
               {localizeHint(boxErr)}
@@ -1576,13 +1576,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             {/* header — WRAPS on a narrow window: the action cluster (right) drops to
                 its own right-aligned line instead of squeezing the office name to
                 "E2…" and stacking "2 charact · 0 connected" over three lines. */}
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, rowGap: 8, padding: '13px 18px', borderBottom: '1px solid var(--bd-2)' }}>
-              <div style={{ minWidth: 120, maxWidth: '100%', flex: '0 1 auto' }}>
-                <div title={selectedGroup.name} style={{ fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--gap-head)', rowGap: 6, padding: 'var(--pad-head-y) var(--pad-x)', borderBottom: '1px solid var(--bd-2)' }}>
+              {/* Name and counts on ONE line (the counts used to be a second line that
+                  made the whole header taller); the name truncates first. */}
+              <div style={{ minWidth: 120, maxWidth: '100%', flex: '0 1 auto', display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                <div title={selectedGroup.name} style={{ minWidth: 0, fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {selectedGroup.name}
                 </div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', marginTop: 2, whiteSpace: 'nowrap' }}>
-                  {total} character{total === 1 ? '' : 's'} · {online} connected
+                <div title={`${total} character${total === 1 ? '' : 's'} · ${online} connected`} style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>
+                  {online}/{total} connected
                 </div>
               </div>
               {/* Team | Room sub-view toggle — Room is the unified all-character stream */}
@@ -1641,8 +1643,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   ))}
                 </div>
               )}
-              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              <OfficeLeaderPicker group={selectedGroup} />
+              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 'var(--gap-head)', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               {steerToast && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-desc)', color: steerToast === 'delivered' ? 'var(--st-running)' : steerToast === 'queued as a task' ? 'var(--tx-3)' : 'var(--st-error)', whiteSpace: 'nowrap' }}>
                   {steerToast === 'delivered' && <Icon name="bolt" size={11} />}{steerToast}
@@ -1695,13 +1696,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   disabled={removingOffice === selectedGroup.slug}
                   onClick={() => removeOffice(selectedGroup)}
                   title="Stop all characters and delete their local scratch workspaces for this office"
+                  aria-label="Remove office"
                 >
-                  <Icon name="trash" size={11} /> {removingOffice === selectedGroup.slug ? 'Removing…' : 'Remove office'}
+                  <Icon name="trash" size={11} /> <span className="ad-compact-hide">{removingOffice === selectedGroup.slug ? 'Removing…' : 'Remove office'}</span>
                 </Button>
               )}
               </div>
             </div>
 
+            {/* ONE wrapping strip under the header: where the agent folders go, the
+                team leader, and the team toolbar share it (they used to be three
+                stacked rows); on a narrow window the parts wrap instead of clipping. */}
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 12px', padding: 'var(--pad-row-y) var(--pad-x) 0', minWidth: 0 }}>
             {/* Where this office's agent folders are / will be created (+ free space),
                 shown BEFORE Connect/Spawn creates them, with a link to change it. */}
             <OfficeTargetLine
@@ -1711,6 +1717,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               error={isWorkspaceFolderError(actionErr) ? actionErr : ''}
               onOpenSettings={() => actions.navigate('settings')}
             />
+            <OfficeLeaderPicker group={selectedGroup} />
 
             {/* Team leader for ⚡ Connect / Spawn — shown while there's someone left to
                 start (or a note from the last start). An existing leader is shown, never
@@ -1725,10 +1732,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 : raw
               // Older office server without leaders: show only a pending note, no switch.
               if ((leaderUnsupported || selectedGroup.leaderSupported === false) && !lead) {
-                return note ? <div role="status" style={{ padding: '8px 18px 0', fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)' }}>{note.text}</div> : null
+                return note ? <div role="status" style={{ flex: '1 1 260px', fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)' }}>{note.text}</div> : null
               }
               return (
-                <div style={{ padding: '8px 18px 0' }}>
+                <div style={{ flex: '0 1 auto', minWidth: 0 }}>
                   <LeaderToggle
                     compact
                     checked={defaultWithLeader({ explicit: leaderChoices[selectedGroup.slug], officePref: selectedGroup.withLeader, teamSize: total })}
@@ -1744,14 +1751,6 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               )
             })()}
 
-            {/* Hosted office followed a roster change by itself — e.g. the team leader
-                added a character (auto-started here) or removed one (stopped here). */}
-            {hostedNotes[selectedGroup.slug] && (
-              <div role="status" style={{ padding: '8px 18px 0', fontSize: 'var(--fs-meta)', lineHeight: 1.45, color: hostedNotes[selectedGroup.slug].tone === 'warn' ? 'var(--st-needsyou)' : 'var(--st-running)' }}>
-                {hostedNotes[selectedGroup.slug].text}
-              </div>
-            )}
-
             {/* team management toolbar — bulk-select + the two single-office actions
                 (Add one character, Set model across the selection). A Team-view concern. */}
             <div
@@ -1759,7 +1758,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 display: officeTab === 'team' && listMode ? 'flex' : 'none',
                 alignItems: 'center',
                 gap: 10,
-                padding: '10px 18px 0',
+                flex: '1 1 auto',
                 flexWrap: 'wrap'
               }}
             >
@@ -1815,6 +1814,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 <Icon name="plus" size={11} /> Add character
               </Button>
             </div>
+            </div>
+
+            {/* Hosted office followed a roster change by itself — e.g. the team leader
+                added a character (auto-started here) or removed one (stopped here). */}
+            {hostedNotes[selectedGroup.slug] && (
+              <div role="status" style={{ padding: 'var(--pad-row-y) var(--pad-x) 0', fontSize: 'var(--fs-meta)', lineHeight: 1.45, color: hostedNotes[selectedGroup.slug].tone === 'warn' ? 'var(--st-needsyou)' : 'var(--st-running)' }}>
+                {hostedNotes[selectedGroup.slug].text}
+              </div>
+            )}
+
 
             {/* character grid — a Team-view concern (hidden in the Room stream). Not
                 mounted at all in Table mode: cards hold no state of their own (focus,
@@ -1829,11 +1838,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 // Fluid columns (was a fixed 4): at ~1024px a quarter-width card was too
                 // narrow, so 212px is the floor; 4-up stays at 1440.
                 gridTemplateColumns: 'repeat(auto-fill, minmax(212px, 1fr))',
-                gap: 16,
-                padding: '12px 18px',
+                gap: 'var(--gap-grid)',
+                padding: 'var(--pad-grid-y) var(--pad-x)',
+                marginTop: 'var(--pad-row-y)',
                 borderBottom: '1px solid var(--bd-2)',
+                // The dragged height; on a short window the grid gives way (scrolls) so
+                // the lower pane keeps its --office-lower-min (see below).
                 maxHeight: gridH,
-                flex: 'none',
+                flex: '0 1 auto',
+                minHeight: 0,
                 overflow: 'auto',
                 // Reserve the scrollbar's space up front: the cards are size containers
                 // (their footer copy adapts to the card width), so a scrollbar that came
@@ -1893,7 +1906,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 selected={bulkSelected}
                 onToggleSelect={toggleBulk}
                 onSelectAll={(all) => setBulkSelected(all ? new Set(selectedGroup.agents.map((a) => a.id)) : new Set())}
-                style={{ maxHeight: gridH, flex: 'none', borderBottom: '1px solid var(--bd-2)', paddingBottom: 4 }}
+                style={{ maxHeight: gridH, flex: '0 1 auto', minHeight: 0, borderBottom: '1px solid var(--bd-2)', paddingBottom: 4 }}
               />
             )}
 
@@ -1913,7 +1926,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             {/* lower area: TEAM (focused stream / live terminals) or the unified ROOM.
                 The Team container is kept MOUNTED (display-toggled) so switching to the
                 Room tab never unmounts — and SIGKILLs — a live Operate PTY. */}
-            <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+            {/* minHeight: the card grid / table above shrinks first, so the stream or
+                terminal keeps a usable height on a short window. */}
+            <div style={{ flex: 1, display: 'flex', minHeight: 'var(--office-lower-min)' }}>
               {/* Team CARDS lower area — focused stream / live Operate terminals. Kept
                   MOUNTED (display-toggled) in Chat mode too so switching layouts never
                   unmounts — and SIGKILLs — a live Operate PTY. */}

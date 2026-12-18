@@ -92,14 +92,14 @@
 /* ---- transcript pane ---- */
 .sv-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg-0); }
 .sv-pane-head {
-  padding: 12px 18px; border-bottom: 1px solid var(--bd-2);
+  padding: calc(var(--pad-head-y) - 1px) var(--pad-x); border-bottom: 1px solid var(--bd-2);
   display: flex; align-items: flex-start; gap: 10px;
 }
 .sv-pane-title { display: flex; align-items: center; gap: 9px; }
 .sv-pane-title h2 { margin: 0; font-size: var(--fs-session-title); font-weight: 700; color: var(--tx-hi); letter-spacing: var(--ls-tight); }
 .sv-pane-sub { margin-top: 4px; font-family: var(--font-mono); font-size: var(--fs-tiny); color: var(--tx-dim); }
 
-.sv-transcript { flex: 1; overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.sv-transcript { flex: 1; overflow: auto; padding: calc(var(--pad-grid-y) + 4px) var(--pad-x); display: flex; flex-direction: column; gap: 12px; }
 
 /* chat bubble */
 .sv-msg { display: flex; gap: 9px; max-width: 82%; }

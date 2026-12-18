@@ -307,7 +307,7 @@ function AgentDetailView({
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--grad-stage)' }}>
       {/* header — the center pane's titled cap (agent name), on a lifted band with a
           strong seam so the stage announces itself as the primary work surface */}
-      <div style={{ padding: '14px 18px 12px', background: 'var(--bg-detail-cap)', borderBottom: '1px solid var(--bd-seam)', overflow: 'hidden' }}>
+      <div style={{ padding: 'calc(var(--pad-head-y) + 1px) var(--pad-x) calc(var(--pad-head-y) - 1px)', background: 'var(--bg-detail-cap)', borderBottom: '1px solid var(--bd-seam)', overflow: 'hidden' }}>
         {/* min-width:0 lets the name column shrink+ellipsis; flexWrap lets the button
             cluster drop to a second line on a narrow window rather than overflowing and
             propagating a window-wide horizontal scrollbar. */}

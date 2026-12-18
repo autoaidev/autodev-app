@@ -72,7 +72,7 @@ function PathText({ path, canOpen }: { path: string; canOpen: boolean }): React.
 }
 
 /**
- * Office header strip: "Agents will be created in <dir> · 182 GB free" (or "Agent
+ * Office header strip item: "Agents will be created in <dir> · 182 GB free" (or "Agent
  * folders are in …" once the office folder exists) + an on-demand Office size chip +
  * "Change in Settings". Re-reads whenever the office, visibility or `refreshKey`
  * changes (e.g. after a spawn).
@@ -112,7 +112,7 @@ export function OfficeTargetLine({
   const t = target && target.slug === slug ? target : null
   if (error) {
     return (
-      <div role="alert" style={{ padding: '8px 18px 0', fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)', lineHeight: 1.45 }}>
+      <div role="alert" style={{ flex: '1 1 100%', fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)', lineHeight: 1.45 }}>
         <Icon name="warn" size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />
         {localizeHint(error)}{' '}
         <ChangeFolderLink onNavigate={onOpenSettings} strong />
@@ -127,13 +127,18 @@ export function OfficeTargetLine({
     <div
       style={{
         display: 'flex', alignItems: 'center', gap: 8, rowGap: 4, flexWrap: 'wrap', minWidth: 0,
-        padding: '8px 18px 0', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)'
+        // A flex item of the office's strip under the header (OfficeView), which owns
+        // the padding; it shares that line with the leader and team toolbar.
+        flex: '1 1 320px', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)'
       }}
     >
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '1 1 260px' }}>
+      {/* One line; never narrower than label + a readable path + free space, so on a
+          tight row the "Change" link wraps below instead of being overlapped. */}
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 'min-content', flex: '1 1 260px' }}>
         <Icon name="folder" size={11} style={{ flex: 'none' }} />
         <span style={{ flex: 'none', whiteSpace: 'nowrap' }}>{t.exists ? 'Agent folders are in' : 'Agents will be created in'}</span>
-        <PathText path={t.dir} canOpen={t.exists} />
+        {/* Never squeezed to nothing on a narrow window: the folder name stays readable. */}
+        <span style={{ display: 'inline-flex', minWidth: 96, flex: '1 1 96px', overflow: 'hidden', contain: 'inline-size' }}><PathText path={t.dir} canOpen={t.exists} /></span>
         <FreeSpaceText space={t.space} />
       </span>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flex: 'none' }}>

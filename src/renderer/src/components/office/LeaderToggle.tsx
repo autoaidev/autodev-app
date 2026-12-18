@@ -43,7 +43,7 @@ export function LeaderToggle({
         <span title={LEADER_HELP}>
           <span aria-hidden style={{ color: 'var(--leader)' }}>★</span> <strong>{keptName}</strong> {leadVerb}
         </span>
-        <span style={{ color: 'var(--tx-dim)' }}> · {LEADER_HELP}</span>
+        <span className="ad-compact-hide" style={{ color: 'var(--tx-dim)' }}> · {LEADER_HELP}</span>
         {noteEl}
       </div>
     )
@@ -56,6 +56,7 @@ export function LeaderToggle({
         role="switch"
         aria-checked={checked}
         aria-label="Include a team leader"
+        title={LEADER_HELP}
         disabled={disabled}
         onClick={() => onChange(!checked)}
         style={{
@@ -98,7 +99,7 @@ export function LeaderToggle({
         </span>
         <span style={{ fontSize: fs, fontWeight: 600, color: 'var(--tx-2)' }}>Include a team leader</span>
       </button>
-      <div style={{ fontSize: fs, color: 'var(--tx-dim)', marginTop: 2, paddingLeft: 43, lineHeight: 1.45 }}>{LEADER_HELP}</div>
+      <div className="ad-compact-hide" style={{ fontSize: fs, color: 'var(--tx-dim)', marginTop: 2, paddingLeft: 43, lineHeight: 1.45 }}>{LEADER_HELP}</div>
       {noteEl && <div style={{ paddingLeft: 43 }}>{noteEl}</div>}
     </div>
   )

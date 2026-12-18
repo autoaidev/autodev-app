@@ -85,7 +85,7 @@ export function OfficeCard({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: 9,
+        gap: 'var(--gap-oc)',
         padding: 'var(--pad-card)',
         borderRadius: 'var(--r-card)',
         // Lifted card (top-lit gradient + composite depth) so the office reads as a
@@ -125,6 +125,7 @@ export function OfficeCard({
           another machine). */}
       {liveElsewhere && (
         <div
+          className="ad-compact-hide"
           title="Online, but not managed from this app — watch-only here"
           style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}
         >
@@ -134,7 +135,7 @@ export function OfficeCard({
 
       {/* per-character segment ticks — Advanced only (the LIVE count conveys it) */}
       {advanced && (
-        <div style={{ display: 'flex', gap: 3 }} aria-hidden>
+        <div className="ad-compact-hide" style={{ display: 'flex', gap: 3 }} aria-hidden>
           {group.agents.map((a) => {
             const working = !!workingIds?.has(a.id)
             const state = tickFor(a)
@@ -168,7 +169,13 @@ export function OfficeCard({
           a lone button grows to fill the row, two split it 50/50, and a third
           ("Open map" in Advanced) wraps to a second line instead of being clipped.
           minWidth:0 lets each button's label shrink rather than push past the card. */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+        {/* Compact density: the "not managed here" hint shares the button row. */}
+        {liveElsewhere && (
+          <div className="ad-oc-hint-inline" title="Online, but not managed from this app — watch-only here">
+            <Icon name="external" size={10} /> not managed here
+          </div>
+        )}
         {/* Stop + Spawn operate on loops running on THIS machine. When the office is
             online but not managed from this app (liveElsewhere), it's watch-only here
             — hide both so you can't try to stop or double-spawn an office this app
