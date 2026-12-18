@@ -15,6 +15,7 @@ import {
   ATTENTION_STATES,
   isAttention,
   isError,
+  STATE_LABEL,
   type Activity,
   type AgentState
 } from '../src/renderer/src/services/model.ts'
@@ -61,4 +62,12 @@ test('a crashed agent still triages (float/summary) and reads as an error, just 
   assert.equal(isAttention(crashed), true) // still floats to the top / not dimmed
   assert.equal(isError(crashed), true) // red error affordance
   assert.equal(needsUserAttention(crashed), false) // but not the amber "need you"
+})
+
+test('the "Needs you" label is used exactly for the agents the count includes', () => {
+  for (const a of Object.keys(STATE_LABEL) as Activity[]) {
+    assert.equal(STATE_LABEL[a] === 'Needs you', NEEDS_YOU_STATES.has(a), a)
+  }
+  assert.equal(STATE_LABEL.crashed, 'Failed')
+  assert.equal(STATE_LABEL.stalled, 'Failed')
 })

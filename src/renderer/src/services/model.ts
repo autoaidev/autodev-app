@@ -88,19 +88,20 @@ export interface AgentState {
  * loop really is stopped. Sentence case, UI font. The finer reason (re-auth, rate
  * limit, stalled, timed out) lives in the colour, the tooltip and the attention
  * sentence (attentionSummary), never in a second set of status words.
- *   needs-auth / rate-limited / stalled → Needs you (the operator has to look)
- *   crashed → Needs you while the loop lives; Stopped once it has exited
- *             (see stateLabelForAgent)
+ *   needs-auth / rate-limited → Needs you (only the user can unblock it; the
+ *             same set as NEEDS_YOU_STATES, so the "N need you" count matches)
+ *   stalled / crashed → Failed while the loop lives (it offers Retry); a crashed
+ *             loop that has exited reads Stopped (see stateLabelForAgent)
  * `Offline` belongs to office characters (agentTableModel.characterStatus).
  */
 export const STATE_LABEL: Record<Activity, string> = {
   working: 'Working',
   idle: 'Idle',
   stopped: 'Stopped',
-  stalled: 'Needs you',
+  stalled: 'Failed',
   'needs-auth': 'Needs you',
   'rate-limited': 'Needs you',
-  crashed: 'Needs you'
+  crashed: 'Failed'
 }
 
 /** Kept as an alias of STATE_LABEL so older call sites read the same words. */
@@ -270,7 +271,7 @@ export function describeExit(code?: number | null): string {
  */
 export function stateLabelForAgent(a: AgentState): string {
   // A crashed run whose loop has exited (or was interrupted/terminated) really is
-  // stopped; one whose loop is still alive is waiting on the operator.
+  // stopped; one whose loop is still alive has failed and offers Retry.
   if (a.activity === 'crashed' && (!a.running || a.exitCode === 130 || a.exitCode === 143))
     return STATE_LABEL.stopped
   return STATE_LABEL[a.activity]
