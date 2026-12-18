@@ -82,3 +82,35 @@ test('no local signal → none', () => {
   const loc = classifyOfficeLocality(group('a'), tracked(), owners({}))
   assert.deepEqual(loc, { kind: 'none' })
 })
+
+// ── reported host (CLI → office → app): offline offices of another account here ──
+const reported = (m: Record<string, { user: string; sameUser: boolean }>, ...ids: string[]) =>
+  ({ agents: ids.map((id) => ({ id, slug: id, machineHere: m[id] }) as OfficeAgent) })
+
+test('offline, last ran here under another account → foreign (no live loop needed)', () => {
+  const loc = classifyOfficeLocality(reported({ a: { user: 'chunkfs', sameUser: false } }, 'a', 'b'), tracked(), owners({}))
+  assert.deepEqual(loc, { kind: 'foreign', user: 'chunkfs' })
+})
+
+test('offline, last ran here under this account → current', () => {
+  const loc = classifyOfficeLocality(reported({ a: { user: 'mwdev', sameUser: true } }, 'a'), tracked(), owners({}))
+  assert.deepEqual(loc, { kind: 'current' })
+})
+
+test('no report (old CLI / other computer) → unchanged: none', () => {
+  assert.deepEqual(classifyOfficeLocality(reported({}, 'a'), tracked(), owners({})), { kind: 'none' })
+})
+
+test('live and reported agree: foreign live loop + matching report → foreign, live owner named', () => {
+  const loc = classifyOfficeLocality(
+    reported({ a: { user: 'chunkfs', sameUser: false } }, 'a'),
+    tracked(),
+    owners({ a: { ownerUid: 1001, ownerUser: 'chunkfs', foreign: true } })
+  )
+  assert.deepEqual(loc, { kind: 'foreign', user: 'chunkfs' })
+})
+
+test('a tracked current-account workspace beats a stale other-account report', () => {
+  const loc = classifyOfficeLocality(reported({ a: { user: 'chunkfs', sameUser: false } }, 'a'), tracked('a'), owners({}))
+  assert.deepEqual(loc, { kind: 'current' })
+})

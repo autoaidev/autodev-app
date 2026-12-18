@@ -470,13 +470,15 @@ const api = {
   // to subscribe to via the `agent:log` stream.
   officeSpawnOffice: (
     officeSlug: string,
-    overrides?: Array<{ agentId: string; provider?: string }>
+    overrides?: Array<{ agentId: string; provider?: string }>,
+    /** wholeOfficeOffline: refuse unless EVERY character is offline ("Run it here anyway"). */
+    opts?: { wholeOfficeOffline?: boolean }
   ): Promise<
     { ok: true; agents: Array<{ agentId: string; agentSlug: string; name: string; path: string; provider: string; officeSlug: string }>
       /** `refused` = not started because the user has that folder's conversation open. */
       skipped?: Array<{ agentId: string; name: string; reason: string; refused?: true }> }
     | { error: string; online?: string[]; onlineIds?: string[] }
-  > => ipcRenderer.invoke('office:spawnOffice', officeSlug, overrides),
+  > => ipcRenderer.invoke('office:spawnOffice', officeSlug, overrides, opts),
   officeStopOffice: (officeSlug: string): Promise<{ ok: true; stopped: number } | { error: string }> =>
     ipcRenderer.invoke('office:stopOffice', officeSlug),
   // Destructive counterpart to stopOffice: stop THEN delete every local scratch

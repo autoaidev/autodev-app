@@ -65,3 +65,28 @@ export function spawnOutcome(r: SpawnReply, selectedIds: readonly string[]):
   const who = r.online && r.online.length ? ` (online: ${r.online.join(', ')})` : ''
   return { kind: 'error', message: r.error + who }
 }
+
+/**
+ * "Run it here anyway" for an office whose characters last ran on this computer
+ * under ANOTHER OS account. The machine match can be wrong (cloned VMs, containers
+ * sharing /etc/machine-id, Windows clones, a sudo run), so the user may override it —
+ * but never while any character is live: that would start a second copy of an office
+ * that is running under the other account right now. Returns why it is refused, or
+ * null when it may be offered.
+ */
+export function runHereAnywayBlock(agents: readonly { online: boolean; name?: string }[], owner: string): string | null {
+  const live = agents.filter((a) => a.online)
+  if (!live.length) return null
+  const who = live.map((a) => a.name).filter(Boolean).slice(0, 3).join(', ')
+  return `It is running right now${who ? ` (${who})` : ''}, most likely under the ${owner} account. Stop it there first, so it doesn't run twice.`
+}
+
+/** The confirmation shown before "Run it here anyway". */
+export function runHereAnywayConfirm(officeName: string, owner: string, me?: string): { title: string; detail: string } {
+  return {
+    title: `Run ${officeName} here as ${me || 'this account'}?`,
+    detail: `${officeName} normally runs under the ${owner} account on this computer. `
+      + `If that is right, start it from that account instead: running it here too would make a second copy. `
+      + `If this computer only looks the same (a cloned VM, a container or a copied Windows install) or you ran it with sudo, it is safe to run it here.`
+  }
+}
