@@ -39,6 +39,10 @@ export interface AgentRowInfo {
   needsAuth: boolean
   /** Which provider asked for the sign-in (grok-cli / grok-tui / claude…). */
   authProvider?: string
+  /** Provider label ("Grok") while the character waits out a provider outage. */
+  waitingFor?: string
+  /** Tooltip for that wait. */
+  waitingDetail?: string
   /** This app runs a live Operate session for the character. */
   running: boolean
   busy: boolean
@@ -147,9 +151,12 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
   const a = p.agent
   const leader = isLeaderRow(a)
   const needsYou = tickFor(a) === 'needs-you' || p.needsAuth
-  const status = characterStatus({ online: a.online, needsYou, needsAuth: p.needsAuth, working: p.working })
+  const status = characterStatus({ online: a.online, needsYou, needsAuth: p.needsAuth, working: p.working, waitingFor: p.waitingFor })
+  const waiting = status.key === 'waiting'
   // Second line under the pill: why it needs you, else who runs it, else idle.
-  const statusNote = !a.online
+  const statusNote = waiting
+    ? 'continues automatically'
+    : !a.online
     ? ''
     : p.needsAuth
       ? 'sign in to resume'
@@ -262,7 +269,7 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, minWidth: 0 }}>
           <StatusPill variant={status.variant} label={status.label} size="sm" live={p.working} />
           {statusNote && (
-            <Cell label="Status" style={{ fontSize: 'var(--fs-tiny)', color: needsYou ? stateColor('needs-auth') : 'var(--tx-4)' }}>{statusNote}</Cell>
+            <Cell label="Status" full={waiting ? p.waitingDetail : undefined} style={{ fontSize: 'var(--fs-tiny)', color: needsYou || waiting ? stateColor('needs-auth') : 'var(--tx-4)' }}>{statusNote}</Cell>
           )}
         </div>
       </td>
@@ -385,7 +392,7 @@ export function AgentTable({
     const infoById = new Map(agents.map((a) => [a.id, info(a)]))
     const rank = (a: OfficeAgent): number => {
       const i = infoById.get(a.id)!
-      return characterStatus({ online: a.online, needsYou: tickFor(a) === 'needs-you' || i.needsAuth, needsAuth: i.needsAuth, working: i.working }).rank
+      return characterStatus({ online: a.online, needsYou: tickFor(a) === 'needs-you' || i.needsAuth, needsAuth: i.needsAuth, working: i.working, waitingFor: i.waitingFor }).rank
     }
     const sorted = sortAgentRows(agents, sort, {
       name: (a) => a.name,
@@ -395,7 +402,7 @@ export function AgentTable({
     // Everything that decides how wide a column wants to be (not the task text).
     const content = agents.map((a) => {
       const i = infoById.get(a.id)!
-      return [a.name, a.role, a.isLeader, a.provider, i.modelLabel, a.online, a.status, i.needsAuth, i.working, i.running, i.elsewhere, existingSessionLabel(a.ownSession, i.sessionOpen), characterFolders.get({ officeSlug: a.officeSlug, id: a.id, slug: a.slug })?.path]
+      return [a.name, a.role, a.isLeader, a.provider, i.modelLabel, a.online, a.status, i.needsAuth, i.waitingFor, i.working, i.running, i.elsewhere, existingSessionLabel(a.ownSession, i.sessionOpen), characterFolders.get({ officeSlug: a.officeSlug, id: a.id, slug: a.slug })?.path]
     })
     return {
       rows: sorted.map((a) => ({ a, i: infoById.get(a.id)! })),

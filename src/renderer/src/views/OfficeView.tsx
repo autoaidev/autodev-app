@@ -49,7 +49,10 @@ import { useAdvancedMode } from '../services/advancedMode'
 import { usePinnedAgents } from '../services/pinnedAgents'
 import { useOfficeEventsFeed } from '../services/officeEventsFeed'
 import { useModelCatalog, modelLabel } from '@renderer/lib/providers'
-import { providerFamily, type AgentState } from '@renderer/services/model'
+import { providerFamily, providerWaitOf, type AgentState, type ProviderWait } from '@renderer/services/model'
+import { characterProviderWait, officeOutages } from '../services/providerOutageView'
+import { waitDetail } from '../../../shared/providerOutage'
+import { ProviderOutageBanner } from '../components/office/ProviderOutageBanner'
 
 /**
  * OfficeView — SCREEN 2c. One stream at a time (not 3 scrolling columns).
@@ -296,7 +299,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // truthful "idle · Nm ago". A never-seen-transition agent (idle since app start) keeps
   // ts undefined → the card shows a plain "idle" with no fabricated time.
   const lastActivityRef = useRef<Map<string, { activity: string; ts?: number }>>(new Map())
-  const [localByKey, setLocalByKey] = useState<Map<string, { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string }>>(new Map())
+  const [localByKey, setLocalByKey] = useState<Map<string, { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }>>(new Map())
   // Same-host loop keys (Part A): office-agent slugs/ids of autodev loops RUNNING ON
   // THIS MACHINE that the app never spawned/added (a terminal `autodev office`, an
   // app office-spawn, a loop under another user, or an operated row dropped on
@@ -322,7 +325,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const localOfficeSlugs = localLoopsService.useLocalOfficeSlugs()
   const rebuildLocal = useCallback(() => {
     const now = Date.now()
-    const next = new Map<string, { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string }>()
+    const next = new Map<string, { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }>()
     for (const a of localAgentsRef.current) {
       // Track when each agent entered 'working' so the card can show elapsed when no
       // narration is available; clear it the moment it stops working.
@@ -340,6 +343,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         lastActivity: lastActivityRef.current.get(a.path)?.ts,
         authMessage: a.authMessage,
         authProvider: a.authProvider || a.provider,
+        providerWait: a.activity === 'provider-wait' ? a.providerWait ?? providerWaitOf(a) : undefined,
         // The local workspace path (loop/operate cwd) so the Chat view can resolve
         // this office character to a ChatTab without a second fleet lookup.
         path: a.path
@@ -368,7 +372,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   /** Merge the office character with its immediate local signal → the card's
    *  working verdict + activity line + working-since. */
-  const workingFor = useCallback((a: OfficeAgent): { working: boolean; text?: string; since?: number; lastActivity?: number; needsAuth: boolean; authMessage?: string; authProvider?: string } => {
+  const workingFor = useCallback((a: OfficeAgent): { working: boolean; text?: string; since?: number; lastActivity?: number; needsAuth: boolean; authMessage?: string; authProvider?: string; wait?: ProviderWait } => {
     // Run by the user's own session: main already put that session's state in the row. A
     // local entry would be the character's OLD AutoDev folder, which says nothing here.
     if (a.ownSession?.setUp) {
@@ -376,6 +380,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       return { working: busy, text: busy ? workingText(a.status) : undefined, lastActivity: a.ownSession.lastMessageAt, needsAuth: false }
     }
     const local = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+    // Provider outage: the local hooks (works with no office at all) or the office's
+    // own report (officeAgentProviderWait adapter). A waiting loop is not working.
+    const wait = characterProviderWait(a, local)
+    if (wait) return { working: false, lastActivity: local?.lastActivity, needsAuth: local?.activity === 'needs-auth', authMessage: local?.authMessage, authProvider: local?.authProvider, wait }
     const working = characterWorking(a, local?.activity)
     // Prefer the office's own live narration (status) as the "what it's doing" line;
     // else the local current task. Never fabricated — undefined falls back to "Working…".
@@ -392,7 +400,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     for (const a of office.agents) {
       if (a.ownSession?.setUp) { if (characterWorking(a)) s.add(a.id); continue }
       const local = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
-      if (characterWorking(a, local?.activity)) s.add(a.id)
+      if (!characterProviderWait(a, local) && characterWorking(a, local?.activity)) s.add(a.id)
     }
     return s
   }, [office.agents, localByKey])
@@ -1168,6 +1176,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     }
   }, [selectedGroup, operate, openSessionTab, startSeparate, stopCharacter, restartCharacter, openCharFolder, changeLeader, togglePin])
   const sessionTabs = useMemo(() => new Set(allTerms.filter((t) => t.kind === 'session').map((t) => t.agentId)), [allTerms])
+  // Provider outages across the selected office (banner). Same per-character verdict
+  // as the cards/table (workingFor → local hooks, else the office's report).
+  const selectedOutages = useMemo(
+    () => officeOutages(selectedGroup?.agents ?? [], (a) => workingFor(a).wait),
+    [selectedGroup, workingFor]
+  )
   const rowInfo = useCallback((a: OfficeAgent): AgentRowInfo => {
     const work = workingFor(a)
     return {
@@ -1176,6 +1190,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       activityText: work.text,
       needsAuth: work.needsAuth,
       authProvider: work.authProvider,
+      waitingFor: work.wait?.label,
+      waitingDetail: work.wait ? waitDetail(work.wait) : undefined,
       running: !!liveOpTermId(a.officeSlug, a.id),
       busy: operatingId === a.officeSlug + a.id,
       elsewhere: liveElsewhere(a),
@@ -1750,6 +1766,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               </div>
             </div>
 
+            {/* "⚠ Grok is unavailable since 16:37 — 4 agents are waiting…" across this
+                office's characters (local hooks + office report); gone on recovery. */}
+            <ProviderOutageBanner outages={selectedOutages} />
+
             {/* ONE wrapping strip under the header: where the agent folders go, the
                 team leader, and the team toolbar share it (they used to be three
                 stacked rows); on a narrow window the parts wrap instead of clipping. */}
@@ -1917,6 +1937,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   lastActivity={work.lastActivity}
                   needsAuth={work.needsAuth}
                   authProvider={work.authProvider}
+                  waitingFor={work.wait?.label}
+                  waitingDetail={work.wait ? waitDetail(work.wait) : undefined}
                   latestEvent={latestByAgent.get(a.id)}
                   // Card ↔ console-tab sync: selecting a card also switches the
                   // active console tab to this character IF one is already open.

@@ -491,9 +491,12 @@ function AgentDetailView({
             {agent.activity === 'needs-auth' && <ReauthHint provider={agent.authProvider || agent.provider} />}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Button size="sm" variant="primary" onClick={onRestart}>
-              <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? "I've signed in — retry" : 'Retry'}
-            </Button>
+            {/* A provider outage resolves itself — retrying would only hit it again. */}
+            {agent.activity !== 'provider-wait' && (
+              <Button size="sm" variant="primary" onClick={onRestart}>
+                <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? "I've signed in — retry" : 'Retry'}
+              </Button>
+            )}
             {!agent.running && (
               <Button size="sm" onClick={onStart}>
                 <Icon name="play" size={10} /> Start

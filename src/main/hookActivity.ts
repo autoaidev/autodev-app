@@ -14,8 +14,10 @@
 // run can be: STALLED (no hook activity for minutes — a hang, e.g. a dead grok
 // token or a wedged tool), CRASHED (StopFailure / non-zero exit — a real failure,
 // NOT a clean stop), NEEDS-AUTH (provider login expired, loop paused for re-auth),
-// or RATE-LIMITED (provider throttled, loop paused until the window clears).
-export type Activity = 'working' | 'idle' | 'stopped' | 'stalled' | 'needs-auth' | 'rate-limited' | 'crashed'
+// or RATE-LIMITED (provider throttled, loop paused until the window clears), or
+// PROVIDER-WAIT (the provider is down — e.g. a Grok 503 outage — and the loop keeps
+// the task alive, retrying until it recovers; see shared/providerOutage.ts).
+export type Activity = 'working' | 'idle' | 'stopped' | 'stalled' | 'needs-auth' | 'rate-limited' | 'crashed' | 'provider-wait'
 
 // Hooks the CLI fires while a turn is actively in flight (mirrors the CLI's
 // WORKING_HOOKS): a prompt submitted, a tool about to/just run, a status ping, a

@@ -305,7 +305,9 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
 
   const rowAction = useCallback(
     (a: AgentState): RowAction => {
-      if (isAttention(a)) {
+      // A provider-outage wait resolves itself — no Retry verb (a restart would just
+      // hit the same outage); it keeps the normal running-row menu.
+      if (isAttention(a) && a.activity !== 'provider-wait') {
         const act = attentionAction(a)
         return { kind: 'verb', label: act.label, onClick: () => act.onClick() }
       }
@@ -334,7 +336,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
     let color = 'var(--tx-5)'
     if (ms == null) color = 'var(--tx-ghost)'
     else if (a.activity === 'crashed' || a.activity === 'stalled') color = 'var(--st-error)'
-    else if (a.activity === 'needs-auth' || a.activity === 'rate-limited')
+    else if (a.activity === 'needs-auth' || a.activity === 'rate-limited' || a.activity === 'provider-wait')
       color = 'var(--st-needsyou)'
     return { text, color }
   }, [])

@@ -17,6 +17,11 @@
  * (design tokens) used by `pillVariantFor`; it emits no runtime dependency.
  */
 import type { PillVariant } from '@renderer/ui'
+// TYPE-ONLY: the node tests import this module directly (no bundler), so it must not
+// value-import an extension-less path. The few wait helpers below mirror
+// shared/providerOutage (waitingLabel / clockHHMM / sameWait) on purpose.
+import type { ProviderWait } from '../../../shared/providerOutage'
+export type { ProviderWait } from '../../../shared/providerOutage'
 
 /* --------------------------------------------------------------- vocabulary -- */
 
@@ -29,6 +34,9 @@ export type Activity =
   | 'needs-auth'
   | 'rate-limited'
   | 'crashed'
+  /** The provider is down (e.g. a Grok outage); the loop keeps the task and retries
+   *  on its own. Not a failure, not work, not idle — and not "needs you". */
+  | 'provider-wait'
 
 /**
  * The canonical agent record. Mirrors AgentManager.readState in the main process
@@ -80,6 +88,9 @@ export interface AgentState {
   /** The provider that raised the needs-auth (`grok-cli` / `grok-tui` / `claude…`) —
    *  selects the sign-in action (grok → `grok login`). Falls back to `provider`. */
   authProvider?: string
+  /** Set with `activity === 'provider-wait'`: which provider is down and since when
+   *  (from the loop's provider_unavailable hook lines; shared/providerOutage.ts). */
+  providerWait?: ProviderWait
 }
 
 /**
@@ -101,7 +112,9 @@ export const STATE_LABEL: Record<Activity, string> = {
   stalled: 'Failed',
   'needs-auth': 'Needs you',
   'rate-limited': 'Needs you',
-  crashed: 'Failed'
+  crashed: 'Failed',
+  // Per agent this reads "Waiting for Grok" (stateLabelForAgent names the provider).
+  'provider-wait': 'Waiting'
 }
 
 /** Kept as an alias of STATE_LABEL so older call sites read the same words. */
@@ -119,7 +132,8 @@ export const ATTENTION_STATES = new Set<Activity>([
   'stalled',
   'needs-auth',
   'rate-limited',
-  'crashed'
+  'crashed',
+  'provider-wait'
 ])
 
 /**
@@ -192,7 +206,7 @@ export function pillVariantFor(a: Activity): PillVariant {
  */
 export function stateColor(a: Activity): string {
   if (a === 'working') return 'var(--st-running)'
-  if (a === 'needs-auth' || a === 'rate-limited') return 'var(--st-needsyou)'
+  if (a === 'needs-auth' || a === 'rate-limited' || a === 'provider-wait') return 'var(--st-needsyou)'
   if (a === 'crashed' || a === 'stalled') return 'var(--st-error)'
   return 'var(--tx-4)'
 }
@@ -219,7 +233,7 @@ export function stateLabel(a: Activity): string {
 export type StatusVariant = 'good' | 'warn' | 'crit' | 'info' | 'violet' | 'neutral'
 export function statusVariant(a: Activity): StatusVariant {
   if (a === 'working') return 'good'
-  if (a === 'needs-auth' || a === 'rate-limited') return 'warn'
+  if (a === 'needs-auth' || a === 'rate-limited' || a === 'provider-wait') return 'warn'
   if (a === 'crashed' || a === 'stalled') return 'crit'
   return 'neutral'
 }
@@ -274,7 +288,36 @@ export function stateLabelForAgent(a: AgentState): string {
   // stopped; one whose loop is still alive has failed and offers Retry.
   if (a.activity === 'crashed' && (!a.running || a.exitCode === 130 || a.exitCode === 143))
     return STATE_LABEL.stopped
+  if (a.activity === 'provider-wait') return waitingLabel(providerWaitOf(a))
   return STATE_LABEL[a.activity]
+}
+
+/** The agent's provider wait, or a stand-in named after its own provider. */
+export function providerWaitOf(a: AgentState): ProviderWait {
+  if (a.providerWait) return a.providerWait
+  const family = providerFamily(a.provider)
+  const label = family === 'opencode' ? 'OpenCode' : family === 'unknown' ? 'the provider' : family[0].toUpperCase() + family.slice(1)
+  return { family, label, seenAt: 0 }
+}
+
+/** "Waiting for Grok" (= shared/providerOutage waitingLabel). */
+function waitingLabel(w: Pick<ProviderWait, 'label'>): string {
+  return `Waiting for ${w.label}`
+}
+
+/** Local "HH:MM" of an ISO time, '' when absent (= shared/providerOutage clockHHMM). */
+export function clockHHMM(iso?: string): string {
+  const t = iso ? Date.parse(iso) : NaN
+  if (!Number.isFinite(t)) return ''
+  const d = new Date(t)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/** Two waits render the same (= shared/providerOutage sameWait; seenAt ignored). */
+export function sameWait(a?: ProviderWait | null, b?: ProviderWait | null): boolean {
+  if (!a || !b) return !a === !b
+  return a.family === b.family && a.label === b.label && a.since === b.since && a.provider === b.provider &&
+    a.nextTryAt === b.nextTryAt && a.attempt === b.attempt && a.message === b.message
 }
 
 /**
@@ -284,7 +327,7 @@ export function stateLabelForAgent(a: AgentState): string {
  */
 export function dotStatus(a: AgentState): 'running' | 'needs-you' | 'error' | 'idle' {
   if (a.activity === 'crashed' || a.activity === 'stalled') return 'error'
-  if (a.activity === 'needs-auth' || a.activity === 'rate-limited') return 'needs-you'
+  if (a.activity === 'needs-auth' || a.activity === 'rate-limited' || a.activity === 'provider-wait') return 'needs-you'
   if (a.running || a.activity === 'working') return 'running'
   return 'idle'
 }
@@ -305,6 +348,11 @@ export type MetaTone = 'default' | 'amber' | 'red' | 'idle'
 export function rowMeta(a: AgentState, modelLabel?: string, advanced = true): { text: string; tone: MetaTone; mono: boolean } {
   if (a.activity === 'needs-auth') return { text: 'waiting on you', tone: 'amber', mono: false }
   if (a.activity === 'rate-limited') return { text: a.error || 'rate-limited', tone: 'amber', mono: false }
+  if (a.activity === 'provider-wait') {
+    const w = providerWaitOf(a)
+    const at = clockHHMM(w.since)
+    return { text: `${w.label} down${at ? ` since ${at}` : ''} · continues automatically`, tone: 'amber', mono: false }
+  }
   if (a.activity === 'stalled') return { text: a.error || 'stalled · no output', tone: 'amber', mono: false }
   if (a.activity === 'crashed') {
     const retry = a.tasks.total > 0 ? ' · retry 2/2' : ''
@@ -404,6 +452,11 @@ export function attentionSummary(a: AgentState): string | null {
       return `${who} needs you to re-authenticate before it can continue.`
     case 'rate-limited':
       return a.error || `${who} is rate-limited and waiting to retry.`
+    case 'provider-wait': {
+      const w = providerWaitOf(a)
+      const at = clockHHMM(w.since)
+      return `${who} is waiting for ${w.label}, which is unavailable${at ? ` since ${at}` : ''}. It keeps its task and continues automatically once ${w.label} recovers.`
+    }
     case 'stalled':
       return a.error ? `${who} stalled: ${a.error}` : `${who} stalled with no output.`
     case 'crashed': {
@@ -498,6 +551,7 @@ export function agentEqual(a: AgentState, b: AgentState): boolean {
     a.officeAvatarUrl === b.officeAvatarUrl &&
     a.officeColor === b.officeColor &&
     a.officeOperate === b.officeOperate &&
-    !!a.isLeader === !!b.isLeader
+    !!a.isLeader === !!b.isLeader &&
+    sameWait(a.providerWait, b.providerWait)
   )
 }

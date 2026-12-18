@@ -27,6 +27,7 @@ import { connectionState, switchToHttp, switchToOperate, type ConnectionState, t
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
+import { officeAgentProviderWait, type ProviderWait } from '../shared/providerOutage'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
@@ -136,6 +137,9 @@ export interface OfficeAgent {
   /** Set when the office says this character last ran on THIS computer (salted
    *  machine hash match, see machineIdentity.ts); `sameUser` false = another OS account. */
   machineHere?: MachineHere
+  /** The office says this character is waiting out a provider outage (e.g. Grok
+   *  down) — mapped from the raw row by shared/providerOutage officeAgentProviderWait. */
+  providerWait?: ProviderWait
 }
 
 /** One row of an agent's in-office conversation, normalized from the office
@@ -1429,7 +1433,8 @@ export class PixelOfficeClient {
         role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined,
         reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined,
         wake: wakeOf(a.wake),
-        machineHere: machineHereOf(a.host, machineSelf())
+        machineHere: machineHereOf(a.host, machineSelf()),
+        providerWait: officeAgentProviderWait(a, Date.now()) ?? undefined
       }, this.ownSessions?.view(o.slug, String(a.id)) ?? null))
     }
     return { agents, wellFormed }

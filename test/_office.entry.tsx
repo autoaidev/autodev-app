@@ -9,6 +9,8 @@ import { ConnectionView, ManualSteps } from '../src/renderer/src/components/offi
 import { WakeView } from '../src/renderer/src/components/office/WakeControl'
 import { LongMessage } from '../src/renderer/src/components/sessions/TranscriptPane'
 import type { OfficeAgent } from '../src/renderer/src/components/office/officeTypes'
+import { ProviderOutageBanner } from '../src/renderer/src/components/office/ProviderOutageBanner'
+import type { ProviderOutage } from '../src/shared/providerOutage'
 
 const noop = (): void => {}
 const html = (e: ReactElement): string => renderToStaticMarkup(e)
@@ -38,3 +40,4 @@ export const longMessage = (): string => html(<LongMessage m={{ role: 'user', te
 export const connection = (state: Parameters<typeof ConnectionView>[0]['state'], reach?: OfficeAgent['reach']): string => html(<ConnectionView agent={{ name: 'Claude CEO', reach }} state={state} busy={false} onChange={noop} />)
 export const manual = (m: Parameters<typeof ManualSteps>[0]['manual']): string => html(<ManualSteps manual={m} />)
 export const wake = (p: Omit<Parameters<typeof WakeView>[0], 'busy' | 'onSet'>): string => html(<WakeView busy={false} onSet={noop} {...p} />)
+export const outageBanner = (outages: ProviderOutage[]): string => html(<ProviderOutageBanner outages={outages} />)

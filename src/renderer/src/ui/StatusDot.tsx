@@ -18,6 +18,7 @@ export type DotStatus =
   | 'rate-limited'
   | 'crashed'
   | 'stopped'
+  | 'provider-wait'
 
 // Aligned to the beautifui.dev STATUS TINT INKS (theme.css --st-*-ink) so a dot and
 // its StatusPill/Chip read the exact same hue for a given state, in both themes.
@@ -28,6 +29,9 @@ const COLOR: Record<DotStatus, string> = {
   stalled: 'var(--st-warn-ink)',
   'needs-auth': 'var(--st-warn-ink)',
   'rate-limited': 'var(--st-warn-ink)',
+  // Provider outage: amber like the other pauses, but no needs-you glow — the agent
+  // continues by itself, so it must not shout for the user.
+  'provider-wait': 'var(--st-warn-ink)',
   error: 'var(--st-crit-ink)',
   crashed: 'var(--st-crit-ink)',
   idle: 'var(--st-idle)',

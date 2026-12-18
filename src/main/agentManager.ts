@@ -13,6 +13,7 @@ import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { parseBootTime, parseProcStat } from './runningAgents'
 import { classifyHookActivity, liveLoopActivity, STALE_MS, type Activity } from './hookActivity'
+import { providerWaitFromHooks, waitDetail, type ProviderWait } from '../shared/providerOutage'
 import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { todoFileFrom } from './todoStatus'
@@ -335,6 +336,9 @@ export interface AgentState {
    *  from the reauth_required hook payload — drives the provider-specific sign-in
    *  affordance (grok → `grok login`). Falls back to the workspace `provider`. */
   authProvider?: string
+  /** Set (with `activity === 'provider-wait'`) while the loop waits out a provider
+   *  outage — from its `provider_unavailable` hook lines (shared/providerOutage.ts). */
+  providerWait?: ProviderWait
 }
 
 /** A same-host `autodev start <dir>` loop discovered by scanning THIS machine's
@@ -427,6 +431,9 @@ export class AgentManager extends EventEmitter {
   private _lastExit = new Map<string, number | null>()
   /** State detected from the live stdout stream (reauth / rate-limit pauses). */
   private _streamState = new Map<string, { activity: Activity; error: string }>()
+  /** Provider-outage wait read alongside the hooks activity by the CURRENT readState
+   *  (cleared at its start, so a stopped loop or a stream pause never carries one). */
+  private _hookWait = new Map<string, ProviderWait>()
   /**
    * Office presence index (see officePresenceIndex.ts): keyed by agent id, by
    * `<officeSlug>/<slug>`, and by bare slug only when no two offices share it —
@@ -1164,6 +1171,7 @@ export class AgentManager extends EventEmitter {
     // (which assumes a real workspace + `autodev start` loop).
     const op = this._operating.get(path)
     if (op) return this._readOperateState(path, op)
+    this._hookWait.delete(path)
     const settings = this._readJson(join(path, '.autodev', 'settings.json')) ?? {}
     const todo = this._readTodoCounts(this.todoFile(path))
     const ownProc = this._procs.has(path)
@@ -1252,6 +1260,15 @@ export class AgentManager extends EventEmitter {
         activity = 'stopped'
       }
     }
+    // Provider outage (CLI ≥1.10.3): a live loop whose hooks say it is waiting for
+    // its provider to recover is neither failed, working nor idle. Only set when the
+    // hooks were read for a LIVE loop above (stopped / stream-paused ⇒ absent), and
+    // never over a re-auth / rate-limit pause, which need the user.
+    const providerWait = this._hookWait.get(path)
+    if (providerWait && activity !== 'needs-auth' && activity !== 'rate-limited') {
+      activity = 'provider-wait'
+      error = waitDetail(providerWait)
+    }
     // ATTACH: stream an external loop's persisted output into the Output tab. Runs
     // on the same watch/poll cadence that produced this readState — never a second
     // poller. No-op for our own child (streams via child.stdout) and stopped agents.
@@ -1300,7 +1317,8 @@ export class AgentManager extends EventEmitter {
       // The bound office character is its office's team leader (from the same presence poll).
       isLeader: presence?.isLeader === true || undefined,
       authMessage,
-      authProvider
+      authProvider,
+      providerWait: activity === 'provider-wait' ? providerWait : undefined
     }
   }
 
@@ -1366,7 +1384,12 @@ export class AgentManager extends EventEmitter {
       } else {
         text = readFileSync(file, 'utf8')
       }
-      return classifyHookActivity(text, Date.now(), st.mtimeMs, this._loopStartedAt(path))
+      const now = Date.now()
+      const since = this._loopStartedAt(path)
+      const wait = providerWaitFromHooks(text, now, since)
+      if (wait) this._hookWait.set(path, wait)
+      else this._hookWait.delete(path)
+      return classifyHookActivity(text, now, st.mtimeMs, since)
     } catch { return null }
   }
 

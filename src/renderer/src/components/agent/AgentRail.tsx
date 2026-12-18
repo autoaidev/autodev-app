@@ -80,6 +80,7 @@ const RANK: Record<Activity, number> = {
   stalled: 4,
   'needs-auth': 4,
   'rate-limited': 4,
+  'provider-wait': 4,
   working: 3,
   idle: 1,
   stopped: 0

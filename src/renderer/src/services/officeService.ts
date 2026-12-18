@@ -949,6 +949,18 @@ function subscribeConnection(cb: () => void): () => void {
   }
 }
 
+/**
+ * useOfficeAgentsPassive() — the flat office character list as the store last saw
+ * it, WITHOUT ref-counting the office poll (like useOfficeConnection). For app-wide
+ * chrome (the top-bar provider-outage pill) that must not start background polling.
+ */
+export function useOfficeAgentsPassive(): OfficeAgent[] {
+  return useSyncExternalStore(subscribeConnection, getAgentsSnapshot)
+}
+function getAgentsSnapshot(): OfficeAgent[] {
+  return state.agents
+}
+
 export interface UseOfficeAgents {
   group: OfficeGroup | undefined
   agents: OfficeAgent[]

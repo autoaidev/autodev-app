@@ -3,6 +3,15 @@
  * unit-tested without the officeService runtime).
  */
 import type { OfficeAgent } from '../components/office/officeTypes'
+import type { ProviderWait } from '../../../shared/providerOutage'
+
+// Local copy of shared/providerOutage sameWait: node tests import this file directly,
+// so it takes no extension-less value import. seenAt (heartbeat time) is ignored.
+function sameWait(a?: ProviderWait | null, b?: ProviderWait | null): boolean {
+  if (!a || !b) return !a === !b
+  return a.family === b.family && a.label === b.label && a.since === b.since && a.provider === b.provider &&
+    a.nextTryAt === b.nextTryAt && a.attempt === b.attempt && a.message === b.message
+}
 
 /** Shallow field-equality for one character (avoid re-render on identical polls).
  *  Must cover EVERY OfficeAgent field: reuseUnchanged keeps the old object when this
@@ -27,7 +36,8 @@ export function agentEqual(a: OfficeAgent, b: OfficeAgent): boolean {
     a.reach === b.reach &&
     JSON.stringify(a.wake ?? null) === JSON.stringify(b.wake ?? null) &&
     JSON.stringify(a.ownSession ?? null) === JSON.stringify(b.ownSession ?? null) &&
-    JSON.stringify(a.machineHere ?? null) === JSON.stringify(b.machineHere ?? null)
+    JSON.stringify(a.machineHere ?? null) === JSON.stringify(b.machineHere ?? null) &&
+    sameWait(a.providerWait, b.providerWait)
   )
 }
 /** Keep each unchanged character's PREVIOUS object, so a poll where one character

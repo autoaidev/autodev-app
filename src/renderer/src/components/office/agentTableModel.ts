@@ -15,14 +15,21 @@
 export type StatusTone = 'good' | 'warn' | 'neutral'
 
 export interface CharacterStatus {
-  key: 'needs-you' | 'sign-in' | 'working' | 'live' | 'offline'
+  key: 'needs-you' | 'sign-in' | 'waiting' | 'working' | 'live' | 'offline'
   variant: StatusTone
   label: string
   /** Ascending status sort: needs you first, offline last. */
   rank: number
 }
 
-export function characterStatus(s: { online: boolean; needsYou: boolean; needsAuth: boolean; working: boolean }): CharacterStatus {
+/**
+ * `waitingFor` — the provider label ("Grok") while the character's loop waits out a
+ * provider outage. It reads "Waiting for Grok" — never Failed / Working / Idle — and
+ * wins over Offline: when the provider (or the office) is down the local loop is the
+ * truth, and it is alive and will continue by itself.
+ */
+export function characterStatus(s: { online: boolean; needsYou: boolean; needsAuth: boolean; working: boolean; waitingFor?: string }): CharacterStatus {
+  if (s.waitingFor && !s.needsAuth) return { key: 'waiting', variant: 'warn', label: `Waiting for ${s.waitingFor}`, rank: 0.5 }
   if (!s.online) return { key: 'offline', variant: 'neutral', label: 'Offline', rank: 3 }
   if (s.needsAuth) return { key: 'sign-in', variant: 'warn', label: 'Needs you', rank: 0 }
   if (s.needsYou) return { key: 'needs-you', variant: 'warn', label: 'Needs you', rank: 0 }

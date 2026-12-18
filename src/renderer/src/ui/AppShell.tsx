@@ -4,6 +4,7 @@ import { StatusDot } from './StatusDot'
 import { IconButton } from './IconButton'
 import { Icon, type IconName } from './Icon'
 import { CliBanner } from './CliBanner'
+import { ProviderOutagePill } from './ProviderOutagePill'
 import { useCliStatus } from '@renderer/services/cliStatus'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
@@ -537,6 +538,8 @@ export function AppShell({
           {running != null && (
             <RunPill running={running} needsYou={needsYou} onNeedsYouClick={focusAttention} onOpen={() => navigate('fleet')} />
           )}
+          {/* "⚠ Grok down · 4 waiting" while a provider outage holds agents. */}
+          <ProviderOutagePill />
           {connectionLabel && <ConnectionPill label={connectionLabel} />}
           {right}
           {/* Theme and Advanced-mode toggles were removed from the top bar (0.3.63):

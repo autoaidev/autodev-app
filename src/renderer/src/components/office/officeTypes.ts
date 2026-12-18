@@ -7,6 +7,7 @@
  */
 
 import type { OwnSession } from './ownSession'
+import type { ProviderWait } from '../../../../shared/providerOutage'
 
 /** A flat office character as returned by `officeAgents()`. */
 export interface OfficeAgent {
@@ -46,6 +47,9 @@ export interface OfficeAgent {
    *  the reported salted machine hash with its own). `sameUser` false = another OS
    *  account here, named by `user`. Absent for other computers and old CLIs. */
   machineHere?: { user: string; sameUser: boolean }
+  /** The office says this character is waiting out a provider outage (Grok down…).
+   *  Mapped main-side by shared/providerOutage officeAgentProviderWait. */
+  providerWait?: ProviderWait
 }
 
 /**

@@ -106,6 +106,11 @@ export interface CharacterCardProps {
   authProvider?: string
   /** Invoke the provider-aware sign-in action (grok → open the sign-in modal). */
   onSignIn?: () => void
+  /** The provider label ("Grok") while this character's loop waits out a provider
+   *  outage — the card then reads "Waiting for Grok", never Failed/Working/Idle. */
+  waitingFor?: string
+  /** Tooltip line for that wait ("Grok is unavailable since 16:37 — continues…"). */
+  waitingDetail?: string
   /** The character's effective model as a friendly label (e.g. "Grok 4"), shown as a
    *  muted line so a set (or bulk-set) model is confirmable at a glance. Empty = hidden. */
   modelLabel?: string
@@ -182,6 +187,8 @@ function CharacterCardView({
   needsAuth = false,
   authProvider,
   onSignIn,
+  waitingFor,
+  waitingDetail,
   modelLabel,
   pinned = false,
   onTogglePin,
@@ -217,7 +224,8 @@ function CharacterCardView({
   // A re-auth pause is a "needs you" state even when the office presence heuristic
   // (tickFor) hasn't caught it — surface it as the same amber NEEDS YOU.
   const needsYou = tick === 'needs-you' || needsAuth
-  const status = characterStatus({ online: connected, needsYou, needsAuth, working })
+  const status = characterStatus({ online: connected, needsYou, needsAuth, working, waitingFor })
+  const waiting = status.key === 'waiting'
   // The working activity line: a real narration if we have one, else "Working…"
   // plus elapsed-since-started — never a fabricated task. Truncated to one line by
   // the container's ellipsis.
@@ -225,7 +233,9 @@ function CharacterCardView({
   const workLine = (activityText && activityText.trim()) || (elapsed ? `Working… · ${elapsed}` : 'Working…')
   // subtitle when NOT working: amber attention line, else the raw status, else a
   // calm idle hint (no more speculative "working…" for a quiet online character).
-  const subtitle = !connected
+  const subtitle = waiting
+    ? `${waitingFor} is down · continues automatically`
+    : !connected
     ? 'not connected'
     : needsAuth
       ? 'sign in to grok to resume'
@@ -281,13 +291,16 @@ function CharacterCardView({
       </span>
     </div>
   ) : (
-    (connected || advanced) && (
+    (connected || advanced || waiting) && (
       <div
+        title={waiting ? waitingDetail : undefined}
         style={{
           fontSize: 'var(--fs-desc)',
           // Waiting-on-you → amber; online-but-quiet → calm grey (idle); offline
           // → dim. A quiet online character no longer borrows the working green.
-          color: !connected
+          color: waiting
+            ? stateColor('provider-wait')
+            : !connected
             ? 'var(--tx-4)'
             : needsYou
               ? stateColor('needs-auth')
