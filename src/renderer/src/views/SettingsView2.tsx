@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Pill, StatusDot, InfoTip, Icon, IconButton } from '@renderer/ui'
+import { Button, Pill, StatusDot, InfoTip, Icon, IconButton, AdvancedSection } from '@renderer/ui'
 import {
   PROVIDER_GROUPS,
   ALL_PROVIDER_IDS,
@@ -190,13 +190,13 @@ function fmtWhen(iso?: string | null): string {
 
 export function SettingsView2({ visible = true }: { visible?: boolean } = {}): JSX.Element {
   // App-wide Advanced flag — gates the MCP section + the Providers detail below.
-  // Permanently ON since 0.3.63 (services/advancedMode); the General row says so.
+  // Permanently ON since 0.3.63 (services/advancedMode).
   const { advanced } = useAdvancedMode()
   // App-wide theme preference (System/Dark/Light) — mirrors the top-nav ThemeToggle.
   const { theme, setTheme } = useTheme()
   const NAV = useMemo(() => NAV_ALL.filter((n) => advanced || !n.advancedOnly), [advanced])
 
-  // Open on the General pane (Advanced mode · Appearance).
+  // Open on the General pane (Appearance first).
   const [active, setActive] = useState<SectionId>('general')
 
   // --- REAL, persisted preference: Pixel Office server URL ---------------------
@@ -874,32 +874,15 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
       {/* right sectioned form (flex, scrolls) */}
       <div ref={contentRef} style={S.content}>
         <div style={S.inner}>
-          {/* ── General (Advanced mode) ────────────────────────────────── */}
+          {/* ── General ────────────────────────────────── */}
           <Section
             id="general"
             innerRef={setRef('general')}
             title="General"
             subtitle="What the app shows and how it looks."
           >
-            {/* Advanced mode has been permanently ON since 0.3.63 (the Basic surface was
-                retired — services/advancedMode). The old switch here was a no-op that
-                claimed "Off by default"; say what is actually true instead. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderBottom: 'none' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={S.rowLabel}>Advanced mode</div>
-                <div style={S.rowDesc}>
-                  Every control is shown — MCP servers, raw logs, task timeouts, bulk actions and
-                  extra fleet columns. Always on; there is no simplified mode to switch to.
-                </div>
-              </div>
-              <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 6, paddingTop: 2 }}>
-                <Icon name="check" size={11} strokeWidth={2} style={{ color: 'var(--st-running)' }} />
-                <span style={{ fontSize: 11.5, color: 'var(--st-running)', fontWeight: 600 }}>Always on</span>
-              </div>
-            </div>
-
             {/* Appearance — System / Dark / Light. Default System follows the OS. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={S.rowLabel}>Appearance</div>
                 <div style={S.rowDesc}>
@@ -932,146 +915,6 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     </button>
                   )
                 })}
-              </div>
-            </div>
-
-            {/* Cozempic long-session guard — an optional, off-by-default guard that
-                seeds new agents (same app-preference mechanism as default models).
-                The CLI reads `cozempicAutoInit` from each agent's settings at loop
-                start and only acts for Claude agents with cozempic on PATH. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={S.rowLabel}>
-                  Cozempic long-session guard (optional)
-                  {cozempicSaved && (
-                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
-                      Saved <Icon name="check" size={9} strokeWidth={2} />
-                    </span>
-                  )}
-                </div>
-                <div style={S.rowDesc}>
-                  Auto-trims very long Claude sessions for Claude agents. Off by default;
-                  requires <code>pip install cozempic</code>. Applied to agents you create
-                  after enabling.
-                </div>
-              </div>
-              <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={cozempic}
-                  aria-label="Cozempic long-session guard"
-                  disabled={!loaded}
-                  onClick={() => void toggleCozempic(!cozempic)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 9,
-                    background: 'transparent',
-                    border: 'none',
-                    padding: 0,
-                    cursor: loaded ? 'pointer' : 'default'
-                  }}
-                >
-                  <span style={{ fontSize: 11.5, color: cozempic ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
-                    {cozempic ? 'On' : 'Off'}
-                  </span>
-                  <span
-                    aria-hidden
-                    style={{
-                      position: 'relative',
-                      width: 34,
-                      height: 18,
-                      borderRadius: 'var(--r-pill)',
-                      background: cozempic ? 'var(--accent)' : 'var(--bg-input)',
-                      border: `1px solid ${cozempic ? 'var(--accent)' : 'var(--bd-1)'}`,
-                      transition: 'background .12s ease'
-                    }}
-                  >
-                    <span
-                      style={{
-                        position: 'absolute',
-                        top: 1,
-                        left: cozempic ? 17 : 1,
-                        width: 14,
-                        height: 14,
-                        borderRadius: '50%',
-                        background: cozempic ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                        transition: 'left .12s ease'
-                      }}
-                    />
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Always-open sessions — keep a grok agent's warm session alive across
-                loop restarts via the CLI leader+keepalive daemon. Default ON. When
-                off, the CLI's default no-leader behavior. Only affects grok agents. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={S.rowLabel}>
-                  Always-open sessions
-                  {alwaysOpenSaved && (
-                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
-                      Saved <Icon name="check" size={9} strokeWidth={2} />
-                    </span>
-                  )}
-                </div>
-                <div style={S.rowDesc}>
-                  Keep the agent alive across restarts (no reload). Holds a grok agent&apos;s
-                  session warm so a restart re-attaches instantly instead of cold-loading.
-                  On by default; the background session is cleaned up when you stop, remove,
-                  or quit. Only affects grok agents.
-                </div>
-              </div>
-              <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={alwaysOpen}
-                  aria-label="Always-open sessions"
-                  disabled={!loaded}
-                  onClick={() => void toggleAlwaysOpen(!alwaysOpen)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 9,
-                    background: 'transparent',
-                    border: 'none',
-                    padding: 0,
-                    cursor: loaded ? 'pointer' : 'default'
-                  }}
-                >
-                  <span style={{ fontSize: 11.5, color: alwaysOpen ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
-                    {alwaysOpen ? 'On' : 'Off'}
-                  </span>
-                  <span
-                    aria-hidden
-                    style={{
-                      position: 'relative',
-                      width: 34,
-                      height: 18,
-                      borderRadius: 'var(--r-pill)',
-                      background: alwaysOpen ? 'var(--accent)' : 'var(--bg-input)',
-                      border: `1px solid ${alwaysOpen ? 'var(--accent)' : 'var(--bd-1)'}`,
-                      transition: 'background .12s ease'
-                    }}
-                  >
-                    <span
-                      style={{
-                        position: 'absolute',
-                        top: 1,
-                        left: alwaysOpen ? 17 : 1,
-                        width: 14,
-                        height: 14,
-                        borderRadius: '50%',
-                        background: alwaysOpen ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                        transition: 'left .12s ease'
-                      }}
-                    />
-                  </span>
-                </button>
               </div>
             </div>
 
@@ -1209,93 +1052,6 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         height: 14,
                         borderRadius: '50%',
                         background: mcpSync ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                        transition: 'left .12s ease'
-                      }}
-                    />
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Reset session every N turns — OPTIONAL, off by default. Off = the app's
-                default behavior: every loop agent keeps ONE evolving session forever
-                (always resume). On seeds new agents with `resetSessionEveryNTurns`, so
-                the CLI starts a fresh session every N turns (only while the loop is
-                resuming, which is the default). A UI seed only — existing agents are
-                unaffected. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={S.rowLabel}>
-                  Reset session every N turns (optional)
-                  {resetSaved && (
-                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
-                      Saved <Icon name="check" size={9} strokeWidth={2} />
-                    </span>
-                  )}
-                </div>
-                <div style={S.rowDesc}>
-                  Off by default — every agent keeps one evolving session (always resumes).
-                  Turn on to start a fresh session every N turns for agents you create after
-                  enabling. Existing agents are unaffected.
-                </div>
-              </div>
-              <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}>
-                {resetTurns > 0 && (
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    aria-label="Number of turns before resetting the session"
-                    disabled={!loaded}
-                    value={resetDraft}
-                    onChange={(e) => setResetDraft(e.target.value)}
-                    onBlur={() => {
-                      const n = parseInt(resetDraft, 10)
-                      void saveResetTurns(Number.isFinite(n) && n > 0 ? n : RESET_DEFAULT_TURNS)
-                    }}
-                    onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-                    style={{ ...S.input, width: 64, textAlign: 'center' }}
-                  />
-                )}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={resetTurns > 0}
-                  aria-label="Reset session every N turns"
-                  disabled={!loaded}
-                  onClick={() => {
-                    if (resetTurns > 0) void saveResetTurns(0)
-                    else {
-                      const n = parseInt(resetDraft, 10)
-                      void saveResetTurns(Number.isFinite(n) && n > 0 ? n : RESET_DEFAULT_TURNS)
-                    }
-                  }}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 9, background: 'transparent', border: 'none', padding: 0, cursor: loaded ? 'pointer' : 'default' }}
-                >
-                  <span style={{ fontSize: 11.5, color: resetTurns > 0 ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
-                    {resetTurns > 0 ? 'On' : 'Off'}
-                  </span>
-                  <span
-                    aria-hidden
-                    style={{
-                      position: 'relative',
-                      width: 34,
-                      height: 18,
-                      borderRadius: 'var(--r-pill)',
-                      background: resetTurns > 0 ? 'var(--accent)' : 'var(--bg-input)',
-                      border: `1px solid ${resetTurns > 0 ? 'var(--accent)' : 'var(--bd-1)'}`,
-                      transition: 'background .12s ease'
-                    }}
-                  >
-                    <span
-                      style={{
-                        position: 'absolute',
-                        top: 1,
-                        left: resetTurns > 0 ? 17 : 1,
-                        width: 14,
-                        height: 14,
-                        borderRadius: '50%',
-                        background: resetTurns > 0 ? 'var(--tx-onaccent)' : 'var(--tx-4)',
                         transition: 'left .12s ease'
                       }}
                     />
@@ -1448,6 +1204,230 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 </div>
               </div>
             )}
+
+            {/* Advanced — session tuning most people never touch. Same stored
+                settings as before; only grouped and re-described. */}
+            <AdvancedSection label="Advanced" style={{ marginTop: 12 }}>
+              {/* Cozempic long-session guard — an optional, off-by-default guard that
+                  seeds new agents (same app-preference mechanism as default models).
+                  The CLI reads `cozempicAutoInit` from each agent's settings at loop
+                  start and only acts for Claude agents with cozempic on PATH. */}
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={S.rowLabel}>
+                    Cozempic
+                    {cozempicSaved && (
+                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                        Saved <Icon name="check" size={9} strokeWidth={2} />
+                      </span>
+                    )}
+                  </div>
+                  <div style={S.rowDesc}>
+                    Trims very long Claude sessions automatically. Needs <code>pip install cozempic</code>; applies to new agents.
+                  </div>
+                </div>
+                <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={cozempic}
+                    aria-label="Cozempic long-session guard"
+                    disabled={!loaded}
+                    onClick={() => void toggleCozempic(!cozempic)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 9,
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      cursor: loaded ? 'pointer' : 'default'
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, color: cozempic ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                      {cozempic ? 'On' : 'Off'}
+                    </span>
+                    <span
+                      aria-hidden
+                      style={{
+                        position: 'relative',
+                        width: 34,
+                        height: 18,
+                        borderRadius: 'var(--r-pill)',
+                        background: cozempic ? 'var(--accent)' : 'var(--bg-input)',
+                        border: `1px solid ${cozempic ? 'var(--accent)' : 'var(--bd-1)'}`,
+                        transition: 'background .12s ease'
+                      }}
+                    >
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 1,
+                          left: cozempic ? 17 : 1,
+                          width: 14,
+                          height: 14,
+                          borderRadius: '50%',
+                          background: cozempic ? 'var(--tx-onaccent)' : 'var(--tx-4)',
+                          transition: 'left .12s ease'
+                        }}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Always-open sessions — keep a grok agent's warm session alive across
+                  loop restarts via the CLI leader+keepalive daemon. Default ON. When
+                  off, the CLI's default no-leader behavior. Only affects grok agents. */}
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={S.rowLabel}>
+                    Always-open sessions
+                    {alwaysOpenSaved && (
+                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                        Saved <Icon name="check" size={9} strokeWidth={2} />
+                      </span>
+                    )}
+                  </div>
+                  <div style={S.rowDesc}>
+                    Keeps grok agents running in the background so a restart picks up where it left off instantly.
+                  </div>
+                </div>
+                <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={alwaysOpen}
+                    aria-label="Always-open sessions"
+                    disabled={!loaded}
+                    onClick={() => void toggleAlwaysOpen(!alwaysOpen)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 9,
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      cursor: loaded ? 'pointer' : 'default'
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, color: alwaysOpen ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                      {alwaysOpen ? 'On' : 'Off'}
+                    </span>
+                    <span
+                      aria-hidden
+                      style={{
+                        position: 'relative',
+                        width: 34,
+                        height: 18,
+                        borderRadius: 'var(--r-pill)',
+                        background: alwaysOpen ? 'var(--accent)' : 'var(--bg-input)',
+                        border: `1px solid ${alwaysOpen ? 'var(--accent)' : 'var(--bd-1)'}`,
+                        transition: 'background .12s ease'
+                      }}
+                    >
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 1,
+                          left: alwaysOpen ? 17 : 1,
+                          width: 14,
+                          height: 14,
+                          borderRadius: '50%',
+                          background: alwaysOpen ? 'var(--tx-onaccent)' : 'var(--tx-4)',
+                          transition: 'left .12s ease'
+                        }}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Reset session every N turns — OPTIONAL, off by default. Off = the app's
+                  default behavior: every loop agent keeps ONE evolving session forever
+                  (always resume). On seeds new agents with `resetSessionEveryNTurns`, so
+                  the CLI starts a fresh session every N turns (only while the loop is
+                  resuming, which is the default). A UI seed only — existing agents are
+                  unaffected. */}
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={S.rowLabel}>
+                    Reset session every N turns
+                    {resetSaved && (
+                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                        Saved <Icon name="check" size={9} strokeWidth={2} />
+                      </span>
+                    )}
+                  </div>
+                  <div style={S.rowDesc}>
+                    After every N finished tasks, the agent writes a summary and starts a fresh session. Applies to new agents.
+                  </div>
+                </div>
+                <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, justifyContent: 'flex-end' }}>
+                  {resetTurns > 0 && (
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      aria-label="Number of turns before resetting the session"
+                      disabled={!loaded}
+                      value={resetDraft}
+                      onChange={(e) => setResetDraft(e.target.value)}
+                      onBlur={() => {
+                        const n = parseInt(resetDraft, 10)
+                        void saveResetTurns(Number.isFinite(n) && n > 0 ? n : RESET_DEFAULT_TURNS)
+                      }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
+                      style={{ ...S.input, width: 64, textAlign: 'center' }}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={resetTurns > 0}
+                    aria-label="Reset session every N turns"
+                    disabled={!loaded}
+                    onClick={() => {
+                      if (resetTurns > 0) void saveResetTurns(0)
+                      else {
+                        const n = parseInt(resetDraft, 10)
+                        void saveResetTurns(Number.isFinite(n) && n > 0 ? n : RESET_DEFAULT_TURNS)
+                      }
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 9, background: 'transparent', border: 'none', padding: 0, cursor: loaded ? 'pointer' : 'default' }}
+                  >
+                    <span style={{ fontSize: 11.5, color: resetTurns > 0 ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                      {resetTurns > 0 ? 'On' : 'Off'}
+                    </span>
+                    <span
+                      aria-hidden
+                      style={{
+                        position: 'relative',
+                        width: 34,
+                        height: 18,
+                        borderRadius: 'var(--r-pill)',
+                        background: resetTurns > 0 ? 'var(--accent)' : 'var(--bg-input)',
+                        border: `1px solid ${resetTurns > 0 ? 'var(--accent)' : 'var(--bd-1)'}`,
+                        transition: 'background .12s ease'
+                      }}
+                    >
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 1,
+                          left: resetTurns > 0 ? 17 : 1,
+                          width: 14,
+                          height: 14,
+                          borderRadius: '50%',
+                          background: resetTurns > 0 ? 'var(--tx-onaccent)' : 'var(--tx-4)',
+                          transition: 'left .12s ease'
+                        }}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </AdvancedSection>
           </Section>
 
           {/* ── Providers ──────────────────────────────────────────────── */}
