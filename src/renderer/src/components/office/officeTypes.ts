@@ -42,6 +42,10 @@ export interface OfficeAgent {
    *  running in the folder it uses. Main reads it from this computer; for a set-up one
    *  `online` / `status` above already come from it. */
   ownSession?: OwnSession
+  /** Set when the office says this character last ran on THIS computer (main compares
+   *  the reported salted machine hash with its own). `sameUser` false = another OS
+   *  account here, named by `user`. Absent for other computers and old CLIs. */
+  machineHere?: { user: string; sameUser: boolean }
 }
 
 /**
@@ -181,6 +185,11 @@ function predominant(xs: string[]): string {
  * loop AND no current-account signal at all. Any current-account signal (a tracked
  * workspace OR a non-foreign loop, incl. a loop whose owner was unreadable → not
  * foreign) keeps it in the current "On this machine" bucket.
+ *
+ * Where its characters last ran (`machineHere`, reported by the CLI and kept by the
+ * office) counts too, so an OFFLINE office of another account on this computer is
+ * still recognised: reported here under this account → a current signal; under
+ * another account → a foreign one. Live loops name the account when both apply.
  */
 export function classifyOfficeLocality(
   group: Pick<OfficeGroup, 'agents'>,
@@ -202,8 +211,15 @@ export function classifyOfficeLocality(
       hasCurrent = true
     }
   }
+  const reportedUsers: string[] = []
+  for (const a of group.agents) {
+    if (!a.machineHere) continue
+    if (a.machineHere.sameUser) hasCurrent = true
+    else reportedUsers.push(a.machineHere.user)
+  }
   if (hasCurrent) return { kind: 'current' }
   if (foreignUsers.length) return { kind: 'foreign', user: predominant(foreignUsers) }
+  if (reportedUsers.length) return { kind: 'foreign', user: predominant(reportedUsers) }
   return { kind: 'none' }
 }
 

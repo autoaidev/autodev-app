@@ -8,6 +8,7 @@ import { resolveCliJs, nodeRunner } from './cli'
 import { resolveBinOnPath } from './spawnEnv'
 import { isValidSessionId, safeSeg, safeMcpUrl, safeWsUrl, isSecureBaseUrl } from './officeSanitize'
 import { humanizeFetchError } from './netError'
+import { machineHereOf, machineSelf, type MachineHere } from './machineIdentity'
 // NOTE: appSettings imports DEFAULT_OFFICE_BASE from this module; the dependency
 // is only ever used inside function bodies (never at module top level) on both
 // sides, so the cycle resolves before either is called.
@@ -132,6 +133,9 @@ export interface OfficeAgent {
    *  Also set (setUp: false) while the user's session runs in a character's default
    *  folder, where starting an agent would be a second one. */
   ownSession?: OwnSessionInfo
+  /** Set when the office says this character last ran on THIS computer (salted
+   *  machine hash match, see machineIdentity.ts); `sameUser` false = another OS account. */
+  machineHere?: MachineHere
 }
 
 /** One row of an agent's in-office conversation, normalized from the office
@@ -1416,7 +1420,8 @@ export class PixelOfficeClient {
         isLeader: a.isLeader === true,
         role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined,
         reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined,
-        wake: wakeOf(a.wake)
+        wake: wakeOf(a.wake),
+        machineHere: machineHereOf(a.host, machineSelf())
       }, this.ownSessions?.view(o.slug, String(a.id)) ?? null))
     }
     return { agents, wellFormed }

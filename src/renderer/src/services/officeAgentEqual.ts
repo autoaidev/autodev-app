@@ -26,7 +26,8 @@ export function agentEqual(a: OfficeAgent, b: OfficeAgent): boolean {
     (a.role ?? '') === (b.role ?? '') &&
     a.reach === b.reach &&
     JSON.stringify(a.wake ?? null) === JSON.stringify(b.wake ?? null) &&
-    JSON.stringify(a.ownSession ?? null) === JSON.stringify(b.ownSession ?? null)
+    JSON.stringify(a.ownSession ?? null) === JSON.stringify(b.ownSession ?? null) &&
+    JSON.stringify(a.machineHere ?? null) === JSON.stringify(b.machineHere ?? null)
   )
 }
 /** Keep each unchanged character's PREVIOUS object, so a poll where one character

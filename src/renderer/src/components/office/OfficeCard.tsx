@@ -44,6 +44,10 @@ export interface OfficeCardProps {
    *  watch-only here (not an assertion it's on another machine), so the user isn't
    *  surprised its characters can't be operated from this app. */
   liveElsewhere?: boolean
+  /** The office lives on this computer under ANOTHER OS account (named here). It runs
+   *  there, not as this user: no Spawn/Stop (that would start a second copy) — Open map
+   *  and watching only. */
+  otherAccount?: string
 }
 
 export function OfficeCard({
@@ -57,8 +61,11 @@ export function OfficeCard({
   onStop,
   onOpenBrowser,
   workingIds,
-  liveElsewhere = false
+  liveElsewhere: liveElsewhereProp = false,
+  otherAccount
 }: OfficeCardProps): React.JSX.Element {
+  // Another account's office is watch-only here, like one managed elsewhere.
+  const liveElsewhere = liveElsewhereProp && !otherAccount
   const total = group.agents.length
   const online = group.onlineCount
   const toStart = startable ?? group.agents.length - online
@@ -133,6 +140,15 @@ export function OfficeCard({
         </div>
       )}
 
+      {otherAccount && (
+        <div
+          title={`This office belongs to the ${otherAccount} account on this computer and runs under it. Start or stop it from that account; here you can open the map and watch.`}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}
+        >
+          <Icon name="external" size={10} /> {otherAccount}'s office · runs under that account
+        </div>
+      )}
+
       {/* per-character segment ticks — Advanced only (the LIVE count conveys it) */}
       {advanced && (
         <div className="ad-compact-hide" style={{ display: 'flex', gap: 3 }} aria-hidden>
@@ -181,7 +197,7 @@ export function OfficeCard({
             — hide both so you can't try to stop or double-spawn an office this app
             doesn't run. A fully-offline office has liveElsewhere=false, so "Spawn
             office" to start it locally still shows. */}
-        {running && !liveElsewhere && (
+        {running && !liveElsewhere && !otherAccount && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button
               variant="secondary"
@@ -196,7 +212,7 @@ export function OfficeCard({
             </Button>
           </div>
         )}
-        {toStart > 0 && !liveElsewhere && (
+        {toStart > 0 && !liveElsewhere && !otherAccount && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button
               variant="primary"
@@ -216,7 +232,7 @@ export function OfficeCard({
         )}
         {/* "Open map" — Advanced only; in Basic the office's detail header carries the
             equivalent "Open in browser", so the card stays to ONE primary action. */}
-        {advanced && (
+        {(advanced || otherAccount) && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button variant="secondary" size="sm" block onClick={onOpenBrowser} title="Open this office in your browser">
               Open map
