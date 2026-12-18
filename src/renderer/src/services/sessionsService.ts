@@ -130,9 +130,16 @@ function createStore<T extends object>(initial: T): Store<T> {
 interface DiscoveryState {
   list: SessionMeta[]
   loading: boolean
+  /** The last scan took longer than SCAN_TIMEOUT_MS (or failed) — the list may be
+   *  stale/empty. A late result still lands and clears this. */
+  stalled: boolean
 }
 
-const discoveryStore = createStore<DiscoveryState>({ list: [], loading: true })
+const discoveryStore = createStore<DiscoveryState>({ list: [], loading: true, stalled: false })
+
+/** Cap on how long the list shows "Scanning sessions…" before it gives up and says
+ *  so (the CLI scan can hang on a huge or locked store). */
+export const SCAN_TIMEOUT_MS = 20_000
 
 let discoverInflight: Promise<void> | null = null
 
@@ -165,19 +172,30 @@ export function reconcileSessions(prev: SessionMeta[], next: SessionMeta[]): Ses
  *  `force` bypasses main's unchanged-stores skip (the user's explicit Refresh). */
 async function discover(force = false): Promise<void> {
   if (discoverInflight) return discoverInflight
-  discoverInflight = (async () => {
+  const scan = (async () => {
     try {
       const l = (await window.api.sessionsDiscover(force)) as SessionMeta[]
       const cur = discoveryStore.get()
       const list = reconcileSessions(cur.list, Array.isArray(l) ? l : [])
-      if (list !== cur.list || cur.loading) discoveryStore.set({ list, loading: false })
+      if (list !== cur.list || cur.loading || cur.stalled) discoveryStore.set({ list, loading: false, stalled: false })
     } catch (e) {
       console.error('[sessionsService.discover]', e)
-      discoveryStore.set({ loading: false })
-    } finally {
-      discoverInflight = null
+      discoveryStore.set({ loading: false, stalled: true })
     }
   })()
+  // Time-box the spinner: after SCAN_TIMEOUT_MS stop "Scanning…" and flag the scan
+  // as stalled. The scan itself keeps going; a late result still lands above.
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      if (discoveryStore.get().loading) discoveryStore.set({ loading: false, stalled: true })
+      resolve()
+    }, SCAN_TIMEOUT_MS)
+  })
+  discoverInflight = Promise.race([scan, timeout]).finally(() => {
+    if (timer) clearTimeout(timer)
+    discoverInflight = null
+  })
   return discoverInflight
 }
 
@@ -213,6 +231,8 @@ function releaseActivePoll(): void {
 
 /** The user's explicit Refresh: always rescans (bypasses the unchanged skip). */
 function forceDiscover(): Promise<void> {
+  // After a stalled scan, show "Scanning…" again while the retry runs.
+  if (discoveryStore.get().stalled) discoveryStore.set({ loading: true, stalled: false })
   return discover(true)
 }
 
@@ -536,6 +556,8 @@ export interface SessionsList {
   /** Count of sessions for a provider filter (`'all'` = everything). */
   providerCount: (p: ProviderFilter) => number
   loading: boolean
+  /** The last scan timed out or failed (see SCAN_TIMEOUT_MS). */
+  stalled: boolean
   /** Force an immediate rescan. */
   refresh: () => Promise<void>
 }
@@ -549,7 +571,7 @@ export function useSessions(opts?: {
   const query = opts?.query ?? ''
   const active = opts?.active ?? true
 
-  const { list, loading } = useSyncExternalStore(discoveryStore.subscribe, discoveryStore.get)
+  const { list, loading, stalled } = useSyncExternalStore(discoveryStore.subscribe, discoveryStore.get)
 
   // Always seed once on mount so a hidden (inactive) view still has data.
   useEffect(() => {
@@ -599,6 +621,7 @@ export function useSessions(opts?: {
     total: list.length,
     providerCount,
     loading,
+    stalled,
     refresh: forceDiscover
   }
 }

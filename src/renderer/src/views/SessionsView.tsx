@@ -63,7 +63,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
   // backToTerminal) deselects the transcript, hence the sync effect.
   const [selRef, setSelRef] = useState<SessionMeta | null>(null)
 
-  const { shown, groups, groupOrder, liveCount, total, providerCount, loading, refresh } = useSessions({
+  const { shown, groups, groupOrder, liveCount, total, providerCount, loading, stalled, refresh } = useSessions({
     provider: filter,
     query,
     active
@@ -130,9 +130,14 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
         <div className="sv-list-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <strong style={{ fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>Sessions</strong>
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
-              {total} · {liveCount} live
-            </span>
+            {/* Readable counts ("12 sessions · 2 live"), and nothing at all over an
+                empty list instead of a cryptic "0 · 0 live". */}
+            {total > 0 && (
+              <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', fontFeatureSettings: 'var(--fvn-tabular)' }}>
+                {total} {total === 1 ? 'session' : 'sessions'}
+                {liveCount > 0 && ` · ${liveCount} live`}
+              </span>
+            )}
             <div style={{ flex: 1 }} />
             <Button variant="primary" size="sm" onClick={newSession} title="Spawn a new interactive Claude session in a folder">
               <Icon name="plus" size={12} /> New session
@@ -188,9 +193,31 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
         <div className="sv-list-scroll">
           {loading && <div className="sv-empty">Scanning sessions…</div>}
           {!loading && shown.length === 0 && (
-            <div className="sv-empty">
-              {total === 0 ? 'No sessions found on this machine.' : `No matching ${filter === 'all' ? '' : filter + ' '}sessions.`}
-            </div>
+            stalled && total === 0 ? (
+              // The scan ran past its time limit (sessionsService SCAN_TIMEOUT_MS) —
+              // say so and offer a retry instead of spinning forever.
+              <div className="sv-empty">
+                <div style={{ fontWeight: 600, color: 'var(--tx-2)' }}>Couldn’t finish scanning</div>
+                Looking for sessions took too long.
+                <div style={{ marginTop: 10 }}>
+                  <Button variant="secondary" size="sm" onClick={() => void refresh()}>Try again</Button>
+                </div>
+              </div>
+            ) : total === 0 ? (
+              <div className="sv-empty">
+                <div style={{ fontWeight: 600, color: 'var(--tx-2)' }}>No sessions yet</div>
+                Claude, grok, opencode and Copilot sessions on this computer show up here.
+                <div style={{ marginTop: 10 }}>
+                  <Button variant="primary" size="sm" onClick={newSession}>
+                    <Icon name="plus" size={12} /> New session
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="sv-empty">
+                No matching {filter === 'all' ? '' : filter + ' '}sessions.
+              </div>
+            )
           )}
 
           {!loading && groupOrder.map((gid) => {
