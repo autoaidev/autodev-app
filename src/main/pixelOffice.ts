@@ -1099,15 +1099,23 @@ export class PixelOfficeClient {
     const pending = this._spriteInflight.get(idx)
     if (pending) return pending
     const p = (async (): Promise<string | undefined> => {
-      try {
-        const r = await fetchT(`${this.base}/assets/characters/char_${idx}.png`, { headers: { Accept: 'image/png' } }, 8_000)
-        if (!r.ok) return undefined
-        const buf = Buffer.from(await r.arrayBuffer())
-        if (buf.length === 0 || buf.length > 512_000) return undefined // sanity bound
-        const uri = `data:image/png;base64,${buf.toString('base64')}`
-        this._spriteCache.set(idx, uri)
-        return uri
-      } catch { return undefined }
+      // Prefer the square head-and-shoulders portrait (pixel-office ≥ af35849,
+      // scripts/generate-portraits.mjs); an older server lacks it, so fall back to
+      // the sheet, which AgentAvatar crops. A missing file can come back as the
+      // SPA's 200 text/html, so only a real PNG counts.
+      for (const path of [`/assets/characters/portrait/char_${idx}.png`, `/assets/characters/char_${idx}.png`]) {
+        try {
+          const r = await fetchT(`${this.base}${path}`, { headers: { Accept: 'image/png' } }, 8_000)
+          if (!r.ok) continue
+          const buf = Buffer.from(await r.arrayBuffer())
+          if (buf.length < 24 || buf.length > 512_000) continue // sanity bound
+          if (buf.readUInt32BE(0) !== 0x89504e47) continue // not a PNG
+          const uri = `data:image/png;base64,${buf.toString('base64')}`
+          this._spriteCache.set(idx, uri)
+          return uri
+        } catch { /* try the next source */ }
+      }
+      return undefined
     })().finally(() => { this._spriteInflight.delete(idx) })
     this._spriteInflight.set(idx, p)
     return p
