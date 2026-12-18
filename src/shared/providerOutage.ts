@@ -12,8 +12,8 @@
  *
  * Two sources feed the same ProviderWait shape:
  *   1. LOCAL hooks (providerWaitFromHooks) — works with no office server at all.
- *   2. The OFFICE state (officeAgentProviderWait) — the ADAPTER below. The office
- *      server's field names are not final; map them there, in one place.
+ *   2. The OFFICE state (officeAgentProviderWait) — the ADAPTER below, mapping the
+ *      agent row's `providerOutage` (pixel-office 4ca484a) in one place.
  * aggregateOutages folds both into one entry per provider family for the office
  * banner and the top-bar pill (outageBannerText / outagePillText).
  */
@@ -145,9 +145,9 @@ export function providerWaitFromHooks(tailText: string, nowMs: number, sinceMs?:
 /**
  * ADAPTER — the office server's view of one character → ProviderWait | null.
  *
- * The pixel-office side is being built in parallel and its field names are not
- * final. This is the ONE place to map them: it accepts the row's raw JSON (from
- * /api/agents) and currently understands an object under any of
+ * Primary shape (pixel-office 4ca484a): `providerOutage` on the agent row (from
+ * /api/offices/<slug>/agents). For older/interim servers it also understands an
+ * object under any of
  *   providerWait · provider_wait · providerUnavailable · provider_unavailable ·
  *   waitingForProvider · waiting_for_provider
  * carrying the same fields as the hook line (provider, providerFamily,
@@ -157,6 +157,17 @@ export function providerWaitFromHooks(tailText: string, nowMs: number, sinceMs?:
  */
 export function officeAgentProviderWait(row: any, nowMs: number): ProviderWait | null {
   if (!row || typeof row !== 'object') return null
+  // pixel-office 4ca484a (final): `attention: 'provider-down'` + `providerOutage:
+  // {provider: family, providerId, label, since, nextTryAt, attempt, message}`; both
+  // null when not waiting or when the report is >10 min old (the server ages it out).
+  const po = row.providerOutage
+  if (po && typeof po === 'object') {
+    return waitFromFields({
+      provider: po.providerId, providerFamily: po.provider ?? familyOf(po.providerId), providerLabel: po.label,
+      since: po.since, nextTryAt: po.nextTryAt, attempt: po.attempt, message: po.message
+    }, nowMs)
+  }
+  // Older / interim shapes (harmless guesses kept from before the names were final).
   const o =
     row.providerWait ?? row.provider_wait ?? row.providerUnavailable ?? row.provider_unavailable ??
     row.waitingForProvider ?? row.waiting_for_provider ??

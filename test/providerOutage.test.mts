@@ -97,6 +97,13 @@ test('garbage lines are skipped', () => {
   assert.equal(providerWaitFromHooks('', NOW), null)
 })
 
+test('office adapter: pixel-office providerOutage (final names)', () => {
+  const w = officeAgentProviderWait({ id: 7, attention: 'provider-down', providerOutage: { provider: 'grok', providerId: 'grok-acp', label: 'Grok', since: SINCE, nextTryAt: iso(-40_000), attempt: 5, message: 'HTTP 503' } }, NOW)
+  assert.deepEqual(w && [w.family, w.label, w.provider, w.since, w.attempt, w.message], ['grok', 'Grok', 'grok-acp', SINCE, 5, 'HTTP 503'])
+  assert.equal(officeAgentProviderWait({ id: 7, attention: null, providerOutage: null, status: 'working' }, NOW), null)
+  assert.equal(officeAgentProviderWait({ providerOutage: { providerId: 'grok-cli' } }, NOW)?.label, 'Grok')
+})
+
 test('office adapter: the known shapes map, others are null', () => {
   const w = officeAgentProviderWait({ id: 7, providerWait: { provider: 'grok-acp', providerLabel: 'Grok', since: SINCE, updatedAt: iso(60_000) } }, NOW)
   assert.equal(w?.label, 'Grok')
