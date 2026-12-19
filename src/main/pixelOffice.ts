@@ -21,8 +21,8 @@ import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type Rep
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { retryTurnOff, turnOff, turnOn, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
 import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
-import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection } from './mcpJsonEdit'
-import { canTurnWorkerOff, cliKnowsWake, keylessOfficeEntry, tryOfficeBridge, type WorkerOff } from './cliShim'
+import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection, keylessOfficeEntry, officeLauncher, migrateOfficeEntries } from './mcpJsonEdit'
+import { cliKnowsWake, tryOfficeBridge } from './cliShim'
 import { connectionState, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -302,7 +302,17 @@ function officeMcpServer(key: string, url: string, fileBrowser = false): Record<
     if (baseEnv.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = '1'
     return { type: 'stdio', command: cmd, args: [cli, 'mcp-operate', '--key', key, '--url', url, ...fb], env }
   }
-  return { type: 'stdio', command: 'npx', args: ['-y', 'autodev-cli', 'mcp-operate', '--key', key, '--url', url, ...fb] }
+  return { type: 'stdio', ...officeLauncher(['mcp-operate', '--key', key, '--url', url, ...fb]) }
+}
+
+/** Office entries an older app wrote with the ~/.autodev/bin/autodev shim (or a bare
+ *  `npx autodev-cli`) → `npx -y autodev-cli@latest`, same arguments. Never throws. */
+export function migrateFolderEntries(dir: string): void {
+  try {
+    const r = migrateOfficeEntries(dir)
+    if (r.migrated.length) dbg('office entries →', 'autodev-cli@latest', 'in', dir, r.migrated.join(', '))
+    for (const e of r.errors) dbg('office entry migration:', e)
+  } catch (e) { dbg('office entry migration failed:', String((e as Error)?.message ?? e)) }
 }
 
 /**
@@ -2232,16 +2242,15 @@ export class PixelOfficeClient {
         key = typeof creds.apiKey === 'string' ? creds.apiKey : ''
       }
       if (!key) return { error: 'The office didn’t return a key for this character.' }
-      const { shim, off } = await this.bridgeLauncher()
       const ours = characterFolderFor(officeSlug, agentId, agentSlug)
+      migrateFolderEntries(dir)
       // Synchronous from here on (no await) — the name is picked inside the write.
       const r = ensureCharacterConnection(dir, {
         slug: safeSeg(agentSlug || agentId),
         key,
-        // Where the user runs the character themselves, the bridge never starts a Claude of
-        // its own: a CLI without a switch for that gets no live connection instead. With a
-        // loop, an older CLI keeps the plain entry (the loop does the tasks).
-        entry: keylessOfficeEntry(shim, dir, off === '--no-worker' || isSessionOperated(ours) ? off : undefined),
+        // `npx -y autodev-cli@latest mcp-operate <dir> --no-worker`: the bridge never starts
+        // a Claude of its own (the user's session or the loop does the tasks).
+        entry: keylessOfficeEntry(dir),
         ours: ours?.mcpAdded ? ours.mcpServer : null,
         writeMcpJson: ours?.connectSessions !== false
       })
@@ -2263,6 +2272,7 @@ export class PixelOfficeClient {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     const entry = characterFolderFor(officeSlug, agentId, undefined)
     if (!entry) return { error: 'This character doesn’t work in a folder of yours.' }
+    migrateFolderEntries(entry.path)
     try {
       const c = (await this.getJson(`/api/offices/${encodeURIComponent(officeSlug)}/agents/${encodeURIComponent(agentId)}/credentials`))?.data ?? {}
       const key = typeof c.apiKey === 'string' ? c.apiKey : ''
@@ -2283,23 +2293,22 @@ export class PixelOfficeClient {
   async officeConnection(officeSlug: string, agentId: string): Promise<ConnectionState | { error: string }> {
     const c = await this._connectionOf(officeSlug, agentId)
     if ('error' in c) return c
-    return this.connectionShown(connectionState(c.entry.path, c.key, c.entry.mcpServer), c.entry, (await this.bridgeLauncher()).off)
+    return this.connectionShown(connectionState(c.entry.path, c.key, c.entry.mcpServer), c.entry)
   }
 
   /** What the control needs to know on top of the entry itself. */
-  private connectionShown(s: ConnectionState, entry: CharacterFolderEntry, off: WorkerOff): ConnectionState {
+  private connectionShown(s: ConnectionState, entry: CharacterFolderEntry): ConnectionState {
     const { worker, ...rest } = s
-    return {
-      ...rest,
-      ...(worker && isSessionOperated(entry) ? { worker } : {}), // else the loop does the tasks
-      ...((s.kind === 'http' || s.polling) && off !== '--no-worker' ? { noLive: 'cli' as const } : {})
-    }
+    // The entry runs `autodev-cli@latest`, which always can hold the live connection
+    // without a Claude of its own, so a live connection is always offered (no noLive).
+    return { ...rest, ...(worker && isSessionOperated(entry) ? { worker } : {}) } // else the loop does the tasks
   }
 
-  /** The stable launcher, and how ITS CLI is kept from starting a Claude of its own. */
-  private async bridgeLauncher(): Promise<{ shim: string; off: WorkerOff }> {
-    const { shim, cliJs } = await ensureCliShim()
-    return { shim, off: cliJs && await canTurnWorkerOff(shim, cliJs) ? '--no-worker' : '--no-socket' }
+  /** The local launcher (~/.autodev/bin/autodev): only used to try a connection out
+   *  before switching, never written into a folder. */
+  private async bridgeLauncher(): Promise<{ shim: string }> {
+    const { shim } = await ensureCliShim()
+    return { shim }
   }
 
   private readSettings(dir: string): Record<string, unknown> {
@@ -2312,14 +2321,14 @@ export class PixelOfficeClient {
     if ('error' in c) return c
     const dir = c.entry.path
     if (to === 'operate' && !resolveCliJs()) return { error: 'The bundled autodev CLI could not be located, so nothing was changed.' }
-    const { shim, off } = await this.bridgeLauncher()
+    const { shim } = await this.bridgeLauncher()
     const d: SwitchDeps = {
       dir, key: c.key, officeUrl: c.url, saved: c.entry.savedEntry, knownServer: c.entry.mcpServer,
       binding: { ...attachedSettingsPatch(this.readSettings(dir), c.entry), ...c.binding },
-      operateEntry: keylessOfficeEntry(shim, dir, off),
-      live: off === '--no-worker',
+      operateEntry: keylessOfficeEntry(dir),
+      live: true,
       confirmPrivate: ensureAutodevExcluded,
-      tryStart: () => tryOfficeBridge(shim, dir, off),
+      tryStart: () => tryOfficeBridge(shim, dir, '--no-worker'),
       beforeKeyStored: () => {
         // Sign-out takes the key out of the folders on record, recognised by its hash.
         if (!this.recordProvisioned(dir)) throw new Error('AutoDev couldn’t note the folder for sign-out')
@@ -2337,7 +2346,7 @@ export class PixelOfficeClient {
     if (before !== r.state.kind) {
       try { wakeOff = turnOff(dir, { keyHash: keyHash(c.key) }) } catch (e) { return { error: `The connection was switched, but Claude still uses the old one here: ${String((e as Error)?.message ?? e)}`, hint: `In the folder, run: claude mcp remove ${r.state.server} -s local` } }
     }
-    return { ok: true, state: this.connectionShown(r.state, c.entry, off), ...(wakeOff ? { wakeOff: true } : {}) }
+    return { ok: true, state: this.connectionShown(r.state, c.entry), ...(wakeOff ? { wakeOff: true } : {}) }
   }
 
   // ── may office messages start turns in the user's session? (sessionWake.ts) ──

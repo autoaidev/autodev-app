@@ -14,7 +14,7 @@
  *    `.mcp.json` stays a symlink) and keep the file's own mode.
  *
  * Attached folders (a character works in the user's own repo) get a KEY-LESS
- * connection (`<shim> mcp-operate <dir>` — the bridge reads the key from the
+ * connection (`npx -y autodev-cli@latest mcp-operate <dir>` — the bridge reads the key from the
  * git-excluded `.autodev/settings.json`), so no secret ever lands where git sees
  * it, and a TRACKED `.mcp.json` is never edited (the loop connects through
  * `.autodev/office-mcp.json` instead). Reuse is by agent KEY only: an entry that
@@ -344,7 +344,12 @@ export function ensureCharacterConnection(dir: string, want: {
   }
   // The user's own entry, switched to the key-less form earlier: one per folder is enough.
   const keyless = Object.keys(servers).find((n) => isOperateEntryFor(servers[n], dir))
-  if (keyless) return { ok: true, status: 'existing', server: keyless }
+  if (keyless) {
+    // Written by an older app with a launcher it no longer uses: same arguments, new launcher.
+    if (!isOutdatedOfficeEntry(servers[keyless], dir)) return { ok: true, status: 'existing', server: keyless }
+    const w = upsertMcpServer(file, keyless, upgradedOfficeEntry(servers[keyless]), 0o644)
+    return 'error' in w ? { ok: true, status: 'local-only', server: base, reason: w.error } : { ok: true, status: 'updated', server: keyless }
+  }
   const name = freeServerName(servers, base)
   const w = upsertMcpServer(file, name, want.entry, 0o644)
   if ('error' in w) return { ok: true, status: 'local-only', server: base, reason: w.error }
@@ -408,10 +413,104 @@ export function isAutodevKeyedEntry(e: Record<string, unknown>): boolean {
 }
 
 /** A key-less `mcp-operate <dir>` entry: the bridge of the character whose key is in
- *  `<dir>/.autodev/settings.json`. */
+ *  `<dir>/.autodev/settings.json`. Any launcher: `npx -y autodev-cli@latest`, `cmd /c npx …`,
+ *  the old `~/.autodev/bin/autodev` shim, or a plain `autodev`. */
 export function isOperateEntryFor(e: Record<string, unknown> | undefined, dir: string): boolean {
-  const args = Array.isArray(e?.args) ? e.args.map(String) : []
-  return args[0] === 'mcp-operate' && args[1] === dir && entryKey(e as Record<string, unknown>) === null
+  if (!e || typeof e !== 'object') return false
+  const op = splitOfficeLauncher(e)?.operate ?? []
+  return op[0] === 'mcp-operate' && op[1] === dir && entryKey(e) === null
+}
+
+// ── the launcher of AutoDev's key-less office entries ───────────────────────
+
+/** What an office entry runs: always the newest published CLI, fetched by npx. */
+export const OFFICE_CLI_SPEC = 'autodev-cli@latest'
+
+/** `npx -y autodev-cli@latest <args>` as an MCP entry; Windows needs `cmd /c` to run npx. */
+export function officeLauncher(args: string[], platform: NodeJS.Platform = process.platform): { command: string; args: string[] } {
+  const npx = ['-y', OFFICE_CLI_SPEC, ...args]
+  return platform === 'win32' ? { command: 'cmd', args: ['/c', 'npx', ...npx] } : { command: 'npx', args: npx }
+}
+
+/** What keeps the bridge from starting a Claude of its own (see cliShim WorkerOff). */
+export type OfficeWorkerOff = '--no-worker' | '--no-socket'
+
+/** The key-less office MCP entry for an attached folder: the bridge reads the key from
+ *  `<dir>/.autodev/settings.json` (git-excluded) at runtime. `--no-worker` by default:
+ *  the CLI npx fetches is always new enough for it. */
+export function keylessOfficeEntry(dir: string, off: OfficeWorkerOff | null = '--no-worker', platform: NodeJS.Platform = process.platform): Record<string, unknown> {
+  return officeLauncher(['mcp-operate', dir, ...(off ? [off] : [])], platform)
+}
+
+/** The app's old launcher, `~/.autodev/bin/autodev` (or `autodev.cmd`): office entries
+ *  must not point at it any more. */
+const LEGACY_SHIM = /(^|[\\/])\.autodev[\\/]bin[\\/]autodev(\.cmd)?$/i
+const CLI_SPEC = /^autodev-cli(@.*)?$/
+
+type LauncherKind = 'shim' | 'npx-bare' | 'npx-latest' | 'npx-other' | 'other'
+
+/** Split an entry into its launcher and the CLI arguments it runs (`mcp-operate …`). */
+function splitOfficeLauncher(e: Record<string, unknown>): { kind: LauncherKind; operate: string[] } | null {
+  const command = typeof e.command === 'string' ? e.command : ''
+  const args = Array.isArray(e.args) ? e.args.map(String) : []
+  const npxAt = (i: number): { kind: LauncherKind; operate: string[] } | null => {
+    if (args[i] !== '-y' || !CLI_SPEC.test(args[i + 1] ?? '')) return null
+    const spec = args[i + 1]
+    return { kind: spec === 'autodev-cli' ? 'npx-bare' : spec === OFFICE_CLI_SPEC ? 'npx-latest' : 'npx-other', operate: args.slice(i + 2) }
+  }
+  if (LEGACY_SHIM.test(command)) return { kind: 'shim', operate: args }
+  const c = command.toLowerCase()
+  if (c === 'npx' || c === 'npx.cmd') return npxAt(0) ?? { kind: 'other', operate: args }
+  if ((c === 'cmd' || c === 'cmd.exe') && args[0]?.toLowerCase() === '/c' && ['npx', 'npx.cmd'].includes(args[1]?.toLowerCase() ?? '')) return npxAt(2) ?? { kind: 'other', operate: args }
+  return { kind: 'other', operate: args }
+}
+
+/**
+ * A key-less office entry the app wrote with a launcher it no longer uses: the
+ * `~/.autodev/bin/autodev` shim (which failed in users' folders) or a bare,
+ * unversioned `npx -y autodev-cli`. Only `mcp-operate <dir>` entries without a key (and
+ * no url) count; anything else is the user's and is left alone.
+ */
+export function isOutdatedOfficeEntry(e: unknown, dir?: string): boolean {
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return false
+  const o = e as Record<string, unknown>
+  if (typeof o.url === 'string' || entryKey(o) !== null) return false
+  const s = splitOfficeLauncher(o)
+  if (!s || (s.kind !== 'shim' && s.kind !== 'npx-bare')) return false
+  return s.operate[0] === 'mcp-operate' && typeof s.operate[1] === 'string' && (dir === undefined || s.operate[1] === dir)
+}
+
+/** The same entry (same CLI arguments, every other field kept) run by `npx … @latest`. */
+export function upgradedOfficeEntry(e: Record<string, unknown>, platform: NodeJS.Platform = process.platform): Record<string, unknown> {
+  const s = splitOfficeLauncher(e)
+  return { ...e, ...officeLauncher(s?.operate ?? [], platform) }
+}
+
+/**
+ * Rewrite the outdated office entries (isOutdatedOfficeEntry) of `dir`: in
+ * `.autodev/office-mcp.json` (the app's own file) and in `.mcp.json` only when git
+ * doesn't track it. Only those values change; returns the servers rewritten.
+ */
+export function migrateOfficeEntries(dir: string, opts: { isTracked?: (dir: string, rel: string) => boolean | null; platform?: NodeJS.Platform } = {}): { migrated: string[]; errors: string[] } {
+  const migrated: string[] = []
+  const errors: string[] = []
+  for (const rel of [OFFICE_MCP_FILE, '.mcp.json']) {
+    const file = nodePath.join(dir, rel)
+    const text = readOrNull(file)
+    if (text === null) continue
+    const p = parseMcpText(text)
+    if (!p.ok) continue
+    const stale = Object.entries(serversOf(p.root)).filter(([, e]) => isOutdatedOfficeEntry(e, dir))
+    if (!stale.length) continue
+    if (rel === '.mcp.json' && (opts.isTracked ?? isTrackedByGit)(dir, rel) !== false) continue
+    let out = text
+    for (const [name, e] of stale) {
+      const r = upsertServerText(out, name, upgradedOfficeEntry(e, opts.platform))
+      if (r.ok) { out = r.text; migrated.push(`${rel}:${name}`) } else errors.push(`Didn’t change ${file} — ${r.error}.`)
+    }
+    if (out !== text) { try { writeFileAtomic(file, out) } catch (x) { errors.push(`Couldn’t write ${file} — ${String((x as Error)?.message ?? x)}`) } }
+  }
+  return { migrated, errors }
 }
 
 /** The note for a reused entry that was switched to the key-less form and stays in the

@@ -16,9 +16,10 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
   ensureCharacterConnection, releaseOfficeConnection, upsertMcpServer, removeMcpServer, parseMcpText, upsertServerText,
-  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE, isAutodevHookEntry, keyHash, removeServerText, editableUnlessTracked
+  findServerByKey, entryKey, freeServerName, isTrackedByGit, stripAutodevHooks, writeFileAtomic, OFFICE_MCP_FILE, isAutodevHookEntry, keyHash, removeServerText, editableUnlessTracked,
+  keylessOfficeEntry, isOutdatedOfficeEntry, upgradedOfficeEntry, migrateOfficeEntries, isOperateEntryFor, officeLauncher
 } from '../src/main/mcpJsonEdit.ts'
-import { cliShimText, keylessOfficeEntry } from '../src/main/cliShim.ts'
+import { cliShimText } from '../src/main/cliShim.ts'
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpedit-'))
 after(() => fs.rmSync(base, { recursive: true, force: true }))
@@ -41,12 +42,22 @@ const untracked = (): boolean => false
 const read = (dir: string): any => JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'))
 const noKey = (s: string): boolean => !s.includes(MY_KEY) && !s.includes(OTHER_KEY)
 const want = (dir: string, extra: Partial<Parameters<typeof ensureCharacterConnection>[1]> = {}): Parameters<typeof ensureCharacterConnection>[1] =>
-  ({ slug: 'dev-1', key: MY_KEY, entry: keylessOfficeEntry(SHIM, dir), isTracked: untracked, ...extra })
+  ({ slug: 'dev-1', key: MY_KEY, entry: keylessOfficeEntry(dir), isTracked: untracked, ...extra })
 
-test('entries are KEY-LESS (mcp-operate <dir> via the stable shim); the shim falls back to npx', () => {
-  const e = keylessOfficeEntry(SHIM, '/home/u/code')
-  assert.deepEqual(e, { command: SHIM, args: ['mcp-operate', '/home/u/code'] })
+test('entries are KEY-LESS: npx -y autodev-cli@latest mcp-operate <dir> --no-worker (cmd /c on Windows), never the shim path', () => {
+  assert.deepEqual(keylessOfficeEntry('/home/u/code', '--no-worker', 'linux'),
+    { command: 'npx', args: ['-y', 'autodev-cli@latest', 'mcp-operate', '/home/u/code', '--no-worker'] })
+  assert.deepEqual(keylessOfficeEntry('/Users/u/code', undefined, 'darwin'),
+    { command: 'npx', args: ['-y', 'autodev-cli@latest', 'mcp-operate', '/Users/u/code', '--no-worker'] })
+  assert.deepEqual(keylessOfficeEntry('C:\\Users\\u\\my code', '--no-worker', 'win32'),
+    { command: 'cmd', args: ['/c', 'npx', '-y', 'autodev-cli@latest', 'mcp-operate', 'C:\\Users\\u\\my code', '--no-worker'] })
+  assert.deepEqual(keylessOfficeEntry('/d', null, 'linux').args, ['-y', 'autodev-cli@latest', 'mcp-operate', '/d'])
+  const e = keylessOfficeEntry('/home/u/code')
   assert.equal(entryKey(e), null)
+  assert.ok(!JSON.stringify(e).includes('.autodev/bin'))
+  for (const p of ['linux', 'win32'] as const) assert.ok(isOperateEntryFor(keylessOfficeEntry('/home/u/code', '--no-worker', p), '/home/u/code'))
+  assert.equal(isOperateEntryFor(keylessOfficeEntry('/home/u/code'), '/elsewhere'), false)
+  assert.deepEqual(officeLauncher(['mcp-operate', '--key', 'k'], 'linux'), { command: 'npx', args: ['-y', 'autodev-cli@latest', 'mcp-operate', '--key', 'k'] })
   const sh = cliShimText({ node: '/usr/bin/node', cliJs: "/opt/it's/cli.js", electronRunAsNode: false, win: false })
   assert.ok(sh.includes(`'/opt/it'\\''s/cli.js'`) && sh.includes("exec npx -y 'autodev-cli@latest' \"$@\""))
   assert.ok(cliShimText({ node: 'C:\\n.exe', cliJs: 'C:\\c.js', electronRunAsNode: true, win: true }).includes('ELECTRON_RUN_AS_NODE=1'))
@@ -70,7 +81,7 @@ test('KEEP EXISTING: an entry with THIS character\'s key (any name) is reused; .
   assert.equal(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'), before)
   const local = fs.readFileSync(path.join(dir, OFFICE_MCP_FILE), 'utf8')
   assert.ok(noKey(local), 'local office-mcp.json carries no key')
-  assert.deepEqual(JSON.parse(local).mcpServers['pixel-office-dev-1'], keylessOfficeEntry(SHIM, dir))
+  assert.deepEqual(JSON.parse(local).mcpServers['pixel-office-dev-1'], keylessOfficeEntry(dir))
 })
 
 test('M1 same-origin, different character/office: a same-NAME entry with another key is not ours → new name, theirs untouched', () => {
@@ -99,9 +110,9 @@ test('ADD NEW + MERGE: other servers, order, disabled flags, top-level keys, the
   const again = ensureCharacterConnection(dir, want(dir, { ours: 'pixel-office-dev-1' }))
   assert.deepEqual(again, { ok: true, status: 'existing', server: 'pixel-office-dev-1' })
   // A stale entry of OURS (e.g. an old launcher path) is refreshed in place.
-  const stale = ensureCharacterConnection(dir, want(dir, { ours: 'pixel-office-dev-1', entry: keylessOfficeEntry('/new/shim', dir) }))
+  const stale = ensureCharacterConnection(dir, want(dir, { ours: 'pixel-office-dev-1', entry: keylessOfficeEntry(dir, '--no-socket') }))
   assert.deepEqual(stale, { ok: true, status: 'updated', server: 'pixel-office-dev-1' })
-  assert.equal(read(dir).mcpServers['pixel-office-dev-1'].command, '/new/shim')
+  assert.deepEqual(read(dir).mcpServers['pixel-office-dev-1'].args.slice(-1), ['--no-socket'])
   assert.equal(Object.keys(read(dir).mcpServers).length, 4)
 })
 
@@ -114,7 +125,7 @@ test('B3: a TRACKED .mcp.json is never edited (real git repo) — local-only con
   assert.equal(isTrackedByGit(dir, 'nope.json'), false)
   assert.equal(isTrackedByGit(fresh(), '.mcp.json'), false)
   const before = fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')
-  const r = ensureCharacterConnection(dir, { slug: 'dev-1', key: MY_KEY, entry: keylessOfficeEntry(SHIM, dir) })
+  const r = ensureCharacterConnection(dir, { slug: 'dev-1', key: MY_KEY, entry: keylessOfficeEntry(dir) })
   assert.equal(r.ok && r.status, 'local-only')
   assert.match((r as { reason: string }).reason, /tracked by git/)
   assert.equal(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'), before)
@@ -194,7 +205,7 @@ test('REGRESSION (review A): package folder inside a repo whose .mcp.json there 
   execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'i'], { cwd: repo })
   assert.equal(isTrackedByGit(sub, '.mcp.json'), true)
   const before = fs.readFileSync(path.join(sub, '.mcp.json'), 'utf8')
-  const r = ensureCharacterConnection(sub, { slug: 'bob', key: MY_KEY, entry: keylessOfficeEntry(SHIM, sub) })
+  const r = ensureCharacterConnection(sub, { slug: 'bob', key: MY_KEY, entry: keylessOfficeEntry(sub) })
   assert.equal(r.ok && r.status, 'local-only')
   assert.equal(fs.readFileSync(path.join(sub, '.mcp.json'), 'utf8'), before)
 })
@@ -291,12 +302,12 @@ test('REGRESSION (round 4 t2 / item 3): detach strips only THIS character\'s key
 test('REGRESSION (round 4 t3 / item 7): .mcp.json tracked AFTER attach → unchecking + detach never edit it and say what to remove by hand', () => {
   const dir = fresh()
   execFileSync('git', ['init', '-q'], { cwd: dir })
-  const r = ensureCharacterConnection(dir, { slug: 'alice', key: MY_KEY, entry: keylessOfficeEntry(SHIM, dir), ours: null })
+  const r = ensureCharacterConnection(dir, { slug: 'alice', key: MY_KEY, entry: keylessOfficeEntry(dir), ours: null })
   assert.equal(r.ok && r.status, 'added')
   execFileSync('git', ['add', '.mcp.json'], { cwd: dir })
   execFileSync('git', ['-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'mcp'], { cwd: dir })
   const before = fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')
-  const off = ensureCharacterConnection(dir, { slug: 'alice', key: MY_KEY, entry: keylessOfficeEntry(SHIM, dir), ours: 'pixel-office-alice', writeMcpJson: false })
+  const off = ensureCharacterConnection(dir, { slug: 'alice', key: MY_KEY, entry: keylessOfficeEntry(dir), ours: 'pixel-office-alice', writeMcpJson: false })
   assert.match((off as { reason: string }).reason, /tracked \.mcp\.json — remove “pixel-office-alice” from it by hand/)
   const det = releaseOfficeConnection(dir, { mcpServer: 'pixel-office-alice', mcpAdded: true })
   assert.equal(det.removed, false)
@@ -387,4 +398,65 @@ test('REGRESSION (round 5 item 8): removing the FIRST sibling keeps the next one
   const p = parseMcpText((removeServerText('{"mcpServers":{"a":{}},"x":1}', 'a') as { text: string }).text)
   assert.ok(p.ok)
   assert.deepEqual((p as { root: any }).root, { mcpServers: {}, x: 1 })
+})
+
+test('MIGRATION: shim-path and bare-npx office entries → npx autodev-cli@latest (same args); foreign entries untouched', () => {
+  const dir = fresh()
+  const winShim = { command: 'C:\\Users\\u\\.autodev\\bin\\autodev.cmd', args: ['mcp-operate', dir, '--no-worker'] }
+  const shim = { type: 'stdio', command: SHIM, args: ['mcp-operate', dir, '--no-socket'], env: { A: '1' } }
+  const bare = { command: 'npx', args: ['-y', 'autodev-cli', 'mcp-operate', dir, '--no-worker'] }
+  const bareWin = { command: 'cmd', args: ['/c', 'npx', '-y', 'autodev-cli', 'mcp-operate', dir] }
+  const current = keylessOfficeEntry(dir, '--no-worker', 'linux')
+  const foreign = {
+    'my-db': { command: 'node', args: ['db.js'] },
+    'user-autodev': { command: 'autodev', args: ['mcp-operate', dir] }, // the user's own launcher
+    'keyed-shim': { command: SHIM, args: ['mcp-operate', '--key', MY_KEY, '--url', OFFICE] }, // carries a key
+    'other-dir': { command: SHIM, args: ['mcp-operate', '/some/other/dir'] },
+    'pinned': { command: 'npx', args: ['-y', 'autodev-cli@1.10.6', 'mcp-operate', dir] }, // the user's pin
+    'http': { type: 'http', url: OFFICE, headers: { Authorization: `Bearer ${OTHER_KEY}` } },
+    'current': current
+  }
+  for (const [n, e] of Object.entries(foreign)) assert.equal(isOutdatedOfficeEntry(e, dir), false, n)
+  for (const e of [winShim, shim, bare, bareWin]) assert.equal(isOutdatedOfficeEntry(e, dir), true, JSON.stringify(e.args.slice(0, 2)))
+  assert.deepEqual(upgradedOfficeEntry(shim, 'linux'), { type: 'stdio', command: 'npx', args: ['-y', 'autodev-cli@latest', 'mcp-operate', dir, '--no-socket'], env: { A: '1' } })
+  assert.deepEqual(upgradedOfficeEntry(winShim, 'win32'), { command: 'cmd', args: ['/c', 'npx', '-y', 'autodev-cli@latest', 'mcp-operate', dir, '--no-worker'] })
+  assert.deepEqual(upgradedOfficeEntry(bareWin, 'win32'), { command: 'cmd', args: ['/c', 'npx', '-y', 'autodev-cli@latest', 'mcp-operate', dir] })
+
+  const servers = { 'pixel-office-a': shim, 'pixel-office-b': bare, ...foreign }
+  const text = '{\n  // mine\n  "mcpServers": ' + JSON.stringify(servers, null, 2).split('\n').join('\n  ') + '\n}\n'
+  fs.writeFileSync(path.join(dir, '.mcp.json'), text)
+  fs.mkdirSync(path.join(dir, '.autodev'), { recursive: true })
+  fs.writeFileSync(path.join(dir, OFFICE_MCP_FILE), JSON.stringify({ mcpServers: { 'pixel-office-a': winShim } }))
+  // A tracked .mcp.json is not edited; our own office-mcp.json still is.
+  const t = migrateOfficeEntries(dir, { isTracked: () => true, platform: 'linux' })
+  assert.deepEqual(t.migrated, [`${OFFICE_MCP_FILE}:pixel-office-a`])
+  assert.equal(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'), text)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, OFFICE_MCP_FILE), 'utf8')).mcpServers['pixel-office-a'].args, ['-y', 'autodev-cli@latest', 'mcp-operate', dir, '--no-worker'])
+  const r = migrateOfficeEntries(dir, { isTracked: untracked, platform: 'linux' })
+  assert.deepEqual(r, { migrated: ['.mcp.json:pixel-office-a', '.mcp.json:pixel-office-b'], errors: [] })
+  const out = fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')
+  assert.ok(out.includes('// mine'), 'comments kept')
+  const j = parseMcpText(out) as any
+  assert.deepEqual(j.root.mcpServers['pixel-office-a'], upgradedOfficeEntry(shim, 'linux'))
+  assert.deepEqual(j.root.mcpServers['pixel-office-b'], { command: 'npx', args: ['-y', 'autodev-cli@latest', 'mcp-operate', dir, '--no-worker'] })
+  for (const [n, e] of Object.entries(foreign)) assert.deepEqual(j.root.mcpServers[n], e, n)
+  // Idempotent.
+  assert.deepEqual(migrateOfficeEntries(dir, { isTracked: untracked, platform: 'linux' }).migrated, [])
+})
+
+test('MIGRATION in ensureCharacterConnection: the user\'s switched key-less entry in the old shim form gets the new launcher', () => {
+  const dir = fresh()
+  const old = { command: SHIM, args: ['mcp-operate', dir, '--no-worker'] }
+  fs.writeFileSync(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { 'my-db': USER_FILE.mcpServers['my-db'], 'mine': old } }, null, 2))
+  const r = ensureCharacterConnection(dir, want(dir))
+  assert.deepEqual(r, { ok: true, status: 'updated', server: 'mine' })
+  assert.deepEqual(read(dir).mcpServers.mine, upgradedOfficeEntry(old))
+  assert.deepEqual(read(dir).mcpServers['my-db'], USER_FILE.mcpServers['my-db'])
+  assert.deepEqual(ensureCharacterConnection(dir, want(dir)), { ok: true, status: 'existing', server: 'mine' })
+  // A user's own `autodev mcp-operate <dir>` entry is reused as it is.
+  const u = fresh()
+  const own = { command: 'autodev', args: ['mcp-operate', u] }
+  fs.writeFileSync(path.join(u, '.mcp.json'), JSON.stringify({ mcpServers: { own } }))
+  assert.deepEqual(ensureCharacterConnection(u, want(u)), { ok: true, status: 'existing', server: 'own' })
+  assert.deepEqual(read(u).mcpServers.own, own)
 })

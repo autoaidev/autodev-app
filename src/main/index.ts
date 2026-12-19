@@ -7,7 +7,7 @@ import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { randomUUID } from 'crypto'
 import { SessionManager, sessionFamily } from './sessionManager'
 import { PtyManager } from './ptyManager'
-import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
+import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim } from './cli'
@@ -2000,6 +2000,11 @@ app.whenReady().then(() => {
       (r) => console.log(`[cli-shim] ${r.shim} → ${r.cliJs || 'npx fallback'}`),
       (e) => console.warn('[cli-shim] refresh failed:', String((e as Error)?.message ?? e))
     )
+  })
+  // Office entries older versions wrote with that shim's path (it failed in users'
+  // folders) → `npx -y autodev-cli@latest`, in every folder a character works in.
+  runAfterFirstLoad(firstWc, 5000, () => {
+    for (const a of cf.listAttached()) migrateFolderEntries(a.entry.path)
   })
   runAfterFirstLoad(firstWc, 6000, () => {
     modelCatalog.openGate()

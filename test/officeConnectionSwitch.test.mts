@@ -54,7 +54,7 @@ function deps(dir: string, over: Record<string, unknown> = {}): any {
   const d: any = {
     dir, key: KEY, officeUrl: OFFICE, knownServer: NAME, saved: undefined,
     binding: { attachedFolder: true, serverBaseUrl: 'https://office.test', serverApiKey: KEY, webhookSlug: 'ceo', wsUrl: `wss://office.test/ws?token=${KEY}` },
-    operateEntry: { command: '/home/u/.autodev/bin/autodev', args: ['mcp-operate', dir, '--no-worker'] },
+    operateEntry: EDIT.keylessOfficeEntry(dir),
     live: true,
     confirmPrivate: CF.ensureAutodevExcluded,
     tryStart: async () => null,
@@ -221,7 +221,7 @@ test('tracked .mcp.json → not edited; the exact change is shown, without a key
   const dir = folder({ repo: true, trackMcp: true })
   const r = await SW.switchToOperate(deps(dir))
   assert.equal(r.manual.server, NAME)
-  assert.deepEqual(JSON.parse(r.manual.entry), { command: '/home/u/.autodev/bin/autodev', args: ['mcp-operate', dir, '--no-worker'] })
+  assert.deepEqual(JSON.parse(r.manual.entry), EDIT.keylessOfficeEntry(dir))
   assert.match(r.manual.why, /git tracks/)
   assert.equal(mcp(dir), COMMENTED)
   noKey(r)
@@ -368,7 +368,7 @@ test('a CLI that can’t turn the hidden Claude off: no switch, and nothing is w
   assert.ok(!fs.existsSync(path.join(dir, '.autodev')))
 })
 
-test('through the app: an older CLI gets no switch and no worker; a newer one --no-worker', async () => {
+test('through the app: entries run npx autodev-cli@latest with --no-worker, whatever the local CLI; old shim entries are migrated', async () => {
   const { PixelOfficeClient } = await importBundled('src/main/pixelOffice.ts')
   const c = new PixelOfficeClient()
   c.base = BASE; c._authed = true
@@ -379,21 +379,26 @@ test('through the app: an older CLI gets no switch and no worker; a newer one --
     CF.setCharacterFolder('team', { id, slug: `s${id}`, name: `S${id}` }, dir, { mode: 'session' })
     return dir
   }
+  // Even an older local CLI: the entry runs the newest CLI, so a live connection is offered.
   process.env.AUTODEV_CLI_JS = olderCli()
   const dir = bound('21', { text })
   CF.recordCharacterConnection('team', '21', { mcpServer: NAME, mcpAdded: false })
-  assert.deepEqual(await c.officeConnection('team', '21'), { kind: 'http', server: NAME, noLive: 'cli' })
-  assert.match((await c.switchOfficeConnection('team', '21', 'operate')).error, /newer AutoDev CLI/)
+  assert.deepEqual(await c.officeConnection('team', '21'), { kind: 'http', server: NAME })
   assert.equal(mcp(dir), text)
-  // The entry AutoDev adds by itself when the folder has none is safe with it too.
   const none = bound('22', { text: '{}' })
   const added = await c.ensureAttachedOfficeConnection('team', '22', 's22', none, { key: KEY })
   assert.equal(added.status, 'added')
-  assert.deepEqual(entryOf(none, added.server).args, ['mcp-operate', none, '--no-socket'])
-  // … and gets the live connection once the CLI can do it without the worker.
-  process.env.AUTODEV_CLI_JS = newerCli()
-  assert.equal((await c.ensureAttachedOfficeConnection('team', '22', 's22', none, { key: KEY })).status, 'updated')
-  assert.deepEqual(entryOf(none, added.server).args, ['mcp-operate', none, '--no-worker'])
+  assert.deepEqual(entryOf(none, added.server), EDIT.keylessOfficeEntry(none))
+  assert.deepEqual(entryOf(none, added.server).args.slice(0, 2), process.platform === 'win32' ? ['/c', 'npx'] : ['-y', 'autodev-cli@latest'])
+  assert.equal((await c.ensureAttachedOfficeConnection('team', '22', 's22', none, { key: KEY })).status, 'existing')
+  // An entry an older app wrote with the shim path: rewritten when the connection is read.
+  const shim = path.join(process.env.HOME!, '.autodev', 'bin', 'autodev')
+  fs.writeFileSync(path.join(none, '.mcp.json'), JSON.stringify({ mcpServers: { mine: { command: 'node', args: ['x.js'] }, [added.server]: { command: shim, args: ['mcp-operate', none, '--no-worker'] } } }, null, 2))
+  fs.mkdirSync(path.join(none, '.autodev'), { recursive: true })
+  fs.writeFileSync(path.join(none, '.autodev', 'settings.json'), JSON.stringify({ serverApiKey: KEY }))
+  assert.deepEqual(await c.officeConnection('team', '22'), { kind: 'operate', server: added.server })
+  assert.deepEqual(entryOf(none, added.server), EDIT.keylessOfficeEntry(none))
+  assert.deepEqual(entryOf(none, 'mine'), { command: 'node', args: ['x.js'] })
 })
 
 test('end to end: the launcher really starts and signs in before the entry is replaced', async () => {
@@ -410,7 +415,8 @@ test('end to end: the launcher really starts and signs in before the entry is re
   assert.deepEqual(r, { ok: true, state: { kind: 'operate', server: NAME } })
   assert.ok(asked.includes('initialize as the character'), asked.join())
   const e = EDIT.serversOf(EDIT.parseMcpText(mcp(dir)).root)[NAME] as any
-  assert.deepEqual(e, { command: path.join(process.env.HOME!, '.autodev', 'bin', 'autodev'), args: ['mcp-operate', dir, '--no-worker'] })
+  assert.deepEqual(e, EDIT.keylessOfficeEntry(dir))
+  assert.ok(!JSON.stringify(e).includes('.autodev'), 'never the shim path')
   const saved = CF.characterFolderFor('team', '7', '')!
   assert.equal(saved.mcpAdded, false, 'still the user’s entry')
   assert.ok(saved.savedEntry)

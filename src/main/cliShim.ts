@@ -285,7 +285,8 @@ export async function refreshCliShim(d: RefreshShimDeps): Promise<{ shim: string
  * What keeps the bridge from starting a Claude of its own. By default `mcp-operate` runs
  * one for every office task and message, in the folder and with permissions bypassed;
  * where the user runs their own session that is a second Claude on the same files.
- *   --no-worker  off, and the live office connection stays (CLIs after 1.9.1)
+ *   --no-worker  off, and the live office connection stays (CLIs after 1.9.1; office
+ *                entries run `npx -y autodev-cli@latest`, so always available there)
  *   --no-socket  no live connection, and without one there is no worker (any CLI)
  */
 export type WorkerOff = '--no-worker' | '--no-socket'
@@ -315,35 +316,10 @@ function cliVersionKey(cliJs: string): string {
   try { return cliJs + readFileSync(nodePath.join(nodePath.dirname(cliJs), '..', 'package.json'), 'utf8') } catch { return cliJs }
 }
 
-/** The key-less office MCP entry for an attached folder: the bridge reads the key
- *  from `<dir>/.autodev/settings.json` (git-excluded) at runtime. */
-export function keylessOfficeEntry(shim: string, dir: string, off?: WorkerOff): Record<string, unknown> {
-  return { command: shim, args: ['mcp-operate', dir, ...(off ? [off] : [])] }
-}
-
 function cliEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env }
   for (const k of Object.keys(env)) if (k.startsWith('AUTODEV_') || k === 'ELECTRON_RUN_AS_NODE') delete env[k]
   return env
-}
-
-const noWorker = new Map<string, Promise<boolean>>()
-
-/** Can the CLI behind the launcher hold the live connection without that Claude? Asks the
- *  CLI itself (an older one refuses the flag). No answer = no, and it is asked again. */
-export function canTurnWorkerOff(shim: string, cliJs: string, timeoutMs = 20_000): Promise<boolean> {
-  const key = cliVersionKey(cliJs)
-  const known = noWorker.get(key)
-  if (known) return known
-  const p = new Promise<boolean>((done) => {
-    const win = process.platform === 'win32'
-    execFile(win ? `"${shim}"` : shim, ['mcp-operate', '--help'], { env: cliEnv(), shell: win, windowsHide: true, timeout: timeoutMs }, (e, out) => {
-      if (e) noWorker.delete(key)
-      done(!e && /^\s+--no-worker\s/m.test(String(out)))
-    })
-  })
-  noWorker.set(key, p)
-  return p
 }
 
 /**
