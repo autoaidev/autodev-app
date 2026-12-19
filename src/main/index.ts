@@ -10,7 +10,7 @@ import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
-import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync } from './cli'
+import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim } from './cli'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
@@ -1993,6 +1993,14 @@ app.whenReady().then(() => {
   // from the live CLI once the first screen has settled.
   const firstWc = mainWindow ? (mainWindow as BrowserWindow).webContents : null
   runAfterFirstLoad(firstWc, 1500, () => { void findSystemNodeAsync() })
+  // Refresh ~/.autodev/bin/autodev (+ the stable ~/.autodev/cli/<ver> copy) so office
+  // MCP entries in users' folders keep working after an update / once the app quits.
+  runAfterFirstLoad(firstWc, 4000, () => {
+    ensureCliShim().then(
+      (r) => console.log(`[cli-shim] ${r.shim} → ${r.cliJs || 'npx fallback'}`),
+      (e) => console.warn('[cli-shim] refresh failed:', String((e as Error)?.message ?? e))
+    )
+  })
   runAfterFirstLoad(firstWc, 6000, () => {
     modelCatalog.openGate()
     void modelCatalog.refresh()

@@ -48,7 +48,7 @@ test('entries are KEY-LESS (mcp-operate <dir> via the stable shim); the shim fal
   assert.deepEqual(e, { command: SHIM, args: ['mcp-operate', '/home/u/code'] })
   assert.equal(entryKey(e), null)
   const sh = cliShimText({ node: '/usr/bin/node', cliJs: "/opt/it's/cli.js", electronRunAsNode: false, win: false })
-  assert.ok(sh.includes(`'/opt/it'\\''s/cli.js'`) && sh.includes('exec npx -y autodev-cli "$@"'))
+  assert.ok(sh.includes(`'/opt/it'\\''s/cli.js'`) && sh.includes("exec npx -y 'autodev-cli@latest' \"$@\""))
   assert.ok(cliShimText({ node: 'C:\\n.exe', cliJs: 'C:\\c.js', electronRunAsNode: true, win: true }).includes('ELECTRON_RUN_AS_NODE=1'))
 })
 

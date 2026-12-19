@@ -1,6 +1,7 @@
 import { existsSync } from 'fs'
 import { join, dirname } from 'path'
 import { app } from 'electron'
+import { refreshCliShim } from './cliShim'
 
 /**
  * Locate the `autodev` CLI entry (bin/autodev.js). Resolution order:
@@ -154,4 +155,32 @@ export function nodeRunner(): { cmd: string; baseEnv: NodeJS.ProcessEnv } {
   }
   // Fallback: Electron's bundled node (no node:sqlite — opencode portability degraded).
   return { cmd: process.execPath, baseEnv: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } }
+}
+
+/**
+ * Keep `~/.autodev/bin/autodev` working without the app (see cliShim.ts): copies the
+ * bundled CLI to ~/.autodev/cli/<ver> when packaged, picks a stable runner, writes the
+ * shim. Single-flight; a result is reused while the CLI it points at still exists.
+ */
+let _shim: { src: string | null; p: Promise<{ shim: string; cliJs: string }> } | null = null
+export function ensureCliShim(): Promise<{ shim: string; cliJs: string }> {
+  const src = resolveCliJs()
+  const cur = _shim
+  if (cur && cur.src === src) {
+    return cur.p.then((r) => {
+      if (r.cliJs && existsSync(r.cliJs)) return r
+      if (_shim === cur) _shim = null // the copy was removed: write it again
+      return ensureCliShim()
+    })
+  }
+  const p = refreshCliShim({
+    cliJs: src,
+    copy: app.isPackaged,
+    appImage: process.env['APPIMAGE'] || undefined,
+    portable: !!process.env['PORTABLE_EXECUTABLE_DIR']
+  }).then(({ shim, cliJs }) => ({ shim, cliJs }))
+  const entry = { src, p }
+  _shim = entry
+  p.catch(() => { if (_shim === entry) _shim = null })
+  return p
 }

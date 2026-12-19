@@ -4,7 +4,7 @@ import { join, resolve, sep } from 'path'
 import { homedir } from 'os'
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, chmodSync, unlinkSync, renameSync, rmSync, readdirSync, statSync, realpathSync } from 'fs'
 import { Jar } from './cookieJar'
-import { resolveCliJs, nodeRunner } from './cli'
+import { resolveCliJs, nodeRunner, ensureCliShim } from './cli'
 import { resolveBinOnPath } from './spawnEnv'
 import { isValidSessionId, safeSeg, safeMcpUrl, safeWsUrl, isSecureBaseUrl } from './officeSanitize'
 import { humanizeFetchError } from './netError'
@@ -22,7 +22,7 @@ import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePa
 import { retryTurnOff, turnOff, turnOn, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
 import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection } from './mcpJsonEdit'
-import { canTurnWorkerOff, cliKnowsWake, installCliShim, keylessOfficeEntry, tryOfficeBridge, type WorkerOff } from './cliShim'
+import { canTurnWorkerOff, cliKnowsWake, keylessOfficeEntry, tryOfficeBridge, type WorkerOff } from './cliShim'
 import { connectionState, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
@@ -2298,9 +2298,7 @@ export class PixelOfficeClient {
 
   /** The stable launcher, and how ITS CLI is kept from starting a Claude of its own. */
   private async bridgeLauncher(): Promise<{ shim: string; off: WorkerOff }> {
-    const { cmd, baseEnv } = nodeRunner()
-    const cliJs = resolveCliJs() ?? ''
-    const shim = installCliShim({ node: cmd, cliJs, electronRunAsNode: !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE'] })
+    const { shim, cliJs } = await ensureCliShim()
     return { shim, off: cliJs && await canTurnWorkerOff(shim, cliJs) ? '--no-worker' : '--no-socket' }
   }
 

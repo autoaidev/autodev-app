@@ -2,35 +2,99 @@
  * A stable launcher for the bundled AutoDev CLI: `~/.autodev/bin/autodev`
  * (`autodev.cmd` on Windows). MCP entries written into a user's folder point at
  * THIS path instead of the app's install location (an AppImage mount like
- * /tmp/.mount_X changes every launch; a packaged path can move on update). The
- * app rewrites the shim whenever it writes such an entry; when the app's CLI isn't
- * there any more (AppImage not running) the shim falls back to `npx autodev-cli`.
+ * /tmp/.mount_X changes every launch and is gone once the app quits; a packaged
+ * path can move on update). So it must work whether or not the app is running:
+ *   - the bundled CLI package is copied to `~/.autodev/cli/<version>/` (stable,
+ *     versioned, newest two kept) and the shim runs THAT copy;
+ *   - the runner is a system `node` that meets the CLI's `engines.node`, else the
+ *     app binary itself with ELECTRON_RUN_AS_NODE=1 at a stable path ($APPIMAGE on
+ *     Linux, the installed exe/app on Windows/mac) — never a /tmp/.mount_* path;
+ *   - if the copy is gone it falls back to `npx -y autodev-cli@>=<bundled>`, pinned
+ *     so npx can never pick an old global install.
+ * The app refreshes it at startup and whenever it writes an office MCP entry.
  *
  * Electron-free; no sibling value imports (node --test).
  */
 import * as nodePath from 'path'
 import { homedir, tmpdir } from 'os'
 import { execFile, spawn } from 'child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, promises as fsp } from 'fs'
 
 export function cliShimPath(home: string = homedir(), win = process.platform === 'win32'): string {
   return nodePath.join(home, '.autodev', 'bin', win ? 'autodev.cmd' : 'autodev')
 }
 
-/** The shim body for a node runner + CLI entry. */
-export function cliShimText(o: { node: string; cliJs: string; electronRunAsNode: boolean; win?: boolean }): string {
+/** Where stable copies of the bundled CLI live: `<root>/<version>/bin/autodev.js`. */
+export function stableCliRoot(home: string = homedir()): string {
+  return nodePath.join(home, '.autodev', 'cli')
+}
+
+/** A path that will not survive the app: an AppImage mount (or anything under one). */
+export function isEphemeralPath(p: string): boolean {
+  return /[\\/]\.mount_[^\\/]*([\\/]|$)/.test(p)
+}
+
+/** One way to run the CLI's entry. */
+export interface ShimRunner { node: string; electronRunAsNode: boolean }
+
+export interface ShimSpec {
+  cliJs: string
+  /** Tried in order; the first that exists runs the CLI. */
+  runners?: ShimRunner[]
+  /** Legacy single runner. */
+  node?: string
+  electronRunAsNode?: boolean
+  /** The lowest CLI the npx fallback may resolve (the bundled one). */
+  minVersion?: string
+  win?: boolean
+}
+
+function npxSpec(min?: string): string {
+  return /^\d+\.\d+\.\d+$/.test(min ?? '') ? `autodev-cli@>=${min}` : 'autodev-cli@latest'
+}
+
+function runnersOf(o: ShimSpec): ShimRunner[] {
+  const list = o.runners ?? (o.node ? [{ node: o.node, electronRunAsNode: !!o.electronRunAsNode }] : [])
+  return list.filter((r) => r.node && !isEphemeralPath(r.node))
+}
+
+/** The shim body for a CLI entry + its runners. */
+export function cliShimText(o: ShimSpec): string {
   const win = o.win ?? process.platform === 'win32'
+  const runners = runnersOf(o)
+  const cliJs = isEphemeralPath(o.cliJs) ? '' : o.cliJs
+  const spec = npxSpec(o.minVersion)
   if (win) {
-    const env = o.electronRunAsNode ? 'set "ELECTRON_RUN_AS_NODE=1"\r\n' : ''
-    return `@echo off\r\nrem AutoDev CLI launcher (written by the AutoDev app)\r\nif exist "${o.cliJs}" (\r\n  ${env}"${o.node}" "${o.cliJs}" %*\r\n) else (\r\n  npx -y autodev-cli %*\r\n)\r\n`
+    const L: string[] = ['@echo off', 'rem AutoDev CLI launcher (written by the AutoDev app)', 'setlocal']
+    if (cliJs && runners.length) {
+      L.push(`set "AUTODEV_CLI_JS=${cliJs}"`, 'if not exist "%AUTODEV_CLI_JS%" goto npx')
+      runners.forEach((r, i) => L.push(`if exist "${r.node}" goto run${i}`))
+      L.push('goto npx')
+      runners.forEach((r, i) => {
+        L.push(`:run${i}`)
+        if (r.electronRunAsNode) L.push('set "ELECTRON_RUN_AS_NODE=1"')
+        L.push(`"${r.node}" "%AUTODEV_CLI_JS%" %*`, 'exit /b %errorlevel%')
+      })
+    }
+    L.push(':npx', `call npx -y "${spec}" %*`, 'exit /b %errorlevel%')
+    return L.join('\r\n') + '\r\n'
   }
   const q = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`
-  const env = o.electronRunAsNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''
-  return `#!/bin/sh\n# AutoDev CLI launcher (written by the AutoDev app)\nif [ -f ${q(o.cliJs)} ]; then\n  exec env ${env}NODE_NO_WARNINGS=1 ${q(o.node)} ${q(o.cliJs)} "$@"\nfi\nexec npx -y autodev-cli "$@"\n`
+  const L: string[] = ['#!/bin/sh', '# AutoDev CLI launcher (written by the AutoDev app)']
+  if (cliJs && runners.length) {
+    L.push(`CLI=${q(cliJs)}`, 'if [ -f "$CLI" ]; then')
+    for (const r of runners) {
+      const env = r.electronRunAsNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''
+      L.push(`  if [ -x ${q(r.node)} ]; then exec env ${env}NODE_NO_WARNINGS=1 ${q(r.node)} "$CLI" "$@"; fi`)
+    }
+    L.push('fi')
+  }
+  L.push(`exec npx -y ${q(spec)} "$@"`)
+  return L.join('\n') + '\n'
 }
 
 /** Write the shim when its content changed (atomic, executable). Returns its path. */
-export function installCliShim(o: { node: string; cliJs: string; electronRunAsNode: boolean }, file: string = cliShimPath()): string {
+export function installCliShim(o: ShimSpec, file: string = cliShimPath()): string {
   const text = cliShimText(o)
   try { if (existsSync(file) && readFileSync(file, 'utf8') === text) return file } catch { /* rewrite */ }
   mkdirSync(nodePath.dirname(file), { recursive: true, mode: 0o700 })
@@ -39,6 +103,182 @@ export function installCliShim(o: { node: string; cliJs: string; electronRunAsNo
   try { chmodSync(tmp, 0o755) } catch { /* windows */ }
   renameSync(tmp, file)
   return file
+}
+
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)/
+/** Compare x.y.z (prerelease tags ignored). */
+export function cmpVersion(a: string, b: string): number {
+  const pa = SEMVER.exec(a.trim().replace(/^v/, '')), pb = SEMVER.exec(b.trim().replace(/^v/, ''))
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(pa?.[i] ?? 0) - Number(pb?.[i] ?? 0)
+    if (d) return d
+  }
+  return 0
+}
+
+/** Does `version` (`v22.1.0`) satisfy a simple engines range (`>=18`, `^20 || >=22`, `>=18 <25`)?
+ *  No range = yes; a comparator it can't read = no. */
+export function satisfiesEngines(version: string, range?: string): boolean {
+  if (!range || !range.trim() || range.trim() === '*') return true
+  const v = version.trim().replace(/^v/, '')
+  if (!SEMVER.test(v)) return false
+  const full = (x: string): string => { const p = x.split('.'); while (p.length < 3) p.push('0'); return p.join('.') }
+  return range.split('||').some((alt) => alt.trim().split(/\s+/).filter(Boolean).every((c) => {
+    const m = /^(>=|<=|>|<|=|\^|~)?v?(\d+(?:\.\d+){0,2})(?:\.[xX*])*$/.exec(c)
+    if (!m) return false
+    const op = m[1] ?? '=', want = full(m[2]), d = cmpVersion(v, want)
+    const [M, m2] = want.split('.').map(Number)
+    const [vM, vm] = v.split('.').map(Number)
+    switch (op) {
+      case '>=': return d >= 0
+      case '>': return d > 0
+      case '<=': return d <= 0
+      case '<': return d < 0
+      case '^': return d >= 0 && vM === M
+      case '~': return d >= 0 && vM === M && vm === m2
+      default: return m[2].split('.').length < 3 ? v.startsWith(m[2] + '.') || v === m[2] : d === 0
+    }
+  }))
+}
+
+function readPkg(dir: string): { version?: string; engines?: { node?: string } } | null {
+  try { return JSON.parse(readFileSync(nodePath.join(dir, 'package.json'), 'utf8')) } catch { return null }
+}
+
+function isCompleteCopy(dir: string, version: string): boolean {
+  return existsSync(nodePath.join(dir, 'bin', 'autodev.js')) && readPkg(dir)?.version === version
+}
+
+/**
+ * Copy the CLI package at `src` (bin/, out/, node_modules/ …) to `<root>/<version>`
+ * unless that version is already there. Atomic: copied into a temp dir beside it,
+ * then renamed. Then only the newest `keep` versions are kept (the one just
+ * ensured always is). Returns the copy's entry (bin/autodev.js), or null when `src`
+ * is not a CLI package.
+ */
+export async function ensureStableCli(src: string, root: string = stableCliRoot(), keep = 2): Promise<string | null> {
+  const version = readPkg(src)?.version
+  if (!version || !SEMVER.test(version) || !existsSync(nodePath.join(src, 'bin', 'autodev.js'))) return null
+  const dest = nodePath.join(root, version)
+  if (nodePath.resolve(src) !== nodePath.resolve(dest) && !isCompleteCopy(dest, version)) {
+    await fsp.mkdir(root, { recursive: true, mode: 0o700 })
+    const tmp = nodePath.join(root, `.tmp-${version}-${process.pid}-${Date.now()}`)
+    try {
+      await fsp.cp(src, tmp, { recursive: true, verbatimSymlinks: true, force: true })
+      if (!isCompleteCopy(tmp, version)) throw new Error(`incomplete copy of autodev-cli ${version}`)
+      if (existsSync(dest)) await fsp.rm(dest, { recursive: true, force: true }) // a broken one
+      try {
+        await fsp.rename(tmp, dest)
+      } catch (e) {
+        if (!isCompleteCopy(dest, version)) throw e // else another app instance won the race
+      }
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+  await pruneStableClis(root, keep, version)
+  return nodePath.join(dest, 'bin', 'autodev.js')
+}
+
+/** Keep the newest `keep` version dirs in `root` (plus `protect`); drop the rest and
+ *  temp dirs older than an hour (a copy that died half-way). */
+export async function pruneStableClis(root: string, keep = 2, protect?: string): Promise<string[]> {
+  let names: string[]
+  try { names = await fsp.readdir(root) } catch { return [] }
+  const removed: string[] = []
+  const versions = names.filter((n) => /^\d+\.\d+\.\d+/.test(n)).sort((a, b) => cmpVersion(b, a) || b.localeCompare(a))
+  const drop = versions.slice(Math.max(0, keep)).filter((n) => n !== protect)
+  for (const n of names.filter((x) => x.startsWith('.tmp-'))) {
+    try { if (Date.now() - (await fsp.stat(nodePath.join(root, n))).mtimeMs > 3_600_000) drop.push(n) } catch { /* gone */ }
+  }
+  for (const n of drop) {
+    try { await fsp.rm(nodePath.join(root, n), { recursive: true, force: true }); removed.push(n) } catch { /* in use */ }
+  }
+  return removed
+}
+
+/** Every `node` binary on PATH (+ the usual install spots), stable paths only, deduped. */
+export function systemNodeCandidates(env: NodeJS.ProcessEnv = process.env, win = process.platform === 'win32', exclude: string[] = []): string[] {
+  const exe = win ? 'node.exe' : 'node'
+  const dirs = String(env['PATH'] ?? env['Path'] ?? '').split(win ? ';' : ':').filter(Boolean)
+  const extra = win ? [] : ['/usr/bin', '/usr/local/bin', '/opt/homebrew/bin']
+  const out: string[] = []
+  if (env['AUTODEV_NODE']) out.push(env['AUTODEV_NODE'])
+  for (const d of [...dirs, ...extra]) out.push(nodePath.join(d, exe))
+  const ex = new Set(exclude.map((p) => nodePath.resolve(p)))
+  return [...new Set(out.map((p) => nodePath.resolve(p)))].filter((p) => !isEphemeralPath(p) && !ex.has(p) && existsSync(p))
+}
+
+function nodeVersion(bin: string, timeoutMs = 5000): Promise<string | null> {
+  return new Promise((done) => {
+    try {
+      execFile(bin, ['--version'], { env: cliEnv(), timeout: timeoutMs, windowsHide: true }, (e, out) => done(e ? null : String(out).trim()))
+    } catch { done(null) }
+  })
+}
+
+/** The first system node that meets `engines` (`node --version`), or null. */
+export async function findEnginesNode(engines: string | undefined, candidates: string[]): Promise<string | null> {
+  for (const c of candidates) {
+    const v = await nodeVersion(c)
+    if (v && /^v?\d+\.\d+\.\d+/.test(v) && satisfiesEngines(v, engines)) return c
+  }
+  return null
+}
+
+/**
+ * The runners the shim tries, best first: a system node that meets the CLI's engines,
+ * then the app binary as node at a STABLE path — `$APPIMAGE` (the .AppImage file, not
+ * its mount) on Linux, the installed executable elsewhere. A portable Windows build
+ * runs from a temp folder, so it offers none.
+ */
+export function shimRunners(o: { systemNode: string | null; platform: NodeJS.Platform; execPath: string; appImage?: string; portable?: boolean }): ShimRunner[] {
+  const out: ShimRunner[] = []
+  if (o.systemNode) out.push({ node: o.systemNode, electronRunAsNode: false })
+  let app: string | undefined
+  if (o.platform === 'linux') app = o.appImage || o.execPath
+  else if (!o.portable) app = o.execPath
+  if (app && !isEphemeralPath(app)) out.push({ node: app, electronRunAsNode: true })
+  return out
+}
+
+export interface RefreshShimDeps {
+  /** The bundled CLI's entry (…/autodev-cli/bin/autodev.js); '' / null = none. */
+  cliJs: string | null
+  /** Copy it to ~/.autodev/cli/<ver> (packaged app). False in dev: run it in place. */
+  copy: boolean
+  platform?: NodeJS.Platform
+  execPath?: string
+  appImage?: string
+  portable?: boolean
+  env?: NodeJS.ProcessEnv
+  home?: string
+}
+
+/** Write ~/.autodev/bin/autodev for the bundled CLI. Returns the shim + the CLI it runs. */
+export async function refreshCliShim(d: RefreshShimDeps): Promise<{ shim: string; cliJs: string; text: string }> {
+  const platform = d.platform ?? process.platform
+  const win = platform === 'win32'
+  const home = d.home ?? homedir()
+  const execPath = d.execPath ?? process.execPath
+  const src = d.cliJs ? nodePath.dirname(nodePath.dirname(d.cliJs)) : null
+  const pkg = src ? readPkg(src) : null
+  let cliJs = d.cliJs ?? ''
+  if (src && d.copy) {
+    try { cliJs = (await ensureStableCli(src, stableCliRoot(home))) ?? cliJs } catch (e) {
+      // Keep going: a stable path to the bundled CLI, else the pinned npx fallback.
+      console.warn('[cli-shim] could not copy the bundled CLI:', String((e as Error)?.message ?? e))
+    }
+  }
+  const systemNode = await findEnginesNode(pkg?.engines?.node, systemNodeCandidates(d.env ?? process.env, win, [execPath]))
+  const spec: ShimSpec = {
+    cliJs,
+    runners: shimRunners({ systemNode, platform, execPath, appImage: d.appImage, portable: d.portable }),
+    minVersion: pkg?.version,
+    win
+  }
+  const file = cliShimPath(home, win)
+  return { shim: installCliShim(spec, file), cliJs, text: cliShimText(spec) }
 }
 
 /**
