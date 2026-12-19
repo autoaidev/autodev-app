@@ -29,6 +29,7 @@ import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setL
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
 import { officeAgentProviderWait, type ProviderWait } from '../shared/providerOutage'
 import { isCloudOfficeRow, isCloudRefusal, CLOUD_SKIP_REASON } from '../shared/cloudAgent'
+import { normalizeCloudOptions, type CloudTeammateOptions, type CloudPayload } from '../shared/cloudTeammate'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
@@ -1246,6 +1247,16 @@ export class PixelOfficeClient {
   }
 
   private async postJson(path: string, body: unknown): Promise<any> {
+    const r = await this.postHealed(path, body)
+    if (!r.ok) throw new Error(`${path} → ${r.status}`)
+    if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
+    return r.json()
+  }
+
+  /** POST with the 419 (stale CSRF) + 401 (session) self-heal; returns the response
+   *  whatever its status (throws only on a dead session), so a caller can read an
+   *  error body. */
+  private async postHealed(path: string, body: unknown): Promise<Response> {
     let r = await this.doPost(path, body)
     // A Laravel 419 ("Page Expired") is a stale/mismatched XSRF token, NOT a dead
     // session. Silently GET a fresh CSRF token once and retry the POST — otherwise
@@ -1269,9 +1280,58 @@ export class PixelOfficeClient {
       if (await this.reauth()) r = await this.doPost(path, body)
     }
     if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
-    if (!r.ok) throw new Error(`${path} → ${r.status}`)
-    if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
-    return r.json()
+    return r
+  }
+
+  /**
+   * What "Where it runs" may offer for an office (`GET /api/offices/{slug}/cloud-teammates/options`):
+   * the owner's remote/ephemeral opt-in, limits and entitlement — never a secret. null =
+   * not available (older server 404, no access, offline) → the dialog stays Local-only.
+   * Cached 30 s per office; a create clears it.
+   */
+  async cloudTeammateOptions(officeSlug: string): Promise<CloudTeammateOptions | null> {
+    if (!this._authed || !officeSlug) return null
+    const hit = this._cloudOpts.get(officeSlug)
+    if (hit && Date.now() - hit.at < 30_000) return hit.value
+    try {
+      const value = normalizeCloudOptions(await this.getJson(`/api/offices/${encodeURIComponent(officeSlug)}/cloud-teammates/options`))
+      this._cloudOpts.set(officeSlug, { at: Date.now(), value })
+      return value
+    } catch (e) {
+      dbg('cloudTeammateOptions', e)
+      return null
+    }
+  }
+
+  private _cloudOpts = new Map<string, { at: number; value: CloudTeammateOptions | null }>()
+
+  /**
+   * Create a remote/ephemeral character on its own cloud VM (`POST /api/offices/{slug}/cloud-teammates`).
+   * The office creates the character AND its VM; nothing is started here. Errors come
+   * back as the server's sentence (403/422 `{error, code}`).
+   */
+  async createCloudTeammate(officeSlug: string, body: CloudPayload): Promise<
+    { ok: true; agent: Record<string, unknown>; taskId: string | null; message: string } | { error: string; code?: string }
+  > {
+    if (!this._authed) return { error: 'Not connected to a pixel-office.' }
+    if (!officeSlug) return { error: 'Pick an office first.' }
+    try {
+      const r = await this.postHealed(`/api/offices/${encodeURIComponent(officeSlug)}/cloud-teammates`, body)
+      const j = (await r.json().catch(() => ({}))) as Record<string, any>
+      this._cloudOpts.delete(officeSlug)
+      if (!r.ok || j?.success === false) {
+        const msg = typeof j?.error === 'string' && j.error ? j.error : typeof j?.message === 'string' && j.message ? j.message
+          : r.status === 404 ? 'This office server doesn’t support cloud agents yet.' : `The office refused (HTTP ${r.status}).`
+        return { error: msg, ...(typeof j?.code === 'string' ? { code: j.code } : {}) }
+      }
+      this._afterWrite()
+      const d = (j?.data ?? {}) as Record<string, any>
+      const agent = d.agent && typeof d.agent === 'object' ? (d.agent as Record<string, unknown>) : {}
+      if (agent.id == null) return { error: 'The office did not return the new character.' }
+      return { ok: true, agent, taskId: d.taskId != null ? String(d.taskId) : null, message: typeof d.message === 'string' ? d.message : '' }
+    } catch (e) {
+      return { error: String((e as Error)?.message ?? e) }
+    }
   }
 
   /** The user's offices (for the connect-session picker + the office-rail sort).

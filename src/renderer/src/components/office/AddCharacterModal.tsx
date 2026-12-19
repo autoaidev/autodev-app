@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Modal, Button, ProviderChip } from '@renderer/ui'
+import { Modal, Button, ProviderChip, AdvancedSection } from '@renderer/ui'
 import { ModelSelect } from '@renderer/components/ModelSelect'
 import { PROVIDER_FAMILIES, providerAccent, type ProviderFamily } from '@renderer/services/identity'
 import { useDefaultModels, defaultModelFor, vendorOf } from '@renderer/lib/providers'
 import * as officeService from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { CharacterFolderPicker, type FolderChoice } from './CharacterFolderPicker'
+import {
+  placementView, buildCloudPayload, cloudCostNote, maxMinutesFor, CLOUD_LABELS, MIN_MINUTES,
+  type CloudTeammateOptions, type Placement, type CloudKind
+} from '../../../../shared/cloudTeammate'
 
 /**
  * AddCharacterModal — create ONE office character from the office manage window.
@@ -99,6 +103,42 @@ export function AddCharacterModal({
   const [folderOk, setFolderOk] = useState(true)
   const [connectSessions, setConnectSessions] = useState(true)
   const [runLoop, setRunLoop] = useState(true)
+  // WHERE IT RUNS — Local (default, today's flow) or its own cloud VM (remote /
+  // ephemeral), offered only when the office owner's account allows it.
+  const [cloudOpts, setCloudOpts] = useState<CloudTeammateOptions | null>(null)
+  const [placement, setPlacement] = useState<Placement>('local')
+  const [cloudRole, setCloudRole] = useState('')
+  const [brief, setBrief] = useState('')
+  const [cloud, setCloud] = useState('')
+  const [maxMinutes, setMaxMinutes] = useState<number | ''>('')
+  const [repo, setRepo] = useState('')
+  const [baseBranch, setBaseBranch] = useState('')
+  useEffect(() => {
+    if (!open || !officeSlug) return
+    let live = true
+    setCloudOpts(null)
+    void window.api.officeCloudTeammateOptions(officeSlug).then((o) => { if (live) setCloudOpts(o ?? null) }).catch(() => { if (live) setCloudOpts(null) })
+    return () => { live = false }
+  }, [open, officeSlug])
+  const view = useMemo(() => placementView(cloudOpts), [cloudOpts])
+  const onCloud = placement !== 'local' && !!cloudOpts
+  // A cloud choice the options no longer allow falls back to Local.
+  useEffect(() => {
+    if (placement !== 'local' && !view.options.some((o) => o.value === placement && o.enabled)) setPlacement('local')
+  }, [view, placement])
+  const pickPlacement = (p: Placement): void => {
+    setPlacement(p)
+    setStatus('')
+    if (p !== 'local' && cloudOpts) {
+      setCloud((c) => c || cloudOpts.defaultCloud)
+      setMaxMinutes(p === 'ephemeral' ? cloudOpts.limits.ephemeralMaxMinutes : '')
+      // Only providers the owner allows on VMs.
+      if (cloudOpts.providers.length && !cloudOpts.providers.includes(family)) {
+        const first = cloudOpts.providers.find((x) => (PROVIDER_FAMILIES as string[]).includes(x)) as ProviderFamily | undefined
+        if (first) onFamily(first)
+      }
+    }
+  }
 
   // Seed a fresh, distinct-looking character ONCE per open (rotate face/hue by count)
   // and seed the model from the house default for the initial family. Guarded by a
@@ -148,6 +188,13 @@ export function AddCharacterModal({
     setFolderOk(true)
     setConnectSessions(true)
     setRunLoop(true)
+    setPlacement('local')
+    setCloudRole('')
+    setBrief('')
+    setCloud('')
+    setMaxMinutes('')
+    setRepo('')
+    setBaseBranch('')
     setBusy(false)
     setStatus('')
   }, [open, existingCount, defaults])
@@ -162,7 +209,43 @@ export function AddCharacterModal({
 
   const avatarIndex = useMemo(() => existingCount % 7, [existingCount])
 
+  // CLOUD — the office creates the character AND its VM; nothing starts on this computer.
+  const createCloud = async (): Promise<void> => {
+    if (busy || !cloudOpts || placement === 'local') return
+    const built = buildCloudPayload({
+      placement: placement as CloudKind, name, role: cloudRole, brief, provider: family, model,
+      cloud, maxMinutes: maxMinutes === '' ? null : maxMinutes, repo, baseBranch
+    }, cloudOpts)
+    if ('error' in built) { setStatus(built.error); return }
+    setBusy(true)
+    setStatus('')
+    try {
+      const r = await window.api.officeCreateCloudTeammate(officeSlug, built.body)
+      if ('error' in r) { setStatus(r.error); return }
+      const a = r.agent as Record<string, unknown>
+      const id = String(a.id)
+      const slug = String(a.slug ?? '')
+      const nm = String(a.name ?? name.trim() ?? '')
+      officeService.insertOptimisticCharacter({
+        office: officeName, officeSlug, id, name: nm, slug, online: false, status: 'starting its cloud VM',
+        provider: typeof a.provider === 'string' ? a.provider : family, model: typeof a.model === 'string' ? a.model : model,
+        avatarIndex: typeof a.avatarIndex === 'number' ? a.avatarIndex : avatarIndex,
+        color: typeof a.color === 'string' ? a.color : color, emoji: typeof a.emoji === 'string' ? a.emoji : emoji,
+        cloud: true
+      })
+      void officeService.refresh()
+      actions.toast(`${nm || 'The agent'} is starting on its own ${placement} cloud VM — online in a few minutes.`)
+      onCreated({ id, slug })
+      onClose()
+    } catch (e) {
+      setStatus(String((e as Error)?.message ?? e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const create = async (): Promise<void> => {
+    if (onCloud) return createCloud()
     const nm = name.trim()
     if (!nm || busy || (folder.kind === 'folder' && !folderOk)) return
     setBusy(true)
@@ -283,16 +366,22 @@ export function AddCharacterModal({
       onClose={onClose}
       width={468}
       title={<>Add a character <span style={{ color: 'var(--tx-5)', fontWeight: 400 }}>· {officeName}</span></>}
-      subtitle={mode === 'one' ? 'one new character — pick its engine and face' : 'AI-author a complementary team — no duplicate roles'}
+      subtitle={mode === 'one' ? (onCloud ? 'one new agent on its own cloud VM — never started on this computer' : 'one new character — pick its engine and face') : 'AI-author a complementary team — no duplicate roles'}
       subtitleMono
       footer={
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
-          {status && <span style={{ fontSize: 'var(--fs-meta)', color: status.startsWith('Saved') ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
+          {status && <span role="alert" style={{ fontSize: 'var(--fs-meta)', maxWidth: 230, lineHeight: 1.35, color: status.startsWith('Saved') ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
           <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
           {mode === 'one' ? (
-            <Button variant="primary" onClick={() => void create()} disabled={busy || !name.trim() || (folder.kind === 'folder' && !folderOk)}>
-              {busy ? 'Adding…' : 'Add character'}
-            </Button>
+            onCloud ? (
+              <Button variant="primary" onClick={() => void createCloud()} disabled={busy || (placement === 'ephemeral' && !brief.trim())}>
+                {busy ? 'Starting…' : placement === 'ephemeral' ? 'Start ephemeral agent' : 'Start remote agent'}
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={() => void create()} disabled={busy || !name.trim() || (folder.kind === 'folder' && !folderOk)}>
+                {busy ? 'Adding…' : 'Add character'}
+              </Button>
+            )
           ) : (
             <Button variant="primary" onClick={() => void generateTeam()} disabled={busy}>
               {busy ? 'Generating…' : 'Generate team'}
@@ -329,6 +418,56 @@ export function AddCharacterModal({
       </div>
 
       {mode === 'one' && (<>
+      {/* WHERE IT RUNS — only when the office owner's account allows cloud agents. */}
+      {view.show && (
+        <div style={{ marginBottom: 16 }}>
+          <span style={label}>Where it runs</span>
+          <div role="radiogroup" aria-label="Where it runs" style={{ display: 'flex', gap: 6, padding: 3, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
+            {view.options.map((o) => {
+              const on = placement === o.value
+              const dis = busy || !o.enabled
+              return (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  aria-disabled={!o.enabled}
+                  title={!o.enabled ? (view.note ?? undefined) : undefined}
+                  onClick={() => { if (!dis) pickPlacement(o.value) }}
+                  disabled={dis}
+                  style={{
+                    flex: 1, padding: '7px 10px', borderRadius: 'calc(var(--r-card) - 2px)', cursor: dis ? 'default' : 'pointer',
+                    background: on ? 'var(--bg-panel)' : 'transparent',
+                    border: `1px solid ${on ? 'var(--accent)' : 'transparent'}`,
+                    color: on ? 'var(--tx-1)' : o.enabled ? 'var(--tx-4)' : 'var(--tx-5)',
+                    opacity: o.enabled ? 1 : 0.6,
+                    fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-body)', fontWeight: 600, outline: 'none'
+                  }}
+                >
+                  {o.value === 'local' ? 'Local' : `☁ ${o.label}`}
+                </button>
+              )
+            })}
+          </div>
+          <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 6 }}>
+            {view.note ? (
+              <>
+                <span style={{ color: 'var(--tx-3)' }}>{view.note}</span>
+                {view.upgradeUrl && (
+                  <> · <a href={view.upgradeUrl} onClick={(e) => { e.preventDefault(); void window.api.openExternal(view.upgradeUrl!) }} style={{ color: 'var(--accent)' }}>Upgrade</a></>
+                )}
+              </>
+            ) : placement === 'local'
+              ? 'Local runs wherever this office is run — this computer or `autodev office`. Free.'
+              : cloudOpts && cloudCostNote(placement as CloudKind, cloud || cloudOpts.defaultCloud)}
+            {onCloud && cloudOpts && cloudOpts.active > 0 && (
+              <div style={{ marginTop: 4 }}>{cloudOpts.active} of {cloudOpts.limits.maxConcurrent} cloud agents running for this account.</div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* NAME + FACE — the face preview sits beside the name so the identity reads at a glance. */}
       <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', marginBottom: 16 }}>
         <div
@@ -346,11 +485,11 @@ export function AddCharacterModal({
           <input
             value={name}
             onChange={(e) => setName(e.target.value.slice(0, 20))}
-            placeholder="Character name…"
+            placeholder={onCloud ? 'Name (optional — from its role)…' : 'Character name…'}
             aria-label="New character name"
             autoFocus
             maxLength={20}
-            onKeyDown={(e) => { if (e.key === 'Enter' && name.trim()) { e.preventDefault(); void create() } }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (name.trim() || onCloud)) { e.preventDefault(); void create() } }}
             style={inputStyle}
           />
         </div>
@@ -360,7 +499,7 @@ export function AddCharacterModal({
       <div style={{ marginBottom: 12 }}>
         <span style={label}>Provider</span>
         <div role="radiogroup" aria-label="Provider" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
-          {PROVIDER_FAMILIES.map((fam) => {
+          {PROVIDER_FAMILIES.filter((fam) => !onCloud || !cloudOpts!.providers.length || cloudOpts!.providers.includes(fam)).map((fam) => {
             const acc = providerAccent(fam)
             const on = family === fam
             return (
@@ -396,7 +535,58 @@ export function AddCharacterModal({
         </div>
       </div>
 
+      {onCloud && cloudOpts && (
+        <div style={{ marginBottom: 4 }}>
+          <div style={{ marginBottom: 12 }}>
+            <span style={label}>Role <span style={{ textTransform: 'none', fontWeight: 400 }}>(optional)</span></span>
+            <input value={cloudRole} onChange={(e) => setCloudRole(e.target.value.slice(0, 120))} placeholder="e.g. Researcher, QA engineer…" aria-label="Role" maxLength={120} style={inputStyle} />
+          </div>
+          <div style={{ marginBottom: 12 }}>
+            <span style={label}>First task {placement !== 'ephemeral' && <span style={{ textTransform: 'none', fontWeight: 400 }}>(optional)</span>}</span>
+            <textarea
+              value={brief}
+              onChange={(e) => setBrief(e.target.value.slice(0, 4000))}
+              placeholder={placement === 'ephemeral' ? 'What should it do? It is deleted once this work is done.' : 'What should it start on?'}
+              aria-label="First task"
+              rows={3}
+              maxLength={4000}
+              style={{ ...inputStyle, resize: 'vertical', minHeight: 66 }}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <span style={label}>Cloud</span>
+              <select value={cloud || cloudOpts.defaultCloud} onChange={(e) => setCloud(e.target.value)} aria-label="Cloud" style={inputStyle}>
+                {(cloudOpts.clouds.length ? cloudOpts.clouds : [cloudOpts.defaultCloud]).map((c) => (
+                  <option key={c} value={c}>{CLOUD_LABELS[c] ?? c}{c === cloudOpts.defaultCloud ? ' (default)' : ''}</option>
+                ))}
+              </select>
+            </div>
+            <div style={{ width: 130 }}>
+              <span style={label}>Max minutes</span>
+              <input
+                type="number"
+                min={MIN_MINUTES}
+                max={maxMinutesFor(cloudOpts, placement as CloudKind)}
+                value={maxMinutes}
+                placeholder={String(maxMinutesFor(cloudOpts, placement as CloudKind))}
+                onChange={(e) => setMaxMinutes(e.target.value === '' ? '' : Math.trunc(Number(e.target.value)))}
+                aria-label="Max minutes"
+                style={inputStyle}
+              />
+            </div>
+          </div>
+          <AdvancedSection label="Repository (optional)" hint="Clone a GitHub repo onto the VM; uses the owner’s GitHub connection.">
+            <div style={{ display: 'flex', gap: 10 }}>
+              <input value={repo} onChange={(e) => setRepo(e.target.value.trim())} placeholder="https://github.com/owner/name" aria-label="Repository" style={{ ...inputStyle, flex: 1 }} />
+              <input value={baseBranch} onChange={(e) => setBaseBranch(e.target.value.trim())} placeholder="main" aria-label="Base branch" style={{ ...inputStyle, width: 110 }} />
+            </div>
+          </AdvancedSection>
+        </div>
+      )}
+
       {/* FOLDER — its own new folder, or work where an agent already runs here. */}
+      {!onCloud && (<>
       <div style={{ marginBottom: 16 }}>
         <CharacterFolderPicker
           open={open && mode === 'one'}
@@ -452,6 +642,7 @@ export function AddCharacterModal({
           ))}
         </div>
       </div>
+      </>)}
       </>)}
 
       {mode === 'team' && (

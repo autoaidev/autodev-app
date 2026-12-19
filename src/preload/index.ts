@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { CloudTeammateOptions, CloudPayload } from '../shared/cloudTeammate'
 
 /** "Run remotely" (AUT-54) — mirrors main/remoteRunArgs.ts (CLI `autodev remote run` contract). */
 export interface RemoteRunRequest {
@@ -507,6 +508,11 @@ const api = {
   // Ensure a character's Operate/loop scratch workspace exists (+ office-MCP key)
   // and return its path — the per-character MCP editor scopes its edits to this dir.
   officeEnsureWorkspace: (officeSlug: string, agentId: string, agentSlug: string, provider?: string): Promise<{ ok: true; cwd: string } | { error: string }> => ipcRenderer.invoke('office:ensureWorkspace', officeSlug, agentId, agentSlug, provider),
+  /** "Where it runs" options for an office (null = Local only). */
+  officeCloudTeammateOptions: (officeSlug: string): Promise<CloudTeammateOptions | null> => ipcRenderer.invoke('office:cloudTeammateOptions', officeSlug),
+  /** Create a remote/ephemeral character on its own cloud VM — never started here. */
+  officeCreateCloudTeammate: (officeSlug: string, body: CloudPayload): Promise<{ ok: true; agent: Record<string, unknown>; taskId: string | null; message: string } | { error: string; code?: string }> =>
+    ipcRenderer.invoke('office:createCloudTeammate', officeSlug, body),
   officeCreateCharacter: (officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => ipcRenderer.invoke('office:createCharacter', officeId, name, opts),
   officeOffices: () => ipcRenderer.invoke('office:offices'),
   officeSetupUrl: (officeSlug: string, agentId: string) => ipcRenderer.invoke('office:setupUrl', officeSlug, agentId),

@@ -41,6 +41,7 @@ import { bypasses, dropAdoptedSessions, retryTurnOff, turnOff } from './sessionW
 import { removeOfficeFolders, forgetCharacter, removalDecision } from './folderRemoval'
 import { readTodoStatus } from './todoStatus'
 import { installFileLog, fileLogInfo } from './logFile'
+import type { CloudPayload } from '../shared/cloudTeammate'
 import { getDiskUsage, cancelDiskUsage, clearDiskUsageCache, type DiskUsageResult } from './diskUsage'
 import {
   runWorkspaceMove, recoverInterruptedMove, waitForProcessesGone, migrateProviderSessions, processesWithCwdInside, forceRemove,
@@ -1273,6 +1274,9 @@ ipcMain.handle('office:eventsFeed', (_e, officeSlug: string, agentRef: string, l
 // changes land in the SAME .mcp.json the loop/operate launch uses. No launch.
 ipcMain.handle('office:ensureWorkspace', officeOp((_e: unknown, officeSlug: string, agentId: string, agentSlug: string, provider?: string) =>
   office.ensureWorkspace(officeSlug, agentId, agentSlug, provider)))
+// Remote/ephemeral characters on their own cloud VM (the office creates character + VM).
+ipcMain.handle('office:cloudTeammateOptions', (_e, officeSlug: string) => office.cloudTeammateOptions(String(officeSlug ?? '')))
+ipcMain.handle('office:createCloudTeammate', (_e, officeSlug: string, body: CloudPayload) => office.createCloudTeammate(String(officeSlug ?? ''), body))
 ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => office.createCharacter(officeId, name, opts))
 ipcMain.handle('office:offices', () => office.offices())
 ipcMain.handle('office:setupUrl', (_e, officeSlug: string, agentId: string) => office.setupUrl(officeSlug, agentId))
