@@ -28,6 +28,7 @@ import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './log
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
 import { officeAgentProviderWait, type ProviderWait } from '../shared/providerOutage'
+import { isCloudOfficeRow, isCloudRefusal, CLOUD_SKIP_REASON } from '../shared/cloudAgent'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
@@ -120,6 +121,8 @@ export interface OfficeAgent {
   avatarUrl?: string
   /** True when this character is the office's team leader (rows carry `isLeader`). */
   isLeader?: boolean
+  /** Runs on its own cloud VM (shared/cloudAgent isCloudOfficeRow): never started here. */
+  cloud?: boolean
   /** The character's role in the team (agents.role, e.g. "Backend engineer"). */
   role?: string
   /** What happens to a message for it, as the office says (Agent::reach): a loop takes it,
@@ -1440,6 +1443,7 @@ export class PixelOfficeClient {
         // office-bound local agents in main; the renderer IPC swaps it for its index.
         avatarUrl: await this.spriteDataUrl(avatarIndex),
         isLeader: a.isLeader === true,
+        ...(isCloudOfficeRow(a) ? { cloud: true } : {}),
         role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 120) : undefined,
         reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined,
         wake: wakeOf(a.wake),
@@ -2071,6 +2075,7 @@ export class PixelOfficeClient {
         creds = (await this.getJson(`/api/offices/${officeSlug}/agents/${agentId}/credentials`))?.data ?? {}
       } catch (e) {
         dbg('operate: credentials fetch failed', e)
+        if (isCloudRefusal(e)) return { error: `This character ${CLOUD_SKIP_REASON} — it can't be started on this computer.` }
         return { error: `Couldn't fetch this agent's MCP credentials — ${String((e as Error)?.message ?? e)}` }
       }
       const key = creds.apiKey as string | undefined
@@ -2666,7 +2671,7 @@ export class PixelOfficeClient {
       // WHOLE office must be offline, checked against fresh server presence, so it can
       // never start a second copy beside the live one. No onlineIds → never retried.
       if (opts?.wholeOfficeOffline) {
-        const live = roster.filter((a) => isOfficeAgentPresent(a)).map((a) => String(a.name ?? a.slug ?? a.id))
+        const live = roster.filter((a) => isOfficeAgentPresent(a) && !isCloudOfficeRow(a)).map((a) => String(a.name ?? a.slug ?? a.id))
         if (live.length) return { error: `Not started: this office is running right now (${live.slice(0, 3).join(', ')}), most likely under the other account. Stop it there first.` }
       }
 
@@ -2681,6 +2686,11 @@ export class PixelOfficeClient {
       // session") never gets an AutoDev loop — that session is the character.
       const skipped: Array<{ agentId: string; name: string; reason: string }> = []
       const selected = picked.filter((a) => {
+        // A cloud teammate / "Remote · " character runs on its own VM — never here.
+        if (isCloudOfficeRow(a)) {
+          skipped.push({ agentId: String(a.id), name: String(a.name ?? a.slug ?? a.id), reason: CLOUD_SKIP_REASON })
+          return false
+        }
         const att = characterFolderFor(officeSlug, String(a.id), String(a.slug || a.id))
         if (!isSessionOperated(att)) return true
         skipped.push({ agentId: String(a.id), name: String(a.name ?? a.slug ?? a.id), reason: `operated by your own session in ${att!.path}` })
@@ -2731,6 +2741,11 @@ export class PixelOfficeClient {
         // gitignore + recordProvisioned — everything `autodev start` needs to come
         // up already connected as this character. Self-fetches creds/mcpUrl/wsUrl.
         const bound = await this.bindWorkspaceToOffice(dir, officeSlug, { id: agentId, slug: agentSlug, name }, true)
+        // 409 on its credentials = the office says a cloud VM runs it: skip, not an error.
+        if ('error' in bound && (isCloudRefusal(bound.error) || bound.error.includes(CLOUD_SKIP_REASON))) {
+          skipped.push({ agentId, name, reason: CLOUD_SKIP_REASON })
+          continue
+        }
         if ('error' in bound) return { error: `Couldn't bind "${name}" to the office — ${bound.error}` }
         // Persist the loop's provider (override wins) so `autodev start` uses it.
         this.writeProvider(dir, provider)
@@ -3058,6 +3073,7 @@ export class PixelOfficeClient {
         (slug && String(x.slug) === slug) ||
         (nm && String(x.name ?? '').toLowerCase() === nm))
       let creds: any = null
+      if (ch && isCloudOfficeRow(ch)) return { error: `"${String(ch.name ?? ch.slug ?? ch.id)}" ${CLOUD_SKIP_REASON} — it can't be started on this computer.` }
       if (!ch) {
         // No character with this id/slug/name in the office (e.g. it was deleted
         // from the pixel office). Recreate it via the API so connect-to-office is a

@@ -31,6 +31,9 @@ export interface OfficeAgent {
   avatarUrl?: string
   /** True when this character is the office's team leader. */
   isLeader?: boolean
+  /** Runs on its own cloud VM (a leader's remote/ephemeral teammate, a "Remote · …"
+   *  character): shown as ☁ cloud, never started from this computer. */
+  cloud?: boolean
   /** The character's role in the team (e.g. "Backend engineer"), when the office has one. */
   role?: string
   /** What the office says happens to a message for it: a loop takes it, its session is

@@ -525,6 +525,7 @@ function CharacterCardView({
           onRestart={onRestart}
           onWatch={onSelect}
           ownSession={agent.ownSession}
+          cloud={!!agent.cloud}
           sessionOpen={sessionOpen}
           onOpenSession={onOpenSession}
         />

@@ -332,6 +332,7 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
               onRestart={p.onRestart}
               onWatch={p.onSelect}
               ownSession={a.ownSession}
+              cloud={!!a.cloud}
               sessionOpen={p.sessionOpen}
               onOpenSession={p.onOpenSession}
             />

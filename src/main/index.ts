@@ -485,7 +485,7 @@ async function reconcileHostedOffice(key: string, h: HostedOffice, roster: Offic
     const dir = id ? office.resolveOperateCwd(h.slug, slug, id) : null
     // "Operated by your session" characters never get a loop (treated like a user Stop).
     const sessionRun = id ? cf.isSessionOperated(cf.characterFolderFor(h.slug, id, slug)) : false
-    return { id, slug, name: a.name, online: a.online, dir, userStopped: sessionRun || (dir ? manager.isUserStopped(dir) : false) }
+    return { id, slug, name: a.name, online: a.online, dir, userStopped: sessionRun || (dir ? manager.isUserStopped(dir) : false), cloud: a.cloud === true }
   })
   const attachedHere = cf.attachedForOffice(h.slug)
   const tracked: HostedTrackedLoop[] = manager.paths()

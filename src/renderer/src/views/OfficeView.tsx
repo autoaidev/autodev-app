@@ -899,7 +899,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const anyway = !!owner && opts?.anyway === true
     if (owner && !anyway) { setActionErr(`${g.name} belongs to the ${owner} account on this computer and runs under it. Start it from that account.`); return }
     if (anyway) {
-      const block = runHereAnywayBlock(g.agents, owner!)
+      const block = runHereAnywayBlock(g.agents.filter((a) => !a.cloud), owner!)
       if (block) { setActionErr(block); return }
       const c = runHereAnywayConfirm(g.name, owner!)
       if (!(await window.api.confirmDialog(c.title, c.detail, true))) return
@@ -1592,7 +1592,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     // Office has live characters but none are local to THIS app (neither
                     // tracked nor matched by same-host loop discovery) → a neutral hint
                     // that it's watch-only here (not an assertion it's on another machine).
-                    liveElsewhere={g.onlineCount > 0 && !g.agents.some(isLocalAgent)}
+                    // Online cloud teammates (☁, run by their own VM) don't make it "elsewhere".
+                    liveElsewhere={g.agents.some((a) => a.online && !a.cloud) && !g.agents.some(isLocalAgent)}
                     startable={startableIn(g)}
                     onSelect={() => setSelectedSlug(g.slug)}
                     onSpawn={() => spawnOffice(g)}

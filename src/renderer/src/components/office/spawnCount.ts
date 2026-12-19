@@ -28,7 +28,7 @@ export function startedHere(info: StartedHereInfo): boolean {
   return info.localActivity != null && !NOT_RUNNING.has(info.localActivity)
 }
 
-export interface SpawnCandidate { id: string; online: boolean; ownSession?: OwnSession }
+export interface SpawnCandidate { id: string; online: boolean; ownSession?: OwnSession; cloud?: boolean }
 
 /** The characters a spawn/connect click should start now. */
 export function spawnPending<T extends SpawnCandidate>(agents: readonly T[], isStartedHere: (a: T) => boolean): T[] {

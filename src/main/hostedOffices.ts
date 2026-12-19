@@ -30,6 +30,8 @@ export interface HostedRosterEntry {
   dir: string | null
   /** `<dir>/.autodev/stopped` exists — the user stopped it; never auto-start. */
   userStopped: boolean
+  /** Runs on its own cloud VM (a leader's remote/ephemeral teammate…) — never started here. */
+  cloud?: boolean
 }
 
 /** A workspace this app tracks inside the hosted office's folder. */
@@ -75,7 +77,7 @@ export function planHostedOfficeChanges(input: HostedPlanInput): HostedPlan {
 
   for (const e of roster) {
     if (known.has(e.id)) continue
-    if (e.online || !e.dir || trackedDirs.has(e.dir) || e.userStopped || !anyLive) {
+    if (e.online || e.cloud || !e.dir || trackedDirs.has(e.dir) || e.userStopped || !anyLive) {
       markKnown.push(e.id)
       continue
     }

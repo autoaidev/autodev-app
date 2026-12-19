@@ -44,6 +44,8 @@ export interface CharacterPrimaryActionProps {
   sessionOpen?: boolean
   /** Show that session (never starts anything). */
   onOpenSession?: () => void
+  /** Runs on its own cloud VM: a "☁ cloud" chip instead of Connect (never started here). */
+  cloud?: boolean
   /** Table rows: short copy ("Connect"), an icon-only Console, no "not managed
    *  here" badge (the status column says it). Full wording stays in the labels. */
   compact?: boolean
@@ -68,8 +70,40 @@ export function CharacterPrimaryAction({
   ownSession,
   sessionOpen = false,
   onOpenSession,
+  cloud = false,
   compact = false
 }: CharacterPrimaryActionProps): React.JSX.Element | null {
+  if (cloud && !running) {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <span
+          className="ad-cta-cloud"
+          title={`${name} runs on its own cloud VM — it is not started from this computer`}
+          aria-label={`${name} runs on a cloud VM`}
+          style={{
+            display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0,
+            padding: '2px 8px', borderRadius: 'var(--r-pill)',
+            background: 'var(--bg-input)', border: '1px solid var(--bd-1)',
+            color: 'var(--tx-3)', fontSize: 'var(--fs-tiny)', fontWeight: 600, whiteSpace: 'nowrap'
+          }}
+        >
+          <span aria-hidden="true">☁</span> cloud
+        </span>
+        {connected && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={stopThen(onWatch)}
+            aria-label={`Watch ${name} (read-only)`}
+            title={`Watch ${name} (read-only)`}
+            className="ad-cta"
+          >
+            <Icon name="eye" size={11} /> Watch
+          </Button>
+        )}
+      </span>
+    )
+  }
   if (running) {
     return (
       <AgentLifecycleControls

@@ -31,10 +31,11 @@ export function existingSessionLabel(own: OwnSession | undefined, tabOpen: boole
   return tabOpen ? 'Show existing session' : 'Connect to existing session'
 }
 
-/** Characters "Connect all" / "Spawn office" may start: offline, and not somebody's own
- *  session (that takes the explicit click on the character itself). */
-export function bulkStartable(a: { online: boolean; ownSession?: OwnSession }): boolean {
-  return !a.online && !a.ownSession
+/** Characters "Connect all" / "Spawn office" may start: offline, not somebody's own
+ *  session (that takes the explicit click on the character itself), and not run by a
+ *  cloud VM (☁ cloud — never started here). */
+export function bulkStartable(a: { online: boolean; ownSession?: OwnSession; cloud?: boolean }): boolean {
+  return !a.online && !a.ownSession && !a.cloud
 }
 
 /** Said next to this app's terminal once a second session shows up in the folder. */

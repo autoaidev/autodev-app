@@ -72,6 +72,9 @@ export function OfficeCard({
   const total = group.agents.length
   const online = group.onlineCount
   const toStart = startable ?? group.agents.length - online
+  // ☁ cloud characters run on their own VM, never from here: "Spawn office" vs
+  // "Spawn N more" counts only the ones this computer can start.
+  const localTotal = group.agents.filter((a) => !a.cloud).length
   // 8/12 green · 2/12 amber (partial) · 0/5 grey (none) — per spec.
   const badgeVariant = online === 0 ? 'neutral' : online >= total ? 'green' : 'amber'
   // Basic keeps the card to name + LIVE + ONE button: the per-character rainbow tick
@@ -224,12 +227,12 @@ export function OfficeCard({
               disabled={busy === 'spawning'}
               onClick={onSpawn}
               title={
-                toStart < total
+                toStart < localTotal
                   ? `Start the ${toStart} offline character${toStart === 1 ? '' : 's'} in this office as tracked loops`
                   : 'Start every character in this office as a tracked loop'
               }
             >
-              {busy === 'spawning' ? 'Spawning…' : spawnLabel(toStart, total)}
+              {busy === 'spawning' ? 'Spawning…' : spawnLabel(toStart, localTotal)}
             </Button>
           </div>
         )}
