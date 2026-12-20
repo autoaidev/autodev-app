@@ -2278,7 +2278,7 @@ function SettingRow(props: {
 type TelemetryFlags = Record<'claudeTelemetry' | 'opencodeTelemetry' | 'grokTraceUpload', boolean>
 
 const TELEMETRY_ROWS: { key: keyof TelemetryFlags; label: string; desc: string }[] = [
-  { key: 'claudeTelemetry', label: 'Claude Code usage data and error reports', desc: 'Some Claude Code features, such as Remote Control, only work when this is on.' },
+  { key: 'claudeTelemetry', label: 'Claude Code error reports and feedback', desc: 'Remote Control works either way. Basic usage statistics stay on because Remote Control relies on them.' },
   { key: 'opencodeTelemetry', label: 'OpenCode session sharing', desc: 'When on, OpenCode can upload a session to a share link.' },
   { key: 'grokTraceUpload', label: 'Grok session traces', desc: 'When on, Grok uploads a copy of each session to xAI, including the whole conversation and your code.' }
 ]

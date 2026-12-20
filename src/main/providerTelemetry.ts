@@ -7,10 +7,10 @@ import { grokTraceEnv, getConfigFlag } from './grokTrace'
 
 type Family = 'claude' | 'opencode'
 
-/** Keep in step with TELEMETRY_OFF_ENV in autodev-cli src/core/providerTelemetry.ts. */
+/** Keep in step with TELEMETRY_OFF_ENV in autodev-cli src/core/providerTelemetry.ts,
+ *  which says why DISABLE_TELEMETRY is left out (Remote Control). */
 export const TELEMETRY_OFF_ENV: Record<Family, Record<string, string>> = {
   claude: {
-    DISABLE_TELEMETRY: '1',
     DISABLE_ERROR_REPORTING: '1',
     DISABLE_FEEDBACK_COMMAND: '1',
     CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY: '1'
