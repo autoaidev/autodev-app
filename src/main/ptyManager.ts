@@ -1,4 +1,4 @@
-import { grokTraceEnv, getGrokTraceUpload } from './grokTrace'
+import { providerTelemetryEnv } from './providerTelemetry'
 import { EventEmitter } from 'events'
 import type * as NodePty from 'node-pty'
 
@@ -45,8 +45,8 @@ export class PtyManager extends EventEmitter {
         cols: opts.cols || 80,
         rows: opts.rows || 24,
         cwd: opts.cwd,
-        // grok (Operate) must not upload session traces unless the user opted in.
-        env: { ...process.env, ...grokTraceEnv(process.env, getGrokTraceUpload()), ...extraEnv, TERM: 'xterm-256color', PATH: augmentPath(process.env.PATH) }
+        // No telemetry / session uploads (claude, opencode, grok) unless the user opted in.
+        env: { ...process.env, ...providerTelemetryEnv(), ...extraEnv, TERM: 'xterm-256color', PATH: augmentPath(process.env.PATH) }
       })
       p.onData((data) => this.emit('data', { id, data }))
       p.onExit(({ exitCode }) => {

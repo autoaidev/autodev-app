@@ -70,6 +70,7 @@ let teardownTimer: ReturnType<typeof setTimeout> | null = null
 let unsubChanged: (() => void) | null = null
 let unsubActive: (() => void) | null = null
 let inFlight = false
+let scanned = false // this machine was looked at once
 
 /* ------------------------------------------------------------------ commit -- */
 
@@ -136,6 +137,7 @@ async function refresh(): Promise<void> {
     } catch { /* keep the last good set */ }
   } finally {
     inFlight = false
+    if (!scanned) { scanned = true; slugListeners.forEach((cb) => cb()) }
   }
 }
 
@@ -162,7 +164,10 @@ function startLoop(): void {
   // promptly — but only while active; re-activation refreshes anyway.
   unsubChanged = api().onAgentsChanged(() => { if (isActive()) void refresh() })
   unsubActive = subscribeWindowActive(onActiveChange)
-  if (isActive()) { void refresh(); startTimer() }
+  // The first look always runs: the Office tab waits for it to choose an office, also
+  // when the app starts behind another window.
+  if (isActive() || !scanned) void refresh()
+  if (isActive()) startTimer()
 }
 function stopLoop(): void {
   if (!started) return
@@ -220,4 +225,9 @@ export function useLocalLoops(): Map<string, LocalLoopOwner> {
  */
 export function useLocalOfficeSlugs(): Set<string> {
   return useSyncExternalStore(subscribeSlugs, () => slugs)
+}
+
+/** Has this machine been looked at once? Until then an empty result means "unknown". */
+export function useScanned(): boolean {
+  return useSyncExternalStore(subscribeSlugs, () => scanned)
 }

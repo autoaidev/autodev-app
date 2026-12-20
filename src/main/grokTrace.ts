@@ -24,14 +24,20 @@ function readConfig(file: string): Record<string, unknown> | null {
   } catch { return null }
 }
 
-/** Is sharing grok session traces with xAI turned on (config `grokTraceUpload`)? */
-export function getGrokTraceUpload(file: string = configFile()): boolean {
-  const v = readConfig(file)?.['grokTraceUpload']
+/** The CLI's opt-in flags for what a provider may send (all default false). */
+export type TelemetryFlag = 'grokTraceUpload' | 'claudeTelemetry' | 'opencodeTelemetry'
+
+export function getConfigFlag(key: TelemetryFlag, file: string = configFile()): boolean {
+  const v = readConfig(file)?.[key]
   return v === true || (typeof v === 'string' && ON.test(v))
 }
 
-/** Write `grokTraceUpload` into ~/.autodev/config.json (merge, 0600, atomic). */
-export function setGrokTraceUpload(on: boolean, file: string = configFile()): boolean {
+/** Is sharing grok session traces with xAI turned on (config `grokTraceUpload`)? */
+export const getGrokTraceUpload = (file?: string): boolean => getConfigFlag('grokTraceUpload', file)
+export const setGrokTraceUpload = (on: boolean, file?: string): boolean => setConfigFlag('grokTraceUpload', on, file)
+
+/** Write one flag into ~/.autodev/config.json (merge, 0600, atomic). */
+export function setConfigFlag(key: TelemetryFlag, on: boolean, file: string = configFile()): boolean {
   try {
     let obj: Record<string, unknown> = {}
     if (existsSync(file)) {
@@ -39,7 +45,7 @@ export function setGrokTraceUpload(on: boolean, file: string = configFile()): bo
       if (!parsed) return false // never clobber a file we can't parse (it holds the login token)
       obj = parsed
     }
-    obj.grokTraceUpload = !!on
+    obj[key] = !!on
     mkdirSync(nodePath.dirname(file), { recursive: true, mode: 0o700 })
     const tmp = `${file}.autodev-app-${process.pid}.tmp`
     writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 })

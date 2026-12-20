@@ -37,13 +37,14 @@ import {
   classifyOfficeLocality,
   type LocalLoopOwner
 } from '../components/office/officeTypes'
+import { pickOffice } from '../components/office/officePick'
 import * as officeService from '../services/officeService'
 import * as localLoopsService from '../services/localLoopsService'
 import * as termRegistry from '../services/termRegistry'
 import { setNote as setOfficeNote, useHostedNotes, isAutoStarting } from '../services/hostedOffice'
 import { spawnPending, startedHere, spawnOutcome, runHereAnywayBlock, runHereAnywayConfirm } from '../components/office/spawnCount'
 import { onPathRemap } from '../services/pathRemap'
-import { useAgents } from '@renderer/services/agentStore'
+import { useAgents, useAgentsLoaded } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
 import { useAdvancedMode } from '../services/advancedMode'
 import { usePinnedAgents } from '../services/pinnedAgents'
@@ -117,6 +118,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── selection ──
   const [selectedSlug, setSelectedSlug] = useState('')
+  // The office the user last selected, kept over restarts (main's app-settings.json).
+  // null = not read yet. Only selectOffice writes it, never the automatic pick below.
+  const [remembered, setRemembered] = useState<string | null>(null)
+  const selectOffice = useCallback((slug: string) => {
+    setSelectedSlug(slug)
+    setRemembered(slug)
+    void window.api.setSettings({ lastOffice: slug }).catch(() => undefined)
+  }, [])
+  useEffect(() => {
+    const got = (slug: string): void => setRemembered((prev) => prev ?? slug) // a click meanwhile wins
+    window.api.getSettings().then((s) => got(s.lastOffice ?? ''), () => got(''))
+  }, [])
   const [focusedId, setFocusedId] = useState('')
 
   // ── office sub-view: the per-character "Team" workspace vs the unified "Room" ──
@@ -365,10 +378,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // above (the old always-on 4s interval is gone). All three sources already pause
   // when the app is blurred/hidden, and refresh promptly on return.
   const agents = useAgents()
+  const agentsLoaded = useAgentsLoaded()
+  // Set together with localByKey, so "known" is never seen before the data is.
+  const [fleetKnown, setFleetKnown] = useState(false)
   useEffect(() => {
     localAgentsRef.current = agents
     rebuildLocal()
-  }, [agents, rebuildLocal])
+    if (agentsLoaded) setFleetKnown(true)
+  }, [agents, agentsLoaded, rebuildLocal])
 
   /** Merge the office character with its immediate local signal → the card's
    *  working verdict + activity line + working-since. */
@@ -484,10 +501,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allTerms, grouped])
 
+  // While terminals are open the last office stays up if it drops out of the list:
+  // without a selected office the panes unmount, which kills what runs in them.
+  const lastGroupRef = useRef<OfficeGroup | undefined>(undefined)
   const selectedGroup = useMemo(
-    () => sortedOffices.find((g) => g.slug === selectedSlug) ?? sortedOffices[0],
-    [sortedOffices, selectedSlug]
+    () => sortedOffices.find((g) => g.slug === selectedSlug) ?? (termOffices.length ? lastGroupRef.current : undefined),
+    [sortedOffices, selectedSlug, termOffices]
   )
+  useEffect(() => { lastGroupRef.current = selectedGroup }, [selectedGroup])
   const focusedChar = useMemo(
     () => selectedGroup?.agents.find((a) => a.id === focusedId) ?? selectedGroup?.agents[0],
     [selectedGroup, focusedId]
@@ -534,11 +555,6 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     return leaderFirst([...pinnedList, ...list.filter((a) => !pinnedAgents.has(a.id))], isLeaderRow)
   }, [selectedGroup, pinnedAgents])
 
-  // Keep selection valid as the list changes.
-  useEffect(() => {
-    if (sortedOffices.length && !sortedOffices.some((g) => g.slug === selectedSlug))
-      setSelectedSlug(sortedOffices[0].slug)
-  }, [sortedOffices, selectedSlug])
   useEffect(() => {
     if (selectedGroup && !selectedGroup.agents.some((a) => a.id === focusedId)) {
       setFocusedId(selectedGroup.agents[0]?.id ?? '')
@@ -731,6 +747,19 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     ]
   }, [sortedOffices, localByKey, localLoopOwners, localOfficeSlugs])
 
+  // Keep the selection valid (rules: officePick.ts).
+  const machineScanned = localLoopsService.useScanned()
+  useEffect(() => {
+    setSelectedSlug((current) => pickOffice({
+      current,
+      remembered: remembered ?? '',
+      offices: sortedOffices,
+      local: officeSections.find((s) => s.key === 'local')?.offices ?? [],
+      ready: office.loaded && remembered !== null,
+      localReady: machineScanned && fleetKnown
+    }))
+  }, [sortedOffices, officeSections, remembered, office.loaded, machineScanned, fleetKnown])
+
   // Office slug → the OTHER OS account on this computer it lives under (from the
   // foreign sections above). Such an office runs there: watch + Open map only here.
   const otherAccountOf = useMemo(() => {
@@ -913,6 +942,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // Nothing left to start (everything came up meanwhile, or the user's own session
     // runs it): not an error — just catch up with what's running.
     if (pending.length === 0) { void officeService.refresh(); return }
+    // The terminals live in the detail pane, so an office must be selected.
+    if (!selectedGroup) selectOffice(g.slug)
     setActionErr(''); setSpawningOffice(g.slug)
     try {
       // Team leader BEFORE spawning, so a newly added Lead gets a terminal too. An
@@ -965,7 +996,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       if (isAuthError(msg)) handleAuthExpiry()
       else setActionErr(msg)
     } finally { setSpawningOffice(''); setTargetRev((n) => n + 1) }
-  }, [spawningOffice, handleAuthExpiry, leaderChoices, leaderUnsupported, isStartedHere, actions, otherAccountOf])
+  }, [spawningOffice, handleAuthExpiry, leaderChoices, leaderUnsupported, isStartedHere, actions, otherAccountOf, selectedGroup, selectOffice])
 
   const stopOffice = useCallback(async (g: OfficeGroup) => {
     if (stoppingOffice) return
@@ -1096,16 +1127,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         setNewOfficeName(''); setNewOfficeDesc(''); setGenStarter(false); setStarterLeader(true); setShowNewOffice(false)
         // Refresh BEFORE selecting so the new office (empty offices now fold into the
         // rail) is already in the list — otherwise the keep-selection-valid effect
-        // would bounce the selection back to grouped[0]. Then land on its Team tab so
+        // would bounce the selection to another office. Then land on its Team tab so
         // the very next step ("Add agent") is right there, and confirm with a toast so
         // a silent success can't read as a failure and invite a duplicate create.
         await officeService.refresh()
-        if (r.office.slug) { setSelectedSlug(r.office.slug); setOfficeTab('team') }
+        if (r.office.slug) { selectOffice(r.office.slug); setOfficeTab('team') }
         actions.toast(seeded ? `Office “${name}” created with a starter team${leaderNote}` : `Office “${name}” created — add its first agent`)
       } else setCreateErr(r?.error || 'Could not create the office')
     } catch (e) { setCreateErr(String((e as Error)?.message ?? e)) }
     finally { setCreatingOffice(false) }
-  }, [newOfficeName, newOfficeDesc, genStarter, starterLeader, creatingOffice, actions])
+  }, [newOfficeName, newOfficeDesc, genStarter, starterLeader, creatingOffice, actions, selectOffice])
 
   // Open a character in the Agents tab (2a): App brings the tab forward and
   // AgentsView resolves the office identity → local workspace and selects it.
@@ -1595,7 +1626,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     // Online cloud teammates (☁, run by their own VM) don't make it "elsewhere".
                     liveElsewhere={g.agents.some((a) => a.online && !a.cloud) && !g.agents.some(isLocalAgent)}
                     startable={startableIn(g)}
-                    onSelect={() => setSelectedSlug(g.slug)}
+                    onSelect={() => selectOffice(g.slug)}
                     onSpawn={() => spawnOffice(g)}
                     onRunHereAnyway={() => spawnOffice(g, { anyway: true })}
                     onStop={() => stopOffice(g)}

@@ -225,6 +225,7 @@ function reconcile(list: AgentState[]): AgentState[] {
 }
 
 let reloading = false
+let loaded = false // the fleet was asked for at least once
 async function reload(): Promise<void> {
   if (reloading) return
   reloading = true
@@ -235,6 +236,7 @@ async function reload(): Promise<void> {
     /* transient — keep the last good snapshot (parity with FleetView) */
   } finally {
     reloading = false
+    if (!loaded) { loaded = true; dataListeners.forEach((cb) => cb()) }
   }
 }
 
@@ -457,6 +459,11 @@ export const actions = {
  */
 export function useAgents(): AgentState[] {
   return useSyncExternalStore(subscribeData, getAgents)
+}
+
+/** Has the fleet been fetched once? (An empty useAgents() then means: no agents.) */
+export function useAgentsLoaded(): boolean {
+  return useSyncExternalStore(subscribeData, () => loaded)
 }
 
 /**

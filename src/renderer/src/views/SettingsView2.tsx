@@ -249,9 +249,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // just-persisted write for feedback.
   const [alwaysOpen, setAlwaysOpen] = useState(true)
   const [alwaysOpenSaved, setAlwaysOpenSaved] = useState(false)
-  const [grokTrace, setGrokTrace] = useState(false)
-  const [grokTraceSaved, setGrokTraceSaved] = useState(false)
-  const grokTraceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [telemetry, setTelemetry] = useState<TelemetryFlags | null>(null)
   const alwaysOpenTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // --- Skill sync from Pixel Office by default (app preference) ----------------
@@ -387,7 +385,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // Load the persisted URL once.
   useEffect(() => {
     void (async () => {
-      const cfg = (await window.api.getSettings()) as { officeBaseUrl: string; cozempicAutoInit?: boolean; desktopNotifications?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean }
+      const cfg = (await window.api.getSettings()) as { officeBaseUrl: string; cozempicAutoInit?: boolean; desktopNotifications?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean; claudeTelemetry?: boolean; opencodeTelemetry?: boolean }
       const v = cfg.officeBaseUrl || ''
       setBase(v)
       setSavedBase(v)
@@ -395,7 +393,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
       setCozempic(cfg.cozempicAutoInit === true)
       setDesktopNotif(cfg.desktopNotifications === true)
       setAlwaysOpen(cfg.alwaysOpenSessions !== false)
-      setGrokTrace(cfg.grokTraceUpload === true)
+      setTelemetry({ claudeTelemetry: cfg.claudeTelemetry === true, opencodeTelemetry: cfg.opencodeTelemetry === true, grokTraceUpload: cfg.grokTraceUpload === true })
       setSkillSync(cfg.skillSyncByDefault !== false)
       setMcpSync(cfg.mcpSyncByDefault !== false)
       const rn = typeof cfg.resetSessionEveryNTurns === 'number' && cfg.resetSessionEveryNTurns > 0 ? Math.floor(cfg.resetSessionEveryNTurns) : 0
@@ -446,20 +444,6 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
       setAlwaysOpenSaved(true)
       if (alwaysOpenTimer.current) clearTimeout(alwaysOpenTimer.current)
       alwaysOpenTimer.current = setTimeout(() => setAlwaysOpenSaved(false), 1600)
-    } catch {
-      /* leave the optimistic value; the next open re-reads truth */
-    }
-  }, [])
-
-  // Toggle sharing grok session traces with xAI (CLI config grokTraceUpload, default off).
-  const toggleGrokTrace = useCallback(async (next: boolean) => {
-    setGrokTrace(next) // optimistic; a failed write is corrected below / on next open
-    try {
-      const r = await window.api.setSettings({ grokTraceUpload: next })
-      if (r && 'error' in r) { setGrokTrace(!next); return }
-      setGrokTraceSaved(true)
-      if (grokTraceTimer.current) clearTimeout(grokTraceTimer.current)
-      grokTraceTimer.current = setTimeout(() => setGrokTraceSaved(false), 1600)
     } catch {
       /* leave the optimistic value; the next open re-reads truth */
     }
@@ -1361,73 +1345,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 </div>
               </div>
 
-              {/* Share grok session traces with xAI — default OFF. grok can upload the
-                  whole session (code included) after every step; the CLI sets
-                  GROK_TELEMETRY_TRACE_UPLOAD=false unless this is on. Stored as
-                  grokTraceUpload in ~/.autodev/config.json (same as the CLI flag). */}
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={S.rowLabel}>
-                    Share Grok session traces with xAI
-                    {grokTraceSaved && (
-                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
-                        Saved <Icon name="check" size={9} strokeWidth={2} />
-                      </span>
-                    )}
-                  </div>
-                  <div style={S.rowDesc}>
-                    Off by default. When on, grok uploads a copy of each session to xAI, including the whole conversation and your code. Applies to grok agents started after the change.
-                  </div>
-                </div>
-                <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={grokTrace}
-                    aria-label="Share Grok session traces with xAI"
-                    disabled={!loaded}
-                    onClick={() => void toggleGrokTrace(!grokTrace)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 9,
-                      background: 'transparent',
-                      border: 'none',
-                      padding: 0,
-                      cursor: loaded ? 'pointer' : 'default'
-                    }}
-                  >
-                    <span style={{ fontSize: 11.5, color: grokTrace ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
-                      {grokTrace ? 'On' : 'Off'}
-                    </span>
-                    <span
-                      aria-hidden
-                      style={{
-                        position: 'relative',
-                        width: 34,
-                        height: 18,
-                        borderRadius: 'var(--r-pill)',
-                        background: grokTrace ? 'var(--accent)' : 'var(--bg-input)',
-                        border: `1px solid ${grokTrace ? 'var(--accent)' : 'var(--bd-1)'}`,
-                        transition: 'background .12s ease'
-                      }}
-                    >
-                      <span
-                        style={{
-                          position: 'absolute',
-                          top: 1,
-                          left: grokTrace ? 17 : 1,
-                          width: 14,
-                          height: 14,
-                          borderRadius: '50%',
-                          background: grokTrace ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                          transition: 'left .12s ease'
-                        }}
-                      />
-                    </span>
-                  </button>
-                </div>
-              </div>
+              <ProviderTelemetryRows initial={telemetry} />
 
               {/* Reset session every N turns — OPTIONAL, off by default. Off = the app's
                   default behavior: every loop agent keeps ONE evolving session forever
@@ -2351,6 +2269,73 @@ function SettingRow(props: {
       <div style={{ width: 210, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
         {props.children}
       </div>
+    </div>
+  )
+}
+
+/* ── Provider telemetry ──────────────────────────────────────────────────── */
+
+type TelemetryFlags = Record<'claudeTelemetry' | 'opencodeTelemetry' | 'grokTraceUpload', boolean>
+
+const TELEMETRY_ROWS: { key: keyof TelemetryFlags; label: string; desc: string }[] = [
+  { key: 'claudeTelemetry', label: 'Claude Code usage data and error reports', desc: 'Some Claude Code features, such as Remote Control, only work when this is on.' },
+  { key: 'opencodeTelemetry', label: 'OpenCode session sharing', desc: 'When on, OpenCode can upload a session to a share link.' },
+  { key: 'grokTraceUpload', label: 'Grok session traces', desc: 'When on, Grok uploads a copy of each session to xAI, including the whole conversation and your code.' }
+]
+
+/** What the agent tools may send beyond the model requests themselves. All off by
+ *  default; stored in the CLI's ~/.autodev/config.json. `initial` null = still loading. */
+function ProviderTelemetryRows({ initial }: { initial: TelemetryFlags | null }): JSX.Element {
+  const [changed, setChanged] = useState<Partial<TelemetryFlags>>({})
+  const [note, setNote] = useState<{ key: keyof TelemetryFlags; error?: string } | null>(null)
+  useEffect(() => {
+    if (!note || note.error) return
+    const t = setTimeout(() => setNote(null), 1600)
+    return () => clearTimeout(t)
+  }, [note])
+  const toggle = async (key: keyof TelemetryFlags, next: boolean): Promise<void> => {
+    setChanged((c) => ({ ...c, [key]: next }))
+    const r = await window.api.setSettings({ [key]: next }).catch((e) => ({ error: String((e as Error)?.message ?? e) }))
+    if ('error' in r) { setChanged((c) => ({ ...c, [key]: !next })); setNote({ key, error: r.error }) }
+    else setNote({ key })
+  }
+  return (
+    <div role="group" aria-label="Provider telemetry" style={{ padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
+      <div style={S.rowLabel}>Provider telemetry</div>
+      <div style={S.rowDesc}>What the agent tools may send besides the conversation with the model. Off by default. Applies to agents and terminals started after the change.</div>
+      {TELEMETRY_ROWS.map(({ key, label, desc }) => {
+        const on = changed[key] ?? initial?.[key] ?? false
+        return (
+          <div key={key} style={{ display: 'flex', alignItems: 'flex-start', gap: 18, marginTop: 12 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ ...S.rowLabel, fontWeight: 500 }}>
+                {label}
+                {note?.key === key && !note.error && (
+                  <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                    Saved <Icon name="check" size={9} strokeWidth={2} />
+                  </span>
+                )}
+              </div>
+              <div style={S.rowDesc}>{desc}</div>
+              {note?.key === key && note.error && <div role="alert" style={S.errText}>{note.error}</div>}
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={on}
+              aria-label={label}
+              disabled={!initial}
+              onClick={() => void toggle(key, !on)}
+              style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 9, background: 'transparent', border: 'none', padding: 0, cursor: initial ? 'pointer' : 'default' }}
+            >
+              <span style={{ fontSize: 11.5, color: on ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>{on ? 'On' : 'Off'}</span>
+              <span aria-hidden style={{ position: 'relative', width: 34, height: 18, borderRadius: 'var(--r-pill)', background: on ? 'var(--accent)' : 'var(--bg-input)', border: `1px solid ${on ? 'var(--accent)' : 'var(--bd-1)'}`, transition: 'background .12s ease' }}>
+                <span style={{ position: 'absolute', top: 1, left: on ? 17 : 1, width: 14, height: 14, borderRadius: '50%', background: on ? 'var(--tx-onaccent)' : 'var(--tx-4)', transition: 'left .12s ease' }} />
+              </span>
+            </button>
+          </div>
+        )
+      })}
     </div>
   )
 }
