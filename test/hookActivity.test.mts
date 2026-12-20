@@ -34,6 +34,13 @@ test('an event_type-shaped working line reads working too', () => {
   assert.equal(classifyHookActivity(fresh({ event_type: 'tool_start' }), NOW, NOW), 'working')
 })
 
+test('login_restored ends needs-auth: working while fresh, then idle', () => {
+  const at = (ms: number) => new Date(NOW - ms).toISOString()
+  const t = (ms: number) => [{ hook_event_name: 'reauth_required', timestamp: at(ms + 1000) }, { hook_event_name: 'login_restored', timestamp: at(ms) }].map((x) => JSON.stringify(x)).join('\n')
+  assert.equal(classifyHookActivity(t(1000), NOW, NOW), 'working')
+  assert.equal(classifyHookActivity(t(120_000), NOW, NOW), 'idle')
+})
+
 test('a Stop hook → idle (clean turn end), even with a fresh mtime', () => {
   const tail = fresh({ hook_event_name: 'Stop' })
   assert.equal(classifyHookActivity(tail, NOW, NOW), 'idle')

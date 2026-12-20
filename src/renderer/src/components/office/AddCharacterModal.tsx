@@ -103,6 +103,7 @@ export function AddCharacterModal({
   const [folderOk, setFolderOk] = useState(true)
   const [connectSessions, setConnectSessions] = useState(true)
   const [runLoop, setRunLoop] = useState(true)
+  const [wake, setWake] = useState(true)
   // WHERE IT RUNS — Local (default, today's flow) or its own cloud VM (remote /
   // ephemeral), offered only when the office owner's account allows it.
   const [cloudOpts, setCloudOpts] = useState<CloudTeammateOptions | null>(null)
@@ -284,7 +285,7 @@ export function AddCharacterModal({
       }
       // Its folder: an existing one the user picked (applies from its first start).
       if (folder.kind === 'folder') {
-        const f = await window.api.characterFolderSet(officeSlug, { id: created.id, slug: String(created.slug ?? ''), name: nm }, folder.path, { mode: runLoop ? 'loop' : 'session', connectSessions })
+        const f = await window.api.characterFolderSet(officeSlug, { id: created.id, slug: String(created.slug ?? ''), name: nm }, folder.path, { mode: runLoop ? 'loop' : 'session', connectSessions, ...(!runLoop && connectSessions && family === 'claude' ? { wake } : {}) })
         if ('error' in f) actions.toast(`${nm} was added, but couldn’t use that folder — ${f.error} Change it in the character’s settings.`, true)
         else if (f.connection?.status === 'error') actions.toast(`${nm} works in ${f.path}, but its office connection isn’t set up yet — ${f.connection.message}`, true)
         else if (f.connection) actions.toast(`${nm} works in ${f.path}. ${f.connection.message}`)
@@ -601,6 +602,8 @@ export function AddCharacterModal({
           onConnectSessions={setConnectSessions}
           runLoop={runLoop}
           onRunLoop={setRunLoop}
+          wake={wake}
+          onWake={family === 'claude' ? setWake : undefined}
         />
       </div>
 

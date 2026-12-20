@@ -7,6 +7,7 @@ import { McpEditorModal } from '@renderer/modals/McpEditorModal'
 import * as officeService from '@renderer/services/officeService'
 import { ConnectionSection } from './ConnectionControl'
 import { WakeSection } from './WakeControl'
+import { wakeOffered } from './wakeCopy'
 import { CharacterFolderPicker, shortPath, type FolderChoice } from './CharacterFolderPicker'
 import { CharacterLeaderSection } from './LeaderControls'
 
@@ -73,6 +74,7 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
   const [folderOk, setFolderOk] = useState(true)
   const [connectSessions, setConnectSessions] = useState(true)
   const [runLoop, setRunLoop] = useState(true)
+  const [wake, setWake] = useState(true)
   const [folderMsg, setFolderMsg] = useState('')
   // folderMsg is a success note (office connection kept/added) vs an error.
   const [folderMsgOk, setFolderMsgOk] = useState(false)
@@ -113,6 +115,9 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
     folderChoice.kind === 'default' ? folderInfo.attached : (!folderInfo.attached || folderChoice.path !== folderInfo.path || connectSessions !== folderInfo.connectSessions || runLoop !== (folderInfo.mode !== 'session'))
   )
 
+  // Only Claude sessions can be started by a message, and only where the owner allows it.
+  const askWake = family === 'claude' && wakeOffered(agent) && agent?.wake?.state !== 'blocked'
+
   const openFolder = useCallback(async (): Promise<void> => {
     if (!agent) return
     setFolderMsg('')
@@ -129,7 +134,7 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
       const f = await window.api.characterFolderSet(
         agent.officeSlug, { id: agent.id, slug: agent.slug, name: agent.name },
         folderChoice.kind === 'default' ? null : folderChoice.path,
-        { mode: runLoop ? 'loop' : 'session', connectSessions }
+        { mode: runLoop ? 'loop' : 'session', connectSessions, ...(!runLoop && connectSessions && askWake ? { wake } : {}) }
       )
       if ('error' in f) { setBusy(false); setStatus(f.hint ? `${f.error} ${f.hint}` : f.error); return }
       setFolderInfo((cur) => cur && { ...cur, path: f.path || cur.defaultPath, attached: f.attached, exists: true, connectSessions, mode: runLoop ? 'loop' : 'session' })
@@ -154,7 +159,7 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
       : agent.online
         ? (folderChanged ? 'Saved — the change applies the next time this character’s loop starts.' : 'Saved — reconnect this character to run on the new engine.')
         : 'Saved.')
-  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, connectSessions, runLoop, onFolderSaved])
+  }, [agent, family, grokAcp, model, name, folderChanged, folderChoice, folderOk, connectSessions, runLoop, wake, askWake, onFolderSaved])
 
   const openMcp = useCallback(async (): Promise<void> => {
     if (!agent) return
@@ -342,6 +347,8 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
             onConnectSessions={setConnectSessions}
             runLoop={runLoop}
             onRunLoop={setRunLoop}
+            wake={wake}
+            onWake={folderChanged && askWake ? setWake : undefined}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8 }}>
             <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', flex: 1 }}>
@@ -359,8 +366,8 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
           (plain http ↔ autodev mcp-operate); shown when it has one. */}
       <ConnectionSection agent={agent} enabled={open && !!folderInfo?.attached && !folderEdit} labelStyle={label} />
 
-      {/* May office messages start work in the user's own session? Its own decision:
-          nothing above turns it on. */}
+      {/* May office messages start work in the user's own session? Ticked by default when
+          the session is connected; changed here at any time. */}
       <WakeSection agent={agent} enabled={open && folderInfo?.mode === 'session' && !folderEdit} labelStyle={label} />
 
       {/* MCP SERVERS (item 4) — view + add/remove/enable-disable the MCP servers for

@@ -20,7 +20,13 @@ export const WAKE_COPY = {
   mayBypass: 'AutoDev can’t tell whether this session asks before it acts. If it bypasses permissions, whatever a message asks for can run on this computer with nobody approving it.',
   repo: 'Claude keeps this for the whole repository: every Claude session opened in it on this computer, its worktrees included, then works as this character.',
   confirm: (name: string): string => `Let office messages start work in ${name}’s session?`,
-  moves: 'Moving the character to another folder turns it off.',
+  moves: 'It is for this folder only: connecting the character to another folder asks again.',
+  /** Characters connected before this was the default. */
+  undecided: (names: string[]): string => names.length === 1
+    ? `${names[0]} runs in your own session, and messages from the office wait until that session checks for them.`
+    : `${names.join(', ')} run in your own sessions, and messages from the office wait until those sessions check for them.`,
+  allow: (n: number): string => `Let office messages start work in ${n === 1 ? 'this session' : 'these sessions'}`,
+  allowed: (servers: string[]): string => `Office messages may start work there now. To make it count, type /mcp in each session, pick ${[...new Set(servers.filter(Boolean))].map((s) => `“${s}”`).join(' or ') || 'the office server'} and choose Reconnect, or start a new session.`,
   again: 'Turn on again'
 }
 

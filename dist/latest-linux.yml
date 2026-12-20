@@ -1,12 +1,12 @@
-version: 0.3.159
+version: 0.3.160
 files:
-  - url: AutoDev-0.3.159-x86_64.AppImage
-    sha512: zcNFm3G+XSDoxKSw1lB8Ah28Cz+se14aHiafUGVPAUXGETVexWQGrX5WZbsu6CzTOr7kqHh1CY1U7KbhwnYbxw==
-    size: 149059366
-    blockMapSize: 157498
-  - url: AutoDev-0.3.159-amd64.deb
-    sha512: 9GWGdbfEoUT9o+J/5M5NaOYoBq015Un/16fm4tBoOU/LHiFSXA8Dw2sGP3En6348qurjSwjoqw97UpDFW89YSA==
-    size: 117164932
-path: AutoDev-0.3.159-x86_64.AppImage
-sha512: zcNFm3G+XSDoxKSw1lB8Ah28Cz+se14aHiafUGVPAUXGETVexWQGrX5WZbsu6CzTOr7kqHh1CY1U7KbhwnYbxw==
-releaseDate: '2026-12-20T14:38:28.673Z'
+  - url: AutoDev-0.3.160-x86_64.AppImage
+    sha512: KKxtyJEHyoiv3xR9p+p44ZU2IsvH6VAVdsdMl2FQm5vrzA4yREfs6HBJHZmsmDCVc85Dp2tTkex3Ls2SGQ/gdg==
+    size: 149079980
+    blockMapSize: 157632
+  - url: AutoDev-0.3.160-amd64.deb
+    sha512: v9++wyNlSr0p0kNv6YNj35bXVZaaJfJeEWv8ZBjnH6481izn3c+NS8c/kPEvJ1pI5220p1Jus4gro/30Ojd0cg==
+    size: 117179384
+path: AutoDev-0.3.160-x86_64.AppImage
+sha512: KKxtyJEHyoiv3xR9p+p44ZU2IsvH6VAVdsdMl2FQm5vrzA4yREfs6HBJHZmsmDCVc85Dp2tTkex3Ls2SGQ/gdg==
+releaseDate: '2026-12-20T17:23:50.258Z'

@@ -37,7 +37,7 @@ import { OperatePtys } from './operatePtys'
 import { OwnSessionStarter, knownPlace } from './ownSessionStart'
 import { OwnSessionPresence, OwnSessionReporter, type OwnSessionRef } from './ownSessionPresence'
 import { releaseOfficeConnection, isTrackedByGit } from './mcpJsonEdit'
-import { bypasses, dropAdoptedSessions, retryTurnOff, turnOff } from './sessionWake'
+import { bypasses, dropAdoptedSessions, retryTurnOff, turnOff, wakeDecision } from './sessionWake'
 import { removeOfficeFolders, forgetCharacter, removalDecision } from './folderRemoval'
 import { readTodoStatus } from './todoStatus'
 import { installFileLog, fileLogInfo } from './logFile'
@@ -830,6 +830,13 @@ ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
 // in the sandboxed renderer is unreliable (it can return false without ever
 // showing a dialog), which silently no-op'd destructive actions — so route them
 // through the OS dialog instead. Returns true only when the user confirms.
+// The same with one tick box: null = cancelled, else whether it was ticked.
+ipcMain.handle('dialog:confirmTick', async (_e, message: string, detail: string, tick: string, ticked: boolean) => {
+  const r = await dialog.showMessageBox(mainWindow ?? undefined as unknown as BrowserWindow, {
+    type: 'question', buttons: ['Cancel', 'OK'], defaultId: 1, cancelId: 0, message, detail, checkboxLabel: tick, checkboxChecked: ticked === true
+  })
+  return r.response === 1 ? r.checkboxChecked : null
+})
 ipcMain.handle('dialog:confirm', async (_e, message: string, detail?: string, cancelFirst?: boolean) => {
   const r = await dialog.showMessageBox(mainWindow ?? undefined as unknown as BrowserWindow, {
     type: 'question', buttons: ['Cancel', 'OK'], defaultId: cancelFirst === true ? 0 : 1, cancelId: 0, message, detail
@@ -1504,7 +1511,10 @@ ipcMain.handle('characterFolder:check', async (_e, path: string, officeSlug?: st
   const sessionReuse = c.ok && (c.privateTracked.length > 0 || c.privateVisible.length > 0) && !!officeSlug && !!agentId
     ? !!(await office.keyedSessionEntry(c.path, officeSlug, agentId))
     : false
-  return c.ok ? { ...c, sessionReuse } : c
+  if (!c.ok) return c
+  let wakeRefused = false
+  try { wakeRefused = wakeDecision(c.path) === 'off' } catch { /* unreadable: turning it on says so */ }
+  return { ...c, sessionReuse, wakeRefused, bypasses: await sessionBypasses(c.path).catch(() => 'unknown' as const) }
 })
 
 /** The one-click fix for a refused folder: `git rm --cached` ONLY AutoDev's
@@ -1537,29 +1547,41 @@ ipcMain.handle('characterFolder:get', (_e, officeSlug: string, agentSlug: string
  *  (http ↔ autodev mcp-operate) — only ever on the user's explicit choice. */
 ipcMain.handle('characterFolder:connection', (_e, officeSlug: string, agentId: string) => office.officeConnection(String(officeSlug), String(agentId)))
 const switchingConnection = new Set<string>()
-ipcMain.handle('characterFolder:switchConnection', officeOp(async (_e: unknown, officeSlug: string, agentId: string, to: 'operate' | 'http') => {
+ipcMain.handle('characterFolder:switchConnection', officeOp(async (_e: unknown, officeSlug: string, agentId: string, to: 'operate' | 'http', wake?: boolean) => {
   const k = `${officeSlug}/${agentId}`
   if (switchingConnection.has(k)) return { error: 'Already switching.' }
   switchingConnection.add(k)
-  try { return await office.switchOfficeConnection(String(officeSlug), String(agentId), to === 'http' ? 'http' : 'operate') } finally { switchingConnection.delete(k) }
+  try {
+    const r = await office.switchOfficeConnection(String(officeSlug), String(agentId), to === 'http' ? 'http' : 'operate')
+    if (!('ok' in r) || typeof wake !== 'boolean') return r
+    const { wakeOff: _off, ...rest } = r
+    return { ...rest, wakeNote: await office.applyWakeChoice(String(officeSlug), String(agentId), wake) }
+  } finally { switchingConnection.delete(k) }
 }))
 
 /** The user's own switch: may office messages start turns in the session that runs this
- *  character (sessionWake.ts)? Set only from the switch itself. */
+ *  character (sessionWake.ts)? Set only from the switch itself, or their tick in a dialog
+ *  that connects the session. */
 ipcMain.handle('characterFolder:wake', async (_e, officeSlug: string, agentId: string, localOnly?: boolean) => {
   const s = await office.sessionWake(String(officeSlug), String(agentId), localOnly === true)
   const dir = cf.characterFolderFor(String(officeSlug), String(agentId), undefined)?.path
   if (!s || !dir) return s
+  return { ...s, bypasses: await sessionBypasses(dir) }
+})
+/** Does the Claude session in `dir` act without asking first? */
+async function sessionBypasses(dir: string): Promise<boolean | 'unknown'> {
   const conv = (await sessions.forFolder({ cwd: dir, provider: 'claude', only: true })).session
   // (Windows doesn't say which folder a process is in, and asking takes seconds.)
   const here = process.platform === 'win32' ? [] : ((await agentProcessesNow()) ?? []).filter((p) => p.provider === 'claude' && !p.owned && ((p.cwd && ws.samePath(p.cwd, dir)) || (conv && p.record?.sessionId === conv.id)))
-  return { ...s, bypasses: bypasses(dir, { transcript: conv?.file ? await lastPermissionMode(conv.file) : undefined, argv: here.map((p) => p.argv ?? []) }) }
-})
+  return bypasses(dir, { transcript: conv?.file ? await lastPermissionMode(conv.file) : undefined, argv: here.map((p) => p.argv ?? []) })
+}
+/** Characters connected before wake was the default: never decided, never switched silently. */
+ipcMain.handle('characterFolder:wakeUndecided', (_e, officeSlug: string, agentIds: unknown) => office.wakeUndecided(String(officeSlug), Array.isArray(agentIds) ? agentIds.map(String) : []))
 ipcMain.handle('characterFolder:setWake', officeOp((_e: unknown, officeSlug: string, agentId: string, on: boolean) => office.setSessionWake(String(officeSlug), String(agentId), on === true)))
 
 /** Attach a character to a folder (path) or back to its default folder (null).
  *  Applies on the character's next start — a running loop keeps its folder. */
-ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }) => {
+ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean; wake?: boolean }) => {
   const id = String(agent?.id ?? '').trim()
   if (!officeSlug || !id) return { error: 'Invalid office or character identifier.' }
   try {
@@ -1603,7 +1625,7 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
       const w = wakeOffFirst(prev)
       const r = releaseOfficeConnection(prev.path, prev)
       manual = [...r.manual, ...r.errors, ...w.manual]
-      if (w.wakeOff && (opts?.mode ?? 'loop') === 'session') manual.push('Office messages no longer start work in its session: that was allowed for the old folder only. Turn it on again here if you want it.')
+      if (w.wakeOff && (opts?.mode ?? 'loop') === 'session' && typeof opts?.wake !== 'boolean') manual.push('Office messages no longer start work in its session: that was allowed for the old folder only. Turn it on again here if you want it.')
     } else if (prev?.mode === 'session' && opts?.mode === 'loop') {
       // A loop runs it now; the session there is no longer the character.
       manual.push(...wakeOffFirst(prev).manual)
@@ -1620,6 +1642,11 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
     const bound = await office.bindWorkspaceToOffice(c.path, officeSlug, { id, slug: agent.slug, name: agent.name }, false)
     const conn = 'error' in bound ? { error: bound.error } : bound.connection
     const note = connectionNote(conn)
+    // The tick in the dialog the user just confirmed: may office messages start work there?
+    if (opts?.mode === 'session' && typeof opts.wake === 'boolean' && note && note.status !== 'error') {
+      const said = await office.applyWakeChoice(officeSlug, id, opts.wake)
+      if (said) note.message = `${note.message} ${said}`
+    }
     if (note && manual.length) note.message = `${note.message} ${manual.join(' ')}`
     return { ok: true as const, path: c.path, attached: true, connection: note }
   } catch (e) { return { error: `Couldn’t save the character’s folder — ${String((e as Error)?.message ?? e)}` } }

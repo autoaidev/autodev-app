@@ -464,6 +464,16 @@ test('end to end: the launcher really starts and signs in before the entry is re
   assert.ok(!fs.readFileSync(claudeFile, 'utf8').includes('agt_'))
   assert.equal(consent(), undefined, 'not carried over to the new connection')
   assert.equal((await c.switchOfficeConnection('team', '7', 'http')).wakeOff, undefined)
+  // Connecting with the box ticked turns it on for the new connection; a no is remembered.
+  assert.deepEqual(c.wakeUndecided('team', ['7', '8']), ['7'], 'connected before, never decided')
+  assert.match(await c.applyWakeChoice('team', '7', true), /type \/mcp in the session, pick “.+” and choose Reconnect/)
+  assert.deepEqual(c.wakeUndecided('team', ['7']), [])
+  const at = (await c.sessionWake('team', '7')).since
+  assert.equal(await c.applyWakeChoice('team', '7', true), '', 'already on')
+  assert.equal((await c.sessionWake('team', '7')).since, at, 'not turned on anew: that would lift a stop')
+  assert.equal(await c.applyWakeChoice('team', '7', false), '')
+  assert.equal((await c.sessionWake('team', '7')).since, undefined)
+  assert.deepEqual(c.wakeUndecided('team', ['7']), [], 'a no is an answer')
   await c.setSessionWake('team', '7', true)
   c.logout()
   assert.ok(!fs.readFileSync(claudeFile, 'utf8').includes('agt_'))

@@ -19,7 +19,7 @@ import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedO
 import { isOfficeAgentPresent } from './officePresence'
 import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type ReportResult, type SessionReport } from './ownSessionPresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { retryTurnOff, turnOff, turnOn, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
+import { refuse, retryTurnOff, turnOff, turnOn, wakeDecision, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
 import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection, keylessOfficeEntry, officeLauncher, migrateOfficeEntries } from './mcpJsonEdit'
 import { cliKnowsWake, tryOfficeBridge } from './cliShim'
@@ -2427,12 +2427,13 @@ export class PixelOfficeClient {
     return 'error' in c ? here() : wakeLocal(this.wakeDeps(c))
   }
 
-  /** The user's click on that switch. Nothing else turns it on. */
+  /** The user's click on that switch, or their tick in a dialog that connects the session.
+   *  Nothing else turns it on; a no is remembered. */
   async setSessionWake(officeSlug: string, agentId: string, on: boolean): Promise<WakeLocal | null | { error: string }> {
     const e = characterFolderFor(officeSlug, agentId, undefined)
     if (!e || !isSessionOperated(e)) return { error: 'This character isn’t run by your own session.' }
     try {
-      if (!on) { turnOff(e.path, e); return await this.sessionWake(officeSlug, agentId) }
+      if (!on) { refuse(e.path, e); return await this.sessionWake(officeSlug, agentId) }
       const ep = this._epoch
       const still = (): boolean => {
         const n = characterFolderFor(officeSlug, agentId, undefined)
@@ -2444,6 +2445,26 @@ export class PixelOfficeClient {
       if (!still()) { turnOff(e.path, { keyHash: keyHash(c.key) }); return { error: 'You signed out or moved the character meanwhile, so it stays off.' } }
       return await this.sessionWake(officeSlug, agentId)
     } catch (x) { return { error: String((x as Error)?.message ?? x) } }
+  }
+
+  /** What the user ticked while connecting. Already on stays as it is: turning it on anew
+   *  would lift a stop they asked for. Returns what to tell them. */
+  async applyWakeChoice(officeSlug: string, agentId: string, on: boolean): Promise<string> {
+    const e = characterFolderFor(officeSlug, agentId, undefined)
+    if (!e || !isSessionOperated(e)) return ''
+    if (on && wakeDecision(e.path) === 'on') return ''
+    const r = await this.setSessionWake(officeSlug, agentId, on)
+    if (r && 'error' in r) return `Office messages can’t start work in its session: ${r.error}`
+    return on ? `Office messages may start work in its session. To make it count, type /mcp in the session, pick “${r?.server ?? e.mcpServer ?? ''}” and choose Reconnect, or start a new session.` : ''
+  }
+
+  /** Of these characters, the ones whose own session is connected here and whose user never
+   *  said whether office messages may start work in it. Read from this computer alone. */
+  wakeUndecided(officeSlug: string, agentIds: readonly string[]): string[] {
+    return agentIds.filter((id) => {
+      const e = characterFolderFor(officeSlug, id, undefined)
+      try { return !!e && isSessionOperated(e) && e.connectSessions !== false && wakeDecision(e.path) === 'never' } catch { return false }
+    })
   }
 
   private wakeDeps(c: { key: string; entry: CharacterFolderEntry }): WakeDeps {

@@ -1,8 +1,10 @@
 /**
  * sessionWake — the user's own switch: may office messages start turns in the Claude
- * session that runs a character here? Off unless the user turns it on, for one character
- * at a time; nothing else in the app ever does. The office can't turn it on, only forbid
- * it. Two homes, depending on how the session reaches the office (the contract is
+ * session that runs a character here? On by default for a session the user connects here:
+ * the connect dialog shows it ticked with what it means, and confirming that dialog is what
+ * turns it on. A "no" is remembered (`false` in consent.json) and nothing but the user's own
+ * click turns it on again. A character connected before this was the default is asked about
+ * once, never switched silently. The office can't turn it on, only forbid it. Two homes, depending on how the session reaches the office (the contract is
  * autodev-cli core/localConsent.ts + pixel-office OfficeMcpWait):
  *
  *   autodev mcp-operate   `~/.autodev/consent.json`, by the folder's real path. Off counts
@@ -85,7 +87,15 @@ export function consentSince(dir: string): string | undefined {
   return validTime(v) ? v : undefined
 }
 
-export function setConsent(dir: string, since: string | null): void {
+/** What the user decided for this folder, whichever way its session connects. */
+export function wakeDecision(dir: string): 'on' | 'off' | 'never' {
+  if (wakeHere(dir)) return 'on'
+  return obj(obj(mustParse(consentFile()).folders)[consentKey(dir)]).sessionWake === false ? 'off' : 'never'
+}
+
+/** @param since when it was turned on; false = the user's no, which is remembered; null =
+ *  it no longer applies here (moved, signed out); a remembered no stays unless `forgetNo` */
+export function setConsent(dir: string, since: string | false | null, forgetNo = false): void {
   const file = consentFile()
   for (let i = 0; i < 5; i++) {
     const before = mustRead(file)
@@ -93,7 +103,7 @@ export function setConsent(dir: string, since: string | null): void {
     const folders = { ...obj(root.folders) }
     const k = consentKey(dir)
     const { sessionWake: was, ...rest } = obj(folders[k])
-    if (since === null && was === undefined) return
+    if (since === null && (was === undefined || (was === false && !forgetNo))) return
     const entry = since === null ? rest : { ...rest, sessionWake: since }
     if (Object.keys(entry).length) folders[k] = entry; else delete folders[k]
     if (replacePrivate(file, before, JSON.stringify({ ...root, folders }, null, 2) + '\n')) return
@@ -295,6 +305,9 @@ export async function wakeLocal(d: WakeDeps): Promise<WakeLocal | null> {
   } catch (e) { return { via: 'http', server: d.knownServer ?? '', since: 'unknown', broken: String((e as Error)?.message ?? e) } }
 }
 
+/** The user's no: off now, and not turned on again by a later connect. */
+export function refuse(dir: string, o: { keyHash?: string } = {}): void { turnOff(dir, o); setConsent(dir, false) }
+
 /** Turn it on (anew). Only ever called for the user's own, confirmed click. */
 export async function turnOn(d: WakeDeps, now = new Date()): Promise<void> {
   const state = await wakeLocal(d)
@@ -321,6 +334,7 @@ export async function turnOn(d: WakeDeps, now = new Date()): Promise<void> {
     saveRecord(d.dir, (r) => ({ path, project, server: c.server, keyHashes: [...new Set([...(r?.keyHashes ?? []), hash])], ours: !c.local || isCopy(c.entry, r), made: bodyOf(c.entry) }))
     return editJson(text, ['projects', projectKey(obj(root.projects), project), 'mcpServers', c.server], withWake(c.entry, `on:${now.toISOString()}`))
   })
+  setConsent(d.dir, null, true) // an earlier no is history
 }
 
 /**

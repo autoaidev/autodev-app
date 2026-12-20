@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Icon } from '@renderer/ui'
 import type { OfficeAgent } from './officeTypes'
 import { CONNECTION_COPY as C, reachCopy, reloadStep } from './connectionCopy'
+import { WAKE_COPY as W, wakeOffered } from './wakeCopy'
 
 /**
  * How a character's own `.mcp.json` entry reaches the office, and switching it. Nothing
@@ -42,16 +43,24 @@ function useConnection(agent: OfficeAgent | null, enabled: boolean) {
     setNote(null); setManual(null)
     try {
       const c = to === 'http' ? C.confirmHttp : state && 'worker' in state && state.worker ? C.confirmWorkerOff : C.confirmOperate
-      if (ask && !(await window.api.confirmDialog(c.title, c.detail(server)))) return
+      // Connecting a session turns wake on unless the user says no here or said so before.
+      let wake: boolean | undefined
+      if (ask && agent && own?.setUp && wakeOffered(agent) && agent.wake?.state !== 'blocked') {
+        const now = await window.api.sessionWake(office, id).catch(() => null)
+        const never = (await window.api.sessionWakeUndecided(office, [id]).catch(() => [] as string[])).length > 0
+        const ticked = await window.api.confirmTickDialog(c.title, [c.detail(server), W.what(agent.name), now?.bypasses === true ? W.bypass : now?.bypasses === 'unknown' ? W.mayBypass : ''].filter(Boolean).join('\n\n'), W.toggle, !!now?.since || never)
+        if (ticked === null) return
+        wake = ticked
+      } else if (ask && !(await window.api.confirmDialog(c.title, c.detail(server)))) return
       setBusy(true)
-      const r = await window.api.officeConnectionSwitch(office, id, to)
-      if ('ok' in r) { setState(r.state); setNote({ ok: true, text: C.done(to) + reloadStep(own) + (r.wakeOff ? C.wakeOff : '') }); window.dispatchEvent(new CustomEvent(SWITCHED, { detail: `${office}/${id}` })) }
+      const r = await window.api.officeConnectionSwitch(office, id, to, wake)
+      if ('ok' in r) { setState(r.state); setNote({ ok: true, text: C.done(to) + reloadStep(own) + (r.wakeNote ? ` ${r.wakeNote}` : r.wakeOff ? C.wakeOff : '') }); window.dispatchEvent(new CustomEvent(SWITCHED, { detail: `${office}/${id}` })) }
       else if ('manual' in r) setManual(r.manual)
       else setNote({ ok: false, text: r.hint ? `${r.error} ${r.hint}` : r.error })
     } catch (e) {
       setNote({ ok: false, text: String((e as Error)?.message ?? e) })
     } finally { inFlight.current = false; setBusy(false) }
-  }, [office, id, own, state])
+  }, [office, id, agent, own, state])
   return { state, busy, note, manual, change }
 }
 

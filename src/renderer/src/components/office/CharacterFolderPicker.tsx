@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconButton, Icon, ProviderChip } from '@renderer/ui'
+import { WAKE_COPY } from './wakeCopy'
 import { providerFamilyOf, type ProviderFamily } from '@renderer/services/identity'
 
 /** An agent already running on this machine (shape from the preload API). */
@@ -112,11 +113,14 @@ export interface CharacterFolderPickerProps {
   /** Run an AutoDev loop in the folder (off = the user's own session runs it). */
   runLoop: boolean
   onRunLoop: (on: boolean) => void
+  /** Office messages may start work in the user's own session there. Without `onWake` it isn't asked. */
+  wake?: boolean
+  onWake?: (on: boolean) => void
 }
 
 export function CharacterFolderPicker({
   open, value, onChange, officeSlug, agentId, defaultDetail, onAgentPicked, onValidity, disabled,
-  characterName, connectSessions, onConnectSessions, runLoop, onRunLoop
+  characterName, connectSessions, onConnectSessions, runLoop, onRunLoop, wake = true, onWake
 }: CharacterFolderPickerProps): React.JSX.Element {
   const [agents, setAgents] = useState<DetectedAgent[] | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -168,6 +172,9 @@ export function CharacterFolderPicker({
   useEffect(() => {
     if (mcpTracked && connectSessions) onConnectSessions(false)
   }, [mcpTracked, connectSessions, onConnectSessions])
+  // Ticked unless the user said no for this folder before: that is remembered.
+  const refused = check?.ok === true ? !!check.wakeRefused : null
+  useEffect(() => { if (refused !== null) onWake?.(!refused) }, [refused, path, onWake])
   // Savable only when the folder checked out AND something will run the character.
   const nothingRuns = value.kind === 'folder' && !runLoop && (!connectSessions || mcpTracked)
   // git tracks — or would still show, even with AutoDev's exclude — a file the
@@ -392,6 +399,16 @@ export function CharacterFolderPicker({
                 </span>
               </span>
             </label>
+            {onWake && !runLoop && connectSessions && !check.mcpTracked && (
+              <label style={{ ...note, display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--tx-3)', cursor: disabled ? 'default' : 'pointer' }}>
+                <input type="checkbox" checked={wake} disabled={disabled} onChange={(e) => onWake(e.target.checked)} style={{ marginTop: 2 }} />
+                <span>
+                  {WAKE_COPY.toggle}
+                  <span style={{ display: 'block', color: 'var(--tx-5)' }}>{WAKE_COPY.what(who)}</span>
+                  {wake && check.bypasses !== false && <span style={{ display: 'block', color: check.bypasses === true ? 'var(--st-error)' : 'var(--st-needsyou)' }}>{check.bypasses === true ? WAKE_COPY.bypass : WAKE_COPY.mayBypass}</span>}
+                </span>
+              </label>
+            )}
             {!runLoop && (!connectSessions || check.mcpTracked) && (
               <span role="alert" style={{ ...note, color: 'var(--st-warn-ink)' }}>Nothing would run {who} — turn on one of the options above to save.</span>
             )}

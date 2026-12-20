@@ -54,6 +54,7 @@ import { providerFamily, providerWaitOf, type AgentState, type ProviderWait } fr
 import { characterProviderWait, officeOutages } from '../services/providerOutageView'
 import { waitDetail } from '../../../shared/providerOutage'
 import { ProviderOutageBanner } from '../components/office/ProviderOutageBanner'
+import { WakeUndecidedLine } from '../components/office/WakeControl'
 
 /**
  * OfficeView — SCREEN 2c. One stream at a time (not 3 scrolling columns).
@@ -1801,6 +1802,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             {/* "⚠ Grok is unavailable since 16:37 — 4 agents are waiting…" across this
                 office's characters (local hooks + office report); gone on recovery. */}
             <ProviderOutageBanner outages={selectedOutages} />
+            <WakeUndecidedLine agents={selectedGroup?.agents ?? []} />
 
             {/* ONE wrapping strip under the header: where the agent folders go, the
                 team leader, and the team toolbar share it (they used to be three

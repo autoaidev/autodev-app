@@ -254,6 +254,10 @@ export interface DetectedAgent {
 export type CharacterFolderCheck =
   | {
       ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean
+      /** The user said no to office messages starting work in this folder's session. */
+      wakeRefused?: boolean
+      /** That session acts without asking first. */
+      bypasses?: boolean | 'unknown'
       /** AutoDev's secret / per-machine files under .autodev/ that git tracks here
        *  (saving is refused until they're untracked — unless `sessionReuse`). */
       privateTracked: string[]
@@ -274,7 +278,7 @@ export interface OfficeConnectionState {
   worker?: boolean; polling?: boolean; noLive?: 'cli'
 }
 export type OfficeConnectionSwitch =
-  | { ok: true; state: OfficeConnectionState; wakeOff?: boolean }
+  | { ok: true; state: OfficeConnectionState; wakeOff?: boolean; wakeNote?: string }
   | { manual: { file: string; server: string; entry: string; why: string } }
   | { error: string; hint?: string }
 
@@ -380,6 +384,7 @@ const api = {
   }): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> =>
     ipcRenderer.invoke('mcp:apply', opts),
   // `cancelFirst`: Enter cancels (for what shouldn't be confirmed by accident).
+  confirmTickDialog: (message: string, detail: string, tick: string, ticked: boolean): Promise<boolean | null> => ipcRenderer.invoke('dialog:confirmTick', message, detail, tick, ticked),
   confirmDialog: (message: string, detail?: string, cancelFirst?: boolean) => ipcRenderer.invoke('dialog:confirm', message, detail, cancelFirst),
   // "Run remotely on a cloud VM" (AUT-54) — drives the bundled CLI's `login` / `remote run`.
   // Secrets go to the CLI on stdin (never argv); remoteStart shows a NATIVE consent dialog
@@ -600,13 +605,15 @@ const api = {
   // Attach to `path`, or back to the default folder with null. Applies on the next start.
   officeConnection: (officeSlug: string, agentId: string): Promise<OfficeConnectionState | { error: string }> =>
     ipcRenderer.invoke('characterFolder:connection', officeSlug, agentId),
-  officeConnectionSwitch: (officeSlug: string, agentId: string, to: 'operate' | 'http'): Promise<OfficeConnectionSwitch> =>
-    ipcRenderer.invoke('characterFolder:switchConnection', officeSlug, agentId, to),
+  officeConnectionSwitch: (officeSlug: string, agentId: string, to: 'operate' | 'http', wake?: boolean): Promise<OfficeConnectionSwitch> =>
+    ipcRenderer.invoke('characterFolder:switchConnection', officeSlug, agentId, to, wake),
+  // Which of these characters' own sessions were connected before wake was the default (nobody ever decided)?
+  sessionWakeUndecided: (officeSlug: string, agentIds: string[]): Promise<string[]> => ipcRenderer.invoke('characterFolder:wakeUndecided', officeSlug, agentIds),
   // May office messages start turns in the session that runs this character? null = it has no such session here.
   // `localOnly`: only whether it is on here (the office doesn't know the switch or can't be reached).
   sessionWake: (officeSlug: string, agentId: string, localOnly?: boolean): Promise<SessionWakeSwitch | null> => ipcRenderer.invoke('characterFolder:wake', officeSlug, agentId, localOnly),
   sessionWakeSet: (officeSlug: string, agentId: string, on: boolean): Promise<SessionWakeSwitch | null | { error: string }> => ipcRenderer.invoke('characterFolder:setWake', officeSlug, agentId, on),
-  characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean }):
+  characterFolderSet: (officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean; wake?: boolean }):
     Promise<{ ok: true; path: string; attached: boolean; connection?: { status: 'existing' | 'added' | 'updated' | 'local-only' | 'error'; server?: string; message: string } } | { error: string; hint?: string; untrack?: string[] }> =>
     ipcRenderer.invoke('characterFolder:set', officeSlug, agent, path, opts),
   // `git rm --cached` ONLY AutoDev's tracked private files in that folder (kept on disk), then confirm the exclude.

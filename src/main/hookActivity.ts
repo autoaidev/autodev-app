@@ -57,6 +57,7 @@ export const HOOK_IDLE_MS = 90 * 1000
  *   - reauth_required / rate_limit → needs-auth / rate-limited (a paused loop
  *     emits these as its LAST event, so newest-first surfaces them; they OVERRIDE
  *     a stale 'working' from the last pre-pause hook).
+ *   - login_restored → the needs-auth before it is over: the loop goes on with its task.
  *   - StopFailure / stop_failure → crashed.
  *   - Stop / SessionEnd / loop_complete → idle (a clean turn/session boundary).
  *   - a WORKING hook → working when FRESH, idle once quiet past HOOK_IDLE_MS,
@@ -109,6 +110,8 @@ export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: n
     const name = ev.hook_event_name || ev.hook || ev.payload?.type || ev.type
     const et = ev.event_type || ev.event
     if (name === 'reauth_required' || et === 'reauth_required') return 'needs-auth'
+    // Signed in again (here or from the office): whatever login was missing before is history.
+    if (name === 'login_restored' || et === 'login_restored') return eventAgeMs(ev, nowMs, mtimeMs) <= HOOK_IDLE_MS ? 'working' : 'idle'
     if (name === 'rate_limit' || et === 'rate_limit' || name === 'rate_limited' || et === 'rate_limited') return 'rate-limited'
     if (FAILURE_EVENTS.has(name) || et === 'stop_failure') return 'crashed'
     if (CLEAN_IDLE_EVENTS.has(name) || CLEAN_IDLE_ETYPES.has(et)) return 'idle'

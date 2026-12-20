@@ -131,3 +131,49 @@ export function WakeBar({ agent }: { agent: OfficeAgent }): React.JSX.Element | 
     </div>
   )
 }
+
+/**
+ * Sessions connected before wake was the default, whose user never decided: one line for
+ * all of them and one button. Nothing is switched on without that click and the question
+ * after it; what to do in the sessions then stays until it is dismissed.
+ */
+export function WakeUndecidedLine({ agents }: { agents: readonly OfficeAgent[] }): React.JSX.Element | null {
+  const [ids, setIds] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState<{ ok: boolean; text: string } | null>(null)
+  const office = agents[0]?.officeSlug ?? ''
+  const asked = agents.filter((a) => a.ownSession?.setUp && wakeOffered(a) && a.wake?.state !== 'blocked').map((a) => a.id).join('\0')
+  useEffect(() => { setDone(null) }, [office])
+  useEffect(() => {
+    let live = true
+    const load = (): void => void (asked ? window.api.sessionWakeUndecided(office, asked.split('\0')) : Promise.resolve([])).then((l) => { if (live) setIds(l) }, () => { /* as it was */ })
+    load()
+    window.addEventListener(CHANGED, load)
+    return () => { live = false; window.removeEventListener(CHANGED, load) }
+  }, [office, asked])
+  const who = agents.filter((a) => ids.includes(a.id))
+  const allow = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      const now = await Promise.all(who.map((a) => window.api.sessionWake(office, a.id)))
+      const risk = now.some((s) => s?.bypasses === true) ? W.bypass : now.some((s) => s?.bypasses === 'unknown') ? W.mayBypass : ''
+      if (!(await window.api.confirmDialog(`${W.allow(who.length)}?`, [risk, W.what(who.map((a) => a.name).join(', ')), W.who].filter(Boolean).join('\n\n'), true))) return
+      const servers: string[] = [], failed: string[] = []
+      for (const a of who) {
+        const s = await window.api.sessionWakeSet(office, a.id, true)
+        if (s && 'error' in s) failed.push(`${a.name}: ${s.error}`); else if (s) servers.push(s.server)
+        window.dispatchEvent(new CustomEvent(CHANGED, { detail: `${office}/${a.id}` }))
+      }
+      setDone({ ok: !failed.length, text: [servers.length ? W.allowed(servers) : '', ...failed].filter(Boolean).join(' ') })
+    } catch (e) { setDone({ ok: false, text: String((e as Error)?.message ?? e) }) } finally { setBusy(false) }
+  }
+  if (!done && !who.length) return null
+  return (
+    <div role="status" data-testid="wake-undecided" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '8px var(--pad-x)', borderBottom: '1px solid var(--bd-2)', fontSize: 'var(--fs-meta)', lineHeight: 1.5, color: done && !done.ok ? 'var(--st-error)' : 'var(--tx-2)' }}>
+      <span style={{ flex: '1 1 320px', minWidth: 0 }}>{done ? done.text : W.undecided(who.map((a) => a.name))}</span>
+      {done
+        ? <Button variant="ghost" size="sm" onClick={() => setDone(null)}>OK</Button>
+        : <Button variant="secondary" size="sm" disabled={busy} onClick={() => void allow()}>{W.allow(who.length)}</Button>}
+    </div>
+  )
+}

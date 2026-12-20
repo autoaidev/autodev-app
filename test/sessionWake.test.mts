@@ -60,6 +60,33 @@ test('mcp-operate with a CLI that doesn’t know it: not offered, nothing writte
   assert.ok(!fs.existsSync(CONSENT))
 })
 
+test('a no is remembered: moving, signing out and connecting don’t bring it back, the user’s click does', async () => {
+  for (const entry of [{ command: 'autodev', args: ['mcp-operate', path.join(base, `f${n}`)] }, HTTP]) {
+    const dir = folder(entry)
+    assert.equal(W.wakeDecision(dir), 'never')
+    await W.turnOn(deps(dir), T)
+    assert.equal(W.wakeDecision(dir), 'on')
+    off(dir) // moved away / signed out: not a decision
+    assert.equal(W.wakeDecision(dir), 'never')
+    W.refuse(dir, { keyHash: keyHash(KEY) })
+    assert.equal(W.wakeDecision(dir), 'off')
+    assert.equal(json(CONSENT).folders[dir].sessionWake, false)
+    assert.equal(W.consentSince(dir), undefined)
+    off(dir)
+    assert.equal(W.wakeDecision(dir), 'off', 'survives a later move or sign-out')
+    await W.turnOn(deps(dir), T)
+    assert.equal(W.wakeDecision(dir), 'on')
+    off(dir)
+    assert.equal(W.wakeDecision(dir), 'never', 'the no was taken back by turning it on')
+  }
+})
+
+test('a folder that brings its own .mcp.json is undecided, not on', () => {
+  const dir = folder({ command: 'npx', args: ['-y', 'autodev-cli@latest', 'mcp-operate', path.join(base, `f${n}`), '--no-worker'] })
+  fs.mkdirSync(path.join(dir, '.autodev')); fs.writeFileSync(path.join(dir, '.autodev', 'consent.json'), JSON.stringify({ folders: { [dir]: { sessionWake: ISO } } }))
+  assert.equal(W.wakeDecision(dir), 'never')
+})
+
 test('which CLI knows the switch is asked, not guessed', async () => {
   const { cliKnowsWake } = await importBundled('src/main/cliShim.ts')
   const cli = (name: string, body: string): string => { const f = path.join(base, name); fs.writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return f }
