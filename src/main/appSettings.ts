@@ -25,6 +25,7 @@ import { existsSync, readFileSync, writeFileSync, chmodSync } from 'fs'
 import { isSecureBaseUrl } from './officeSanitize'
 import { DEFAULT_OFFICE_BASE } from './pixelOffice'
 import { mirrorCliRunnerDefaults } from './runnerDefaults'
+import { getGrokTraceUpload, setGrokTraceUpload } from './grokTrace'
 import { configureWorkspaceRoots, mirrorCliWorkspaceRoots, DEFAULT_WORKSPACE_ROOT, samePath, getCustomWorkspaceRoot, getLegacyWorkspaceRoots as resolvedLegacyRoots, listOfficesIn } from './workspaceRoot'
 
 type ThemePref = 'system' | 'dark' | 'light'
@@ -338,8 +339,8 @@ export function setShellIntegration(on: boolean): boolean {
 }
 
 /** Always-resolved settings for the renderer (never returns undefined fields). */
-export function getSettings(): { officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean } {
-  return { officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault() }
+export function getSettings(): { officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean } {
+  return { officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault(), grokTraceUpload: getGrokTraceUpload() }
 }
 
 /**
@@ -387,8 +388,8 @@ export function setDefaultModels(patch: Record<string, string>): Record<string, 
  * from "left untouched"). Returns the fully-resolved settings.
  */
 export function updateSettings(
-  patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean }
-): { ok: true; officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean } | { error: string } {
+  patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean }
+): { ok: true; officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean } | { error: string } {
   if (patch && typeof patch === 'object') {
     if ('officeBaseUrl' in patch) {
       const r = setOfficeBaseUrl(patch.officeBaseUrl ?? '')
@@ -429,6 +430,10 @@ export function updateSettings(
     if ('resetSessionEveryNTurns' in patch) {
       setResetSessionEveryNTurns(Number(patch.resetSessionEveryNTurns) || 0)
     }
+    if ('grokTraceUpload' in patch) {
+      // Stored in the CLI's ~/.autodev/config.json — the loop reads it there.
+      if (!setGrokTraceUpload(patch.grokTraceUpload === true)) return { error: 'Could not update ~/.autodev/config.json' }
+    }
     if ('alwaysOpenSessions' in patch) {
       setAlwaysOpenSessions(patch.alwaysOpenSessions === true)
     }
@@ -439,7 +444,7 @@ export function updateSettings(
       setMcpSyncByDefault(patch.mcpSyncByDefault === true)
     }
   }
-  return { ok: true, officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault() }
+  return { ok: true, officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault(), grokTraceUpload: getGrokTraceUpload() }
 }
 
 // ── Workspace root (where office agent workspaces live) ─────────────────────
