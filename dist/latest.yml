@@ -1,8 +1,8 @@
-version: 0.3.158
+version: 0.3.159
 files:
-  - url: AutoDev-0.3.158-setup.exe
-    sha512: Zf0ayyqJEsrC6O058gAyL/n5LFDm/PG2eL3rrdcmDWSColVxz4v/TUjuToAL3RLluJ8FxgokV0rBWwIdtj+heQ==
-    size: 96898275
-path: AutoDev-0.3.158-setup.exe
-sha512: Zf0ayyqJEsrC6O058gAyL/n5LFDm/PG2eL3rrdcmDWSColVxz4v/TUjuToAL3RLluJ8FxgokV0rBWwIdtj+heQ==
-releaseDate: '2026-12-20T13:58:02.221Z'
+  - url: AutoDev-0.3.159-setup.exe
+    sha512: 7W7iyM9DzkBQu55uTafjbKlrR8Q+enRkOJAUd1ITRWmyPR6PmNJurT4+yPVsjPdIqKs30Y6gTJ6mxtlD5YP39A==
+    size: 144705514
+path: AutoDev-0.3.159-setup.exe
+sha512: 7W7iyM9DzkBQu55uTafjbKlrR8Q+enRkOJAUd1ITRWmyPR6PmNJurT4+yPVsjPdIqKs30Y6gTJ6mxtlD5YP39A==
+releaseDate: '2026-12-20T14:43:17.498Z'
