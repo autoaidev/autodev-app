@@ -115,11 +115,9 @@ Standard Electron three-layer split (electron-vite + React):
    `extraResources`)
 3. a sibling `autodev-cli` repo (dev / monorepo layout), searching a few parents up
 
-The CLI is run with a **system Node ≥ 22** when one is found, because Electron's
-bundled Node 20 lacks `node:sqlite` (Node 22.5+) that opencode session/export features
-need. Override the Node binary with `AUTODEV_NODE`; if no suitable system Node exists
-it falls back to Electron's Node (claude/copilot still work, opencode portability
-degrades).
+The CLI is run with a **system Node ≥ 22** when one is found, else with Electron's own
+Node (24, which also has the `node:sqlite` that opencode/grok session features need).
+Override the Node binary with `AUTODEV_NODE`.
 
 ---
 
@@ -205,9 +203,8 @@ stays in the loop for the irreversible steps. (`--skip-build` reuses the existin
   tray and keeps running loops alive; the app only truly quits when no agents are
   running or you choose Quit from the tray/in-app. You'll get OS notifications when an
   agent needs auth, crashes, stalls, is rate-limited, or finishes.
-- **Node 22+ matters for opencode.** Electron ships Node 20, which lacks `node:sqlite`;
-  without a system Node ≥ 22 on PATH (or `AUTODEV_NODE`), opencode session/export
-  features degrade — claude/copilot are unaffected. See *CLI resolution* above.
+- **No system Node needed.** Without a Node ≥ 22 on PATH (or `AUTODEV_NODE`) the CLI
+  runs on Electron's own Node 24. See *CLI resolution* above.
 - **A fresh clone can't package yet.** `vendor/` and `out/` are gitignored, so run
   `npm run bundle:cli && npm run build` (or just `npm run pack` / `npm run dist`, which
   do both) before packaging.

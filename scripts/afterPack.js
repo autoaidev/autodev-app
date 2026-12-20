@@ -1,4 +1,5 @@
-// electron-builder afterPack hook.
+// electron-builder afterPack hook: checks the bundled CLI is complete, and makes the
+// darwin spawn-helper executable.
 //
 // node-pty's darwin prebuild ships `spawn-helper` WITHOUT the executable bit
 // (mode rw-r--r--). On macOS node-pty exec()s that helper to open a PTY, so
@@ -10,7 +11,7 @@
 // in case a spawn-helper lands there too. node-pty is asar-UNPACKED (see
 // electron-builder.yml asarUnpack), so these files exist on disk to be exec'd.
 //
-// Guarded to the darwin target only; robust (walks, skips-if-absent, no throw).
+// That part is guarded to the darwin target only; robust (walks, skips-if-absent, no throw).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -38,7 +39,20 @@ function findSpawnHelpers(dir, out = []) {
   return out;
 }
 
+/** The resources dir of a packed app (mac nests it inside the .app bundle). */
+function resourcesDir(context) {
+  return context.electronPlatformName === 'darwin'
+    ? path.join(context.appOutDir, context.packager.appInfo.productFilename + '.app', 'Contents', 'Resources')
+    : path.join(context.appOutDir, 'resources');
+}
+
 exports.default = async function afterPack(context) {
+  // A CLI without its dependencies packs fine and only fails on the user's machine.
+  const cli = path.join(resourcesDir(context), 'autodev-cli');
+  const deps = Object.keys(JSON.parse(fs.readFileSync(path.join(cli, 'package.json'), 'utf8')).dependencies || {});
+  const missing = deps.filter((d) => !fs.existsSync(path.join(cli, 'node_modules', d, 'package.json')));
+  if (missing.length) throw new Error('[afterPack] bundled autodev-cli is missing dependencies: ' + missing.join(', '));
+
   if (context.electronPlatformName !== 'darwin') return;
 
   const appOutDir = context.appOutDir;

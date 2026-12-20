@@ -1,7 +1,7 @@
 import { fallsBackToNewest, resolveOperateProvider, toAutodevProvider } from './runnerDefaults'
 import { lastPermissionMode, storedSessionId } from './folderSession'
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
-import { join, isAbsolute, basename } from 'path'
+import { join, isAbsolute, basename, dirname } from 'path'
 import { AgentManager } from './agentManager'
 import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { randomUUID } from 'crypto'
@@ -946,17 +946,25 @@ ipcMain.handle('mcp:apply', (_e, opts: { path: string; op: 'add' | 'remove' | 'e
 )
 ipcMain.handle('agent:exportTrace', (_e, path: string, output: string) => manager.exportTrace(path, output))
 ipcMain.handle('cli:check', () => { const p = resolveCliJs(); return { found: !!p, path: p } })
+// Electron 43+ opens every dialog without a `defaultPath` in Downloads and no longer
+// reopens where the user last was, so remember that folder ourselves.
+let lastPickedDir: string | null = null
+const pickerStart = (): string => (lastPickedDir && existsSync(lastPickedDir) ? lastPickedDir : homedir())
 ipcMain.handle('dialog:pickFolder', async () => {
-  const r = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory', 'createDirectory'] })
-  return r.canceled ? null : r.filePaths[0]
+  const r = await dialog.showOpenDialog(mainWindow!, { defaultPath: pickerStart(), properties: ['openDirectory', 'createDirectory'] })
+  if (r.canceled || !r.filePaths[0]) return null
+  lastPickedDir = dirname(r.filePaths[0])
+  return r.filePaths[0]
 })
 ipcMain.handle('dialog:saveFile', async (_e, defaultName: string) => {
   const r = await dialog.showSaveDialog(mainWindow!, { defaultPath: defaultName, filters: [{ name: 'ZIP', extensions: ['zip'] }] })
   return r.canceled ? null : r.filePath
 })
 ipcMain.handle('dialog:pickFile', async (_e, filters?: { name: string; extensions: string[] }[]) => {
-  const r = await dialog.showOpenDialog(mainWindow!, { properties: ['openFile'], filters })
-  return r.canceled ? null : r.filePaths[0]
+  const r = await dialog.showOpenDialog(mainWindow!, { defaultPath: pickerStart(), properties: ['openFile'], filters })
+  if (r.canceled || !r.filePaths[0]) return null
+  lastPickedDir = dirname(r.filePaths[0])
+  return r.filePaths[0]
 })
 ipcMain.handle('shell:openPath', (_e, p: string) => shell.openPath(p))
 // Settings → Storage & logs: where the app's diagnostic log lives, and open it.

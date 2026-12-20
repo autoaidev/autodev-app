@@ -98,11 +98,9 @@ export function isNode22Plus(version: string): boolean {
 }
 
 /**
- * Locate a SYSTEM Node ≥ 22 binary. Electron's bundled node (process.execPath +
- * ELECTRON_RUN_AS_NODE) is Node 20, which lacks `node:sqlite` (Node 22.5+) — so
- * opencode session/export features silently fail when the CLI runs under it.
- * Prefer a real system node so the CLI runs in its native environment; fall back
- * to Electron's node if none is found (claude/copilot still work).
+ * Locate a SYSTEM Node ≥ 22 binary. Prefer a real system node so the CLI runs in
+ * its native environment; fall back to Electron's bundled node (process.execPath +
+ * ELECTRON_RUN_AS_NODE — Node 24, has `node:sqlite`) if none is found.
  *
  * ASYNC + cached: probing runs `node -v` per candidate (~11 ms each when run
  * synchronously, on the main thread). index.ts warms this after the window has
@@ -153,7 +151,7 @@ export function nodeRunner(): { cmd: string; baseEnv: NodeJS.ProcessEnv } {
   if (sys) {
     return { cmd: sys, baseEnv: { ...process.env, NODE_NO_WARNINGS: '1' } }
   }
-  // Fallback: Electron's bundled node (no node:sqlite — opencode portability degraded).
+  // Fallback: Electron's bundled node.
   return { cmd: process.execPath, baseEnv: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } }
 }
 

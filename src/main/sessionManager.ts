@@ -222,8 +222,7 @@ export class SessionManager extends EventEmitter {
   /**
    * All sessions on this machine across EVERY provider (claude, grok, opencode,
    * copilot), newest first. Shells the bundled autodev CLI (`sessions --all
-   * --json`) via a system Node ≥22 so the CLI's node:sqlite readers work — the
-   * app's Electron main is Node 20 and can't read grok/opencode's SQLite stores.
+   * --json`), whose node:sqlite readers cover grok/opencode's SQLite stores.
    * On any error, unavailable CLI, or empty result, FALLS BACK to the local
    * filesystem Claude scan so Claude discovery never regresses on an old/missing
    * bundled CLI. Polled every 5s, so the CLI call is bounded by a short timeout.

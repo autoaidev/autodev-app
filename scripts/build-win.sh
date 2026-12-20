@@ -10,6 +10,10 @@ if ! command -v docker >/dev/null; then
   exit 1
 fi
 
+# npmRebuild=false: node-gyp cannot cross-compile, and node-pty ships Windows prebuilds
+# (N-API, so they fit any Electron). The Linux build/Release left by `npm run dist` is
+# kept out of the package by `win.files` in electron-builder.yml.
+#
 # The container runs as root (wine + /root caches need it), so anything it writes
 # into the bind mount (dist/, node_modules/node-pty/build from the native rebuild,
 # ...) would come back root-owned and break the next host `npm run dist` (gyp
@@ -22,7 +26,7 @@ docker run --rm \
   -v "$HOME/.cache/electron":/root/.cache/electron \
   -v "$HOME/.cache/electron-builder":/root/.cache/electron-builder \
   electronuserland/builder:wine \
-  /bin/bash -c 'cd /project && { npx electron-builder --win; rc=$?; find /project /root/.cache/electron /root/.cache/electron-builder -xdev -user 0 -exec chown -h "$HOST_UID:$HOST_GID" {} + 2>/dev/null; exit $rc; }'
+  /bin/bash -c 'cd /project && { npx electron-builder --win -c.npmRebuild=false; rc=$?; find /project /root/.cache/electron /root/.cache/electron-builder -xdev -user 0 -exec chown -h "$HOST_UID:$HOST_GID" {} + 2>/dev/null; exit $rc; }'
 
 # Belt and braces (needs passwordless sudo; harmless otherwise).
 if command -v sudo >/dev/null; then sudo -n chown -R "$HOST_UID:$HOST_GID" dist node_modules/node-pty/build 2>/dev/null || true; fi

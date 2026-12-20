@@ -14,6 +14,10 @@ asarUnpack:
 extraResources:
   - from: vendor/autodev-cli
     to: autodev-cli
+  # electron-builder 26 skips a `node_modules` folder at the root of `from`, so the
+  # CLI's dependencies need their own entry (afterPack.js fails the build without them).
+  - from: vendor/autodev-cli/node_modules
+    to: autodev-cli/node_modules
   # Tray icon. Ships to <resourcesPath>/icon.png in every target (the same root
   # the CLI uses), which createTray() reads. 32x32 is the crisp source; the tray
   # code resizes to 18x18. Without this the tray icon was invisible on Linux.
@@ -29,6 +33,9 @@ linux:
   # electron-builder install to hicolor/0x0/ (unresolvable → blank menu icon);
   # a proper size set installs to hicolor/<size>/apps so the menu shows the icon.
   icon: build/icons
+  # Electron uses package.json `desktopName` as the window's WM_CLASS / Wayland app_id;
+  # this writes the matching StartupWMClass so the taskbar ties the window to its launcher.
+  syncDesktopName: true
   maintainer: autoaidev
 # AUTO-UPDATE NAME COHERENCE: the artifact must BUILD as the exact name it is
 # SERVED as. electron-updater reads latest*.yml, whose `path:`/`url:` are the
@@ -58,6 +65,9 @@ win:
     - nsis
     - portable
   icon: build/icon.ico
+  # The host's Linux build of node-pty; Windows uses node-pty/prebuilds/win32-*.
+  files:
+    - '!**/node_modules/node-pty/build/**'
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
