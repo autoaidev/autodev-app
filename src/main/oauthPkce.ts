@@ -13,7 +13,10 @@
  * Scope `account` (Pixel Office, manages whole offices) returns a personal API
  * token (`pat_…`, the same kind POST /api/auth/tokens creates), named on the
  * server "AutoDev desktop on <device name>".
- * Scope `memory` (SyntheticMem) returns a bearer the app wires as the MCP key.
+ * Scope `memory` (SyntheticMem) returns a bearer the app wires as the MCP key,
+ * plus `agent: { id, name }` and `mcp_url`. The desktop client_id is
+ * `autodev-desktop` on both servers; each server labels that client
+ * ("AutoDev desktop" on Pixel Office).
  *
  * This module is pure (no Electron) so the contract can be tested on its own.
  */
@@ -163,10 +166,19 @@ export interface AccountGrant {
   ws_url: string
 }
 
+/** SyntheticMem's connected memory agent (`agent` on the token response). */
+export interface MemoryAgent {
+  id: string
+  name: string
+}
+
 export interface MemoryGrant {
   scope: 'memory'
   access_token: string
   token_type: 'Bearer'
+  /** Contract shape. Present when SyntheticMem names the memory agent. */
+  agent?: MemoryAgent
+  /** Older responses only. The UI shows `agent.name`, not this. */
   user?: { name: string }
   api_url?: string
   mcp_url?: string
@@ -185,6 +197,23 @@ function userName(body: Record<string, unknown>): string | undefined {
   if (typeof name !== 'string') return undefined
   const cleaned = name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120)
   return cleaned || undefined
+}
+
+/** `agent: { id, name }` from a SyntheticMem token response. Id may be numeric. */
+function memoryAgentOf(body: Record<string, unknown>): MemoryAgent | undefined {
+  const agent = body.agent
+  if (!agent || typeof agent !== 'object') return undefined
+  const idRaw = (agent as { id?: unknown }).id
+  const nameRaw = (agent as { name?: unknown }).name
+  const id = typeof idRaw === 'string' || typeof idRaw === 'number'
+    ? String(idRaw).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+    : ''
+  const name = typeof nameRaw === 'string'
+    ? nameRaw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
+    : ''
+  if (!id || !name) return undefined
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(id)) return undefined
+  return { id, name }
 }
 
 /** Base the desktop client calls (`${base}/api/...`). api_url's origin. */
@@ -223,9 +252,9 @@ export function parseAccountGrant(body: unknown): AccountGrant | { error: string
 
 /**
  * SyntheticMem scope=memory. The access token is the bearer the app wires onto
- * the remote MCP server. mcp_url / api_url are optional and only kept when https
- * (or loopback http). Extra fields are ignored so a richer office contract still
- * parses.
+ * the remote MCP server. The contract names the memory agent as `agent: { id, name }`
+ * and the endpoint as `mcp_url`. mcp_url / api_url are kept only when https
+ * (or loopback http). A legacy `user` is still accepted and is not the label.
  */
 export function parseMemoryGrant(body: unknown): MemoryGrant | { error: string } {
   if (!body || typeof body !== 'object') return { error: 'SyntheticMem returned an empty sign-in response.' }
@@ -236,6 +265,7 @@ export function parseMemoryGrant(body: unknown): MemoryGrant | { error: string }
   if (!token || token.length > 512 || /[\s\u0000]/.test(token)) {
     return { error: 'SyntheticMem did not return a memory token.' }
   }
+  const agent = memoryAgentOf(b)
   const name = userName(b)
   const api = typeof b.api_url === 'string' ? issuerOrigin(b.api_url) : null
   let mcp: string | undefined
@@ -249,6 +279,7 @@ export function parseMemoryGrant(body: unknown): MemoryGrant | { error: string }
     scope: 'memory',
     access_token: token,
     token_type: 'Bearer',
+    ...(agent ? { agent } : {}),
     ...(name !== undefined ? { user: { name } } : {}),
     ...(api ? { api_url: api } : {}),
     ...(mcp ? { mcp_url: mcp } : {})

@@ -4,6 +4,10 @@
  */
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { importBundled } from './_bundle.mts'
@@ -23,7 +27,9 @@ const {
   parseMemoryGrant,
   tokenRequestFields
 } = pkce
-const { runDesktopOAuth } = flow
+const { runDesktopOAuth, cancelDesktopOAuth, oauthInFlight, OAUTH_BROWSER_TIMEOUT_MS } = flow
+const revokeMod = await importBundled<typeof import('../src/main/oauthRevoke.ts')>('src/main/oauthRevoke.ts')
+const memMod = await importBundled<typeof import('../src/main/syntheticMemConnect.ts')>('src/main/syntheticMemConnect.ts')
 
 const RFC_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
 const RFC_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
@@ -135,16 +141,22 @@ test('account grant is a pat_ bearer plus user, api_url and a same-host ws_url',
   if (!('error' in droppedWs)) assert.equal(droppedWs.ws_url, '')
 })
 
-test('memory grant keeps a bearer and only a secure mcp_url', () => {
+test('memory grant reads agent id and name and only a secure mcp_url', () => {
   const ok = parseMemoryGrant({
     access_token: 'agt_memory_key',
     token_type: 'Bearer',
-    user: { name: 'Ada' },
+    agent: { id: 42, name: 'Ada' },
+    user: { name: 'Not the label' },
     api_url: 'https://syntheticmem.com',
     mcp_url: 'https://syntheticmem.com/api/mcp'
   })
   assert.equal(ok && 'access_token' in ok && ok.access_token, 'agt_memory_key')
   assert.equal(ok && 'mcp_url' in ok && ok.mcp_url, 'https://syntheticmem.com/api/mcp')
+  if ('error' in ok) assert.fail(ok.error)
+  else assert.deepEqual(ok.agent, { id: '42', name: 'Ada' })
+  const unnamed = parseMemoryGrant({ access_token: 'agt_memory_key', token_type: 'Bearer', agent: { id: 'x', name: '   ' } })
+  if ('error' in unnamed) assert.fail('a missing agent name is not a failed grant')
+  else assert.equal(unnamed.agent, undefined)
   const httpMcp = parseMemoryGrant({ access_token: 'agt_memory_key', token_type: 'Bearer', mcp_url: 'http://evil.example/mcp' })
   assert.ok(!('error' in httpMcp))
   if (!('error' in httpMcp)) assert.equal(httpMcp.mcp_url, undefined)
@@ -211,7 +223,8 @@ test('end-to-end PKCE against a fake issuer: code is single-use at the client an
         assert.equal(page.status, 200)
         const html = await page.text()
         assert.equal(html.includes('one-time-code'), false)
-        assert.match(html, /connected/i)
+        assert.match(html, /Return to AutoDev to finish connecting/)
+        assert.equal(/is connected/i.test(html), false)
       }
     })
     assert.ok(!('error' in result), 'error' in result ? result.error : '')
@@ -340,7 +353,7 @@ test('a memory mcp_url on another host is dropped and the bearer is kept', async
       res.end(JSON.stringify({
         access_token: 'msk_memorytoken',
         token_type: 'Bearer',
-        user: { name: 'Ada' },
+        agent: { id: 'mem-1', name: 'Ada' },
         api_url: 'https://evil.example',
         mcp_url: 'https://evil.example/mcp'
       }))
@@ -369,6 +382,7 @@ test('a memory mcp_url on another host is dropped and the bearer is kept', async
     if ('error' in result) return
     assert.equal(result.scope, 'memory')
     assert.equal(result.access_token, 'msk_memorytoken')
+    assert.deepEqual(result.agent, { id: 'mem-1', name: 'Ada' })
     assert.equal(result.api_url, undefined)
     assert.equal(result.mcp_url, undefined)
   } finally {
@@ -463,5 +477,405 @@ test('the password login does not follow a redirect', async () => {
   } finally {
     await new Promise<void>((resolve) => office.close(() => resolve()))
     await new Promise<void>((resolve) => evil.close(() => resolve()))
+  }
+})
+
+function listen(server: ReturnType<typeof createServer>): Promise<number> {
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      resolve(addr && typeof addr === 'object' ? addr.port : 0)
+    })
+  })
+}
+
+function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
+  return new Promise((resolve) => {
+    server.closeAllConnections?.()
+    server.close(() => resolve())
+  })
+}
+
+/** Drive the loopback the way the system browser would, then stop. */
+async function finishBrowser(authorize: string, query: string): Promise<void> {
+  const u = new URL(authorize)
+  const redirect = u.searchParams.get('redirect_uri')!
+  const state = u.searchParams.get('state')!
+  const joiner = query.includes('?') ? '&' : '?'
+  await fetch(`${redirect}${query}${joiner}state=${encodeURIComponent(state)}`)
+}
+
+test('a browser sign-in waits at most five minutes and cancel does not start another', async () => {
+  assert.equal(OAUTH_BROWSER_TIMEOUT_MS, 5 * 60 * 1000)
+  let opened = 0
+  const resultP = runDesktopOAuth({
+    issuer: 'http://127.0.0.1:9',
+    scope: 'account',
+    deviceName: 'ci-box',
+    timeoutMs: 4000,
+    openBrowser: () => { opened++ }
+  })
+  assert.equal(oauthInFlight(), true)
+  const second = await runDesktopOAuth({
+    issuer: 'http://127.0.0.1:9',
+    scope: 'account',
+    deviceName: 'ci-box',
+    openBrowser: () => { opened++ }
+  })
+  assert.deepEqual(second, { error: 'A browser sign-in is already open.' })
+  assert.equal(opened <= 1, true)
+  assert.equal(cancelDesktopOAuth(), true)
+  assert.deepEqual(await resultP, { error: 'The browser sign-in was cancelled.' })
+  assert.equal(oauthInFlight(), false)
+  assert.equal(cancelDesktopOAuth(), false)
+})
+
+test('cancelling during the token POST is a cancellation, not a hung sign-in', async () => {
+  let tokenHits = 0
+  const issuer = createServer((req, res) => {
+    if (req.method === 'POST' && (req.url ?? '').startsWith('/oauth/token')) {
+      tokenHits++
+      return // hang until the client aborts
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const port = await listen(issuer)
+  try {
+    const resultP = runDesktopOAuth({
+      issuer: `http://127.0.0.1:${port}`,
+      scope: 'account',
+      deviceName: 'ci-box',
+      timeoutMs: 4000,
+      openBrowser: (authorize) => finishBrowser(authorize, '?code=one-time-code')
+    })
+    await new Promise<void>((resolve, reject) => {
+      issuer.on('request', (req) => {
+        if (req.method === 'POST' && (req.url ?? '').startsWith('/oauth/token')) resolve()
+      })
+      setTimeout(() => reject(new Error('token endpoint was not called')), 4000)
+    })
+    assert.equal(cancelDesktopOAuth(), true)
+    assert.deepEqual(await resultP, { error: 'The browser sign-in was cancelled.' })
+    assert.equal(tokenHits, 1)
+  } finally {
+    await closeServer(issuer)
+  }
+})
+
+test('revoke posts the token and the desktop client id, and unknown tokens still succeed', async () => {
+  const { revokeOAuthToken } = revokeMod
+  assert.deepEqual(await revokeOAuthToken('http://evil.example', 'pat_fromoauth1'), {
+    error: 'Server URL must use https:// (http is only allowed for localhost).'
+  })
+  assert.deepEqual(await revokeOAuthToken('https://syntheticmem.com', 'pat bad'), {
+    error: 'Refusing to revoke a malformed token.'
+  })
+  let body: unknown = null
+  const issuer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const chunks: Buffer[] = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (url.pathname === '/oauth/revoke' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{}')
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+  })
+  const port = await listen(issuer)
+  try {
+    const ok = await revokeOAuthToken(`http://127.0.0.1:${port}`, 'pat_fromoauth1')
+    assert.deepEqual(ok, { ok: true })
+    assert.deepEqual(body, { token: 'pat_fromoauth1', client_id: 'autodev-desktop' })
+  } finally {
+    await closeServer(issuer)
+  }
+  const missing = createServer((req, res) => {
+    res.writeHead(req.method === 'POST' ? 404 : 405)
+    res.end()
+  })
+  const missingPort = await listen(missing)
+  try {
+    const r = await revokeOAuthToken(`http://127.0.0.1:${missingPort}`, 'agt_memorykey1')
+    assert.deepEqual(r, { error: 'This server has no token revoke yet.' })
+  } finally {
+    await closeServer(missing)
+  }
+})
+
+test('a personal token is not written in plaintext when the keychain cannot seal it', async () => {
+  const { PixelOfficeClient, PAT_MEMORY_ONLY_NOTICE } = await importBundled<typeof import('../src/main/pixelOffice.ts')>('src/main/pixelOffice.ts')
+  let revokeBody: unknown = null
+  const issuer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'GET' && url.pathname === '/api/auth/me') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ success: true, data: { user: { email: 'ada@example.com', name: 'Ada Lovelace' } } }))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/oauth/revoke') {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        revokeBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{}')
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const port = await listen(issuer)
+  const origin = `http://127.0.0.1:${port}`
+  try {
+    const c = new PixelOfficeClient() as {
+      _cfg: string
+      _pat: string
+      _patMemoryOnly: boolean
+      adoptAccountToken: (g: { scope: 'account'; access_token: string; token_type: 'Bearer'; user: { name: string }; api_url: string; ws_url: string }) => Promise<{ ok: true; notice?: string } | { error: string }>
+      revokePersonalToken: () => Promise<string | null>
+      status: () => { notice?: string; connected: boolean }
+      autoConnect: () => Promise<boolean>
+    }
+    const adopted = await c.adoptAccountToken({
+      scope: 'account',
+      access_token: 'pat_fromoauth1',
+      token_type: 'Bearer',
+      user: { name: 'Ada Lovelace' },
+      api_url: origin,
+      ws_url: `ws://127.0.0.1:${port}/ws`
+    })
+    assert.deepEqual(adopted, { ok: true, user: { email: 'ada@example.com', name: 'Ada Lovelace' }, notice: PAT_MEMORY_ONLY_NOTICE })
+    assert.equal(c._pat, 'pat_fromoauth1')
+    assert.equal(c._patMemoryOnly, true)
+    assert.equal(existsSync(c._cfg), false)
+    assert.equal(c.status().notice, PAT_MEMORY_ONLY_NOTICE)
+    assert.equal(await c.revokePersonalToken(), null)
+    assert.deepEqual(revokeBody, { token: 'pat_fromoauth1', client_id: DESKTOP_CLIENT_ID })
+
+    // A legacy plaintext pat_ is loaded once, then deleted. It is not re-sealed
+    // when this machine has no keychain.
+    writeFileSync(c._cfg, JSON.stringify({
+      baseUrl: origin,
+      email: 'ada@example.com',
+      pat: 'pat_legacypat1',
+      userName: 'Ada',
+      cookies: []
+    }), { mode: 0o600 })
+    c._pat = ''
+    c._patMemoryOnly = false
+    assert.equal(await c.autoConnect(), true)
+    assert.equal(c._pat, 'pat_legacypat1')
+    assert.equal(c._patMemoryOnly, true)
+    assert.equal(existsSync(c._cfg), false)
+    const disk = existsSync(c._cfg) ? readFileSync(c._cfg, 'utf8') : ''
+    assert.equal(disk.includes('pat_legacypat1'), false)
+  } finally {
+    await closeServer(issuer)
+  }
+})
+
+test('sign-out asks the office to revoke before the local personal token is cleared', () => {
+  const src = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
+  const handler = src.slice(src.indexOf("ipcMain.handle('office:logout'"))
+  const revokeAt = handler.indexOf('office.revokePersonalToken')
+  const logoutAt = handler.indexOf('office.logout(')
+  assert.ok(revokeAt >= 0 && logoutAt > revokeAt)
+  assert.match(handler, /Signed out here, but the server did not revoke the personal token/)
+})
+
+test('SyntheticMem connect stays in the main process and Remove revokes the memory key', async () => {
+  const { connectSyntheticMem, removeSyntheticMem, peekMemoryGrant, memoryStoreLeaks } = memMod
+  const TOKEN = 'agt_memorykey1'
+  const order: string[] = []
+  let revokeBody: unknown = null
+  const issuer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'POST' && url.pathname === '/oauth/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        access_token: TOKEN,
+        token_type: 'Bearer',
+        agent: { id: 'mem-9', name: 'Ada' },
+        mcp_url: `http://127.0.0.1:${port}/api/mcp`
+      }))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/oauth/revoke') {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        order.push('revoke')
+        revokeBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{}')
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  let port = 0
+  port = await listen(issuer)
+  const agentPath = join(tmpdir(), `sm-oauth-${port}`)
+  mkdirSync(agentPath, { recursive: true })
+  try {
+    const calls: Array<{ op: string; header?: string }> = []
+    const connected = await connectSyntheticMem({
+      issuer: `http://127.0.0.1:${port}`,
+      agentPath,
+      deviceName: 'ci-box',
+      openBrowser: (authorize) => finishBrowser(authorize, '?code=one-time-code'),
+      mcpCatalog: async () => ({ servers: [{ id: 'syntheticmem', server: { url: `http://127.0.0.1:${port}/api/mcp` } }] }),
+      mcpApply: async (opts) => {
+        calls.push({ op: opts.op, header: opts.server?.headers?.Authorization })
+        if (opts.op === 'add' && opts.server) {
+          writeFileSync(join(agentPath, '.mcp.json'), JSON.stringify({
+            mcpServers: { syntheticmem: opts.server }
+          }), { mode: 0o600 })
+        }
+        order.push(opts.op)
+        return { ok: true as const, stdout: '' }
+      }
+    })
+    assert.deepEqual(connected, { ok: true, agentName: 'Ada' })
+    assert.equal('access_token' in connected, false)
+    assert.equal(calls[0]?.header, `Bearer ${TOKEN}`)
+    assert.equal(memoryStoreLeaks(TOKEN), false)
+    const grant = peekMemoryGrant(agentPath)
+    assert.equal(grant?.token, TOKEN)
+    assert.equal(grant?.agentName, 'Ada')
+    // Restart with no keychain: the store file has no bearer, so Remove reads .mcp.json.
+    if (grant) grant.token = ''
+    const removed = await removeSyntheticMem(agentPath, async (opts) => {
+      order.push(opts.op)
+      return { ok: true as const, stdout: '' }
+    })
+    assert.deepEqual(removed, { ok: true })
+    assert.deepEqual(revokeBody, { token: TOKEN, client_id: 'autodev-desktop' })
+    assert.deepEqual(order, ['add', 'revoke', 'remove'])
+    assert.equal(peekMemoryGrant(agentPath), null)
+    const mode = statSync(join(agentPath, '.mcp.json')).mode & 0o777
+    assert.equal(mode, 0o600)
+    assert.match(readFileSync(join(agentPath, '.gitignore'), 'utf8'), /\.mcp\.json/)
+  } finally {
+    await closeServer(issuer)
+    rmSync(agentPath, { recursive: true, force: true })
+  }
+})
+
+test('a failed SyntheticMem install revokes the new key and does not keep the grant', async () => {
+  const { connectSyntheticMem, peekMemoryGrant, memoryStoreLeaks } = memMod
+  const TOKEN = 'agt_memorykey2'
+  let revoked = ''
+  const issuer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'POST' && url.pathname === '/oauth/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        access_token: TOKEN,
+        token_type: 'Bearer',
+        agent: { id: 7, name: 'Grace' },
+        mcp_url: `http://127.0.0.1:${port}/api/mcp`
+      }))
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/oauth/revoke') {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        revoked = String((JSON.parse(Buffer.concat(chunks).toString('utf8')) as { token?: string }).token ?? '')
+        res.writeHead(500)
+        res.end('nope')
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  let port = 0
+  port = await listen(issuer)
+  const agentPath = join(tmpdir(), `sm-fail-${port}`)
+  mkdirSync(agentPath, { recursive: true })
+  try {
+    const connected = await connectSyntheticMem({
+      issuer: `http://127.0.0.1:${port}`,
+      agentPath,
+      deviceName: 'ci-box',
+      openBrowser: (authorize) => finishBrowser(authorize, '?code=one-time-code'),
+      mcpCatalog: async () => ({ servers: [] }),
+      mcpApply: async () => ({ ok: false as const, error: 'disk full' })
+    })
+    assert.deepEqual(connected, { error: 'disk full' })
+    assert.equal(revoked, TOKEN)
+    assert.equal(peekMemoryGrant(agentPath), null)
+    assert.equal(memoryStoreLeaks(TOKEN), false)
+  } finally {
+    await closeServer(issuer)
+    rmSync(agentPath, { recursive: true, force: true })
+  }
+})
+
+test('a tracked .mcp.json is refused before a memory token is minted', async () => {
+  const { connectSyntheticMem } = memMod
+  const agentPath = join(tmpdir(), `sm-tracked-${Date.now()}`)
+  mkdirSync(agentPath, { recursive: true })
+  let opened = false
+  try {
+    writeFileSync(join(agentPath, '.mcp.json'), '{}\n')
+    const git = (args: string[]) => execFileSync('git', args, { cwd: agentPath, stdio: 'ignore' })
+    git(['init'])
+    git(['add', '.mcp.json'])
+    execFileSync('git', ['-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '-m', 'track mcp'], { cwd: agentPath, stdio: 'ignore' })
+    const r = await connectSyntheticMem({
+      issuer: 'https://syntheticmem.com',
+      agentPath,
+      deviceName: 'ci-box',
+      openBrowser: () => { opened = true },
+      mcpCatalog: async () => ({ servers: [] }),
+      mcpApply: async () => { throw new Error('mcp apply must not run') },
+      fetchImpl: async () => { throw new Error('token endpoint must not be called') }
+    })
+    assert.equal(opened, false)
+    assert.deepEqual(r, { error: '.mcp.json is tracked by git here. Add it to .gitignore before connecting SyntheticMem — the memory key cannot go in a tracked file.' })
+  } finally {
+    rmSync(agentPath, { recursive: true, force: true })
+  }
+})
+
+test('Remove still drops the local memory entry when revoke fails, and keeps it when the MCP remove fails', async () => {
+  const { rememberMemoryGrant, removeSyntheticMem, peekMemoryGrant } = memMod
+  const agentPath = join(tmpdir(), `sm-warn-${Date.now()}`)
+  mkdirSync(agentPath, { recursive: true })
+  const issuer = createServer((_req, res) => {
+    res.writeHead(503)
+    res.end()
+  })
+  const port = await listen(issuer)
+  try {
+    rememberMemoryGrant({
+      agentPath,
+      issuer: `http://127.0.0.1:${port}`,
+      token: 'agt_memorykey3',
+      agentId: 'a',
+      agentName: 'Ada',
+      mcpUrl: `http://127.0.0.1:${port}/api/mcp`
+    })
+    const kept = await removeSyntheticMem(agentPath, async () => ({ ok: false as const, error: 'busy' }))
+    assert.deepEqual(kept, { error: 'busy' })
+    assert.ok(peekMemoryGrant(agentPath))
+    const dropped = await removeSyntheticMem(agentPath, async () => ({ ok: true as const, stdout: '' }))
+    assert.equal(dropped.ok, true)
+    if (dropped.ok) assert.match(dropped.warning ?? '', /did not confirm the key was revoked/)
+    assert.equal(peekMemoryGrant(agentPath), null)
+  } finally {
+    await closeServer(issuer)
+    rmSync(agentPath, { recursive: true, force: true })
   }
 })

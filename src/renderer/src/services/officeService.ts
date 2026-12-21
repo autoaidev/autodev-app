@@ -102,10 +102,10 @@ const PARTIAL_KEEP = 'Some offices didn’t load — keeping your running sessio
 /** Minimal shape of the preload bridge this store touches. */
 type Api = {
   getSettings: () => Promise<{ officeBaseUrl?: string }>
-  officeStatus: () => Promise<{ connected: boolean; base?: string; email?: string }>
+  officeStatus: () => Promise<{ connected: boolean; base?: string; email?: string; notice?: string }>
   officeAutoConnect: () => Promise<boolean>
   officeLogin: (base: string, email: string, password: string) => Promise<{ ok?: boolean; error?: string }>
-  officeOAuth?: (base: string) => Promise<{ ok?: boolean; error?: string }>
+  officeOAuth?: (base: string) => Promise<{ ok?: boolean; error?: string; notice?: string }>
   officeLogout: () => Promise<unknown>
   officeAgents: (fresh?: boolean) => Promise<Array<RawOfficeAgent & { avatarSprite?: number }>>
   officeSprites?: (indices: number[]) => Promise<Record<number, string>>
@@ -175,6 +175,8 @@ export interface OfficeConnection {
   loading: boolean // initial load / manual refresh in flight (NOT background polls)
   listError: string // soft keep-alive notice
   authError: string // hard expiry — only set when NO live terms exist
+  /** Keychain could not seal the personal token — reconnect next launch. */
+  sessionNotice: string
 }
 
 /** One entry of the authoritative office list (`/api/offices`) — carries offices
@@ -213,6 +215,7 @@ let state: OfficeState = {
   loading: false,
   listError: '',
   authError: '',
+  sessionNotice: '',
   agents: [],
   offices: [],
   officeMeta: []
@@ -567,6 +570,7 @@ async function ensureResolved(): Promise<void> {
     const st = await api().officeStatus()
     if (st?.base) patch.base = st.base
     if (st?.email) patch.email = st.email
+    let notice = typeof st?.notice === 'string' ? st.notice : ''
     let ok = !!st?.connected
     if (!ok) {
       try {
@@ -575,6 +579,13 @@ async function ensureResolved(): Promise<void> {
         /* not connected */
       }
     }
+    if (ok) {
+      try {
+        const again = await api().officeStatus()
+        if (typeof again?.notice === 'string' && again.notice) notice = again.notice
+      } catch { /* the first read stands */ }
+    }
+    patch.sessionNotice = notice
     patch.connected = ok
     patch.ready = true
     emit(patch)
@@ -662,14 +673,14 @@ export async function connect(
     emit({ loading: false, authError: r.error })
     return { error: r.error }
   }
-  emit({ connected: true, base, email, authError: '' })
+  emit({ connected: true, base, email, authError: '', sessionNotice: '' })
   resolved = true
   await loadAgents()
   return { ok: true }
 }
 
 /** One-click browser sign-in (OAuth PKCE). On success the office session is a pat_ token. */
-export async function connectOAuth(base: string): Promise<{ ok: true } | { error: string }> {
+export async function connectOAuth(base: string): Promise<{ ok: true; notice?: string } | { error: string }> {
   const oauth = api().officeOAuth
   if (!oauth) return { error: 'One-click connect is not available in this build.' }
   emit({ loading: true, listError: '', authError: '' })
@@ -678,11 +689,12 @@ export async function connectOAuth(base: string): Promise<{ ok: true } | { error
     emit({ loading: false, authError: r.error })
     return { error: r.error }
   }
-  const st = await api().officeStatus().catch(() => ({ base, email: '' as string | undefined }))
-  emit({ connected: true, base: st.base || base, email: st.email || '', authError: '' })
+  const notice = typeof r?.notice === 'string' ? r.notice : ''
+  const st = await api().officeStatus().catch(() => ({ base, email: '' as string | undefined, notice }))
+  emit({ connected: true, base: st.base || base, email: st.email || '', authError: '', sessionNotice: st.notice || notice })
   resolved = true
   await loadAgents()
-  return { ok: true }
+  return notice || st.notice ? { ok: true, notice: st.notice || notice } : { ok: true }
 }
 
 /**
@@ -713,7 +725,7 @@ export async function disconnect(): Promise<void> {
   // server with the same office slug must not inherit the old cursor).
   for (const r of rooms.values()) if (r.timer) clearTimeout(r.timer)
   rooms.clear()
-  emit({ connected: false, agents: [], offices: [], officeMeta: [], loaded: false, listError: '', authError: err })
+  emit({ connected: false, agents: [], offices: [], officeMeta: [], loaded: false, listError: '', authError: err, sessionNotice: '' })
 }
 
 /**

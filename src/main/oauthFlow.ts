@@ -20,7 +20,9 @@ import {
 } from './oauthPkce'
 import { startLoopback } from './oauthLoopback'
 
-const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
+/** How long a browser sign-in may sit on the loopback before it is cancelled. */
+export const OAUTH_BROWSER_TIMEOUT_MS = 5 * 60 * 1000
+const DEFAULT_TIMEOUT_MS = OAUTH_BROWSER_TIMEOUT_MS
 
 export interface OAuthFlowOptions {
   /** Pixel Office or SyntheticMem server URL (origin is used). */
@@ -33,9 +35,18 @@ export interface OAuthFlowOptions {
 }
 
 let inflight = false
+let inflightCancel: (() => void) | null = null
 
 export function oauthInFlight(): boolean {
   return inflight
+}
+
+/** Close the loopback (finish 'cancelled') and abort a token POST still in flight. */
+export function cancelDesktopOAuth(): boolean {
+  const cancel = inflightCancel
+  if (!cancel) return false
+  cancel()
+  return true
 }
 
 export async function runDesktopOAuth(
@@ -50,12 +61,20 @@ export async function runDesktopOAuth(
 
   inflight = true
   let closeWait: (() => void) | null = null
+  let cancelled = false
+  const tokenAbort = new AbortController()
+  inflightCancel = () => {
+    cancelled = true
+    try { closeWait?.() } catch { /* not listening yet */ }
+    tokenAbort.abort()
+  }
   try {
     const verifier = generateCodeVerifier()
     const challenge = codeChallengeS256(verifier)
     const state = generateState()
     const wait = await startLoopback(state, timeoutMs)
     closeWait = wait.close
+    if (cancelled) return { error: 'The browser sign-in was cancelled.' }
     const authorizeUrl = buildAuthorizeUrl({
       issuer: origin,
       redirectUri: wait.redirectUri,
@@ -81,8 +100,8 @@ export async function runDesktopOAuth(
       if (openError && (cb.error === 'timeout' || cb.error === 'cancelled')) return { error: openError }
     }
     closeWait = null
+    if (cancelled || cb.error === 'cancelled') return { error: 'The browser sign-in was cancelled.' }
     if (cb.error === 'timeout') return { error: 'The browser sign-in timed out. Try Connect again.' }
-    if (cb.error === 'cancelled') return { error: 'The browser sign-in was cancelled.' }
     if (cb.error) return { error: oauthErrorMessage(cb.error, cb.errorDescription) }
     if (!cb.code) return { error: 'The browser did not return a sign-in code.' }
 
@@ -99,7 +118,6 @@ export async function runDesktopOAuth(
     }
 
     let response: Response
-    const tokenAbort = new AbortController()
     const tokenTimer = setTimeout(() => tokenAbort.abort(), 30_000)
     if (typeof tokenTimer.unref === 'function') tokenTimer.unref()
     try {
@@ -114,6 +132,7 @@ export async function runDesktopOAuth(
       })
     } catch (e) {
       const name = (e as { name?: string })?.name
+      if (cancelled) return { error: 'The browser sign-in was cancelled.' }
       if (name === 'TimeoutError' || name === 'AbortError') {
         return { error: 'The server did not finish sign-in. Try Connect again.' }
       }
@@ -148,6 +167,7 @@ export async function runDesktopOAuth(
     return { error: String((e as Error)?.message ?? e) }
   } finally {
     try { closeWait?.() } catch { /* already closed */ }
+    inflightCancel = null
     inflight = false
   }
 }

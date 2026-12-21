@@ -8,6 +8,7 @@ import { resolveCliJs, nodeRunner, ensureCliShim } from './cli'
 import { resolveBinOnPath } from './spawnEnv'
 import { isValidSessionId, safeSeg, safeMcpUrl, safeWsUrl, isSecureBaseUrl } from './officeSanitize'
 import { officeAuthHeaders, type AccountGrant } from './oauthPkce'
+import { revokeOAuthToken } from './oauthRevoke'
 import { humanizeFetchError } from './netError'
 import { machineHereOf, machineSelf, type MachineHere } from './machineIdentity'
 // NOTE: appSettings imports DEFAULT_OFFICE_BASE from this module; the dependency
@@ -292,6 +293,9 @@ interface Persisted {
 }
 
 export const DEFAULT_OFFICE_BASE = 'https://app.pixeloffice.org'
+
+/** Shown when the OS keychain cannot seal a personal token, so it is not written to disk. */
+export const PAT_MEMORY_ONLY_NOTICE = 'This computer has no secure keychain, so this sign-in stays in memory only. You will need to connect again the next time AutoDev starts.'
 
 /**
  * Build the `.mcp.json` "pixel-office" stdio server entry. Prefer the CLI that
@@ -689,6 +693,8 @@ export class PixelOfficeClient {
   /** Personal API token (`pat_…`) from OAuth scope=account. When set, admin calls
    *  send Authorization: Bearer and never the session cookie or CSRF header. */
   private _pat = ''
+  /** True when `_pat` is held only in this process because safeStorage cannot seal it. */
+  private _patMemoryOnly = false
   private _userName = ''
   private _wsUrl = ''
   private readonly _cfg = join(app.getPath('userData'), 'pixel-office.json')
@@ -861,14 +867,37 @@ export class PixelOfficeClient {
     this._tokenWriter.flush()
   }
 
+  /** OS keychain can seal a secret. A throw counts as unavailable. */
+  private _canSealPat(): boolean {
+    try { return safeStorage.isEncryptionAvailable() } catch { return false }
+  }
+
+  /** Drop the on-disk sign-in so a plaintext personal token cannot linger. */
+  private forgetPatFile(): void {
+    this._tokenWriter.clear()
+    try { if (existsSync(this._cfg)) unlinkSync(this._cfg) } catch { /* already gone */ }
+    removeStaleTemps(this._cfg)
+  }
+
+  /** The saved file is the legacy plaintext shape and it carries a personal token. */
+  private configHoldsPlaintextPat(): boolean {
+    try {
+      if (!existsSync(this._cfg)) return false
+      const obj = JSON.parse(readFileSync(this._cfg, 'utf8')) as { enc?: unknown; pat?: unknown }
+      return typeof obj.enc !== 'string' && typeof obj.pat === 'string' && obj.pat.length > 0
+    } catch { return false }
+  }
+
   private _tokenSnapshot(): TokenSnapshot | null {
     // The persisted cookie jar contains the durable `remember_web` token
     // (password-equivalent). Seal it with Electron safeStorage (OS keychain) when
-    // available so a copied file is useless off-machine; keep an owner-only (0600)
-    // plaintext fallback only when encryption is unavailable. The persister writes
-    // it atomically (0600 temp in the same dir → rename) so a crash mid-write can't
-    // corrupt it. A late write after sign-out must never re-create the file.
+    // available so a copied file is useless off-machine. A personal token (`pat_`)
+    // is NEVER written in plaintext: without the keychain it stays in memory for
+    // this launch only. Cookie-only sessions keep the owner-only (0600) fallback.
+    // The persister writes atomically (0600 temp → rename). A late write after
+    // sign-out must never re-create the file.
     if (!this._authed || !this.base) return null
+    if (this._pat && !this._canSealPat()) return null
     try {
       const cookies = this.jar.dump()
       const payload = JSON.stringify({
@@ -879,14 +908,33 @@ export class PixelOfficeClient {
       })
       let toWrite: string
       try {
-        if (safeStorage.isEncryptionAvailable()) {
-          toWrite = JSON.stringify({ enc: safeStorage.encryptString(payload).toString('base64') })
-        } else {
+        if (!safeStorage.isEncryptionAvailable()) {
+          if (this._pat) return null
           toWrite = payload
+        } else {
+          toWrite = JSON.stringify({ enc: safeStorage.encryptString(payload).toString('base64') })
         }
-      } catch { toWrite = payload }
+      } catch {
+        if (this._pat) return null
+        toWrite = payload
+      }
+      // A sealed file is `{ enc }`. Anything else must not carry the personal token.
+      if (this._pat && !toWrite.includes('"enc"')) return null
       return { data: toWrite, entries: cookies }
     } catch { return null }
+  }
+
+  /**
+   * Ask the office to revoke this sign-in's personal token (`POST /oauth/revoke`)
+   * before the local copy is cleared. No pat (email/password session) is a no-op.
+   * Returns an error string when the server did not confirm, else null.
+   */
+  async revokePersonalToken(): Promise<string | null> {
+    const pat = this._pat
+    const base = this.base
+    if (!pat || !base) return null
+    const r = await revokeOAuthToken(base, pat)
+    return 'error' in r ? r.error : null
   }
 
   async login(baseUrl: string, email: string, password: string): Promise<{ ok: true; user: unknown } | { error: string }> {
@@ -941,7 +989,7 @@ export class PixelOfficeClient {
     // Never replay a durable token over cleartext http (a legacy/tampered config
     // could carry an insecure base) — that would leak the remember_web cookie or the pat.
     if (!isSecureBaseUrl(c.baseUrl)) { dbg('autoConnect: insecure base rejected', c.baseUrl); return false }
-    if (c.pat) return this.autoConnectPat(c)
+    if (c.pat) return this.autoConnectPat(c, this.configHoldsPlaintextPat())
     if (!c.cookies?.length) { dbg('autoConnect: no stored token'); return false }
     this._pat = ''
     this.base = c.baseUrl
@@ -963,7 +1011,7 @@ export class PixelOfficeClient {
   }
 
   /** Restore a one-click personal token (`pat_…`) and confirm it still authenticates. */
-  private async autoConnectPat(c: Persisted): Promise<boolean> {
+  private async autoConnectPat(c: Persisted, plaintextPat: boolean): Promise<boolean> {
     if (!c.pat || !/^pat_[A-Za-z0-9._-]{8,}$/.test(c.pat)) { dbg('autoConnect: pat rejected'); return false }
     this.base = c.baseUrl
     this._email = c.email
@@ -984,7 +1032,15 @@ export class PixelOfficeClient {
       if (this._authed) {
         if (typeof j.data?.user?.email === 'string' && j.data.user.email) this._email = j.data.user.email
         if (typeof j.data?.user?.name === 'string' && j.data.user.name) this._userName = j.data.user.name
-        this.saveToken()
+        // A legacy plaintext pat_ is loaded once, then removed from disk. With a
+        // keychain, the next save seals it. Without one, it stays in memory only.
+        if (plaintextPat && !this._canSealPat()) {
+          this._patMemoryOnly = true
+          this.forgetPatFile()
+        } else {
+          this._patMemoryOnly = false
+          this.saveToken()
+        }
       } else this._pat = ''
       dbg('autoConnect pat', this._authed ? 'ok' : `failed (${r.status})`)
       return this._authed
@@ -1000,7 +1056,7 @@ export class PixelOfficeClient {
    * (pat_…, named on the server "AutoDev desktop on <device name>"). Admin calls
    * send it as Bearer. The sign-in is persisted only after /api/auth/me accepts it.
    */
-  async adoptAccountToken(grant: AccountGrant): Promise<{ ok: true; user: unknown } | { error: string }> {
+  async adoptAccountToken(grant: AccountGrant): Promise<{ ok: true; user: unknown; notice?: string } | { error: string }> {
     if (!isSecureBaseUrl(grant.api_url)) return { error: 'The office returned an API URL this app will not use.' }
     this.base = grant.api_url.replace(/\/+$/, '')
     this.jar = new Jar()
@@ -1025,6 +1081,12 @@ export class PixelOfficeClient {
       if (typeof j.data?.user?.email === 'string') this._email = j.data.user.email
       if (typeof j.data?.user?.name === 'string' && j.data.user.name) this._userName = j.data.user.name
       this._authed = true
+      if (!this._canSealPat()) {
+        this._patMemoryOnly = true
+        this.forgetPatFile()
+        return { ok: true, user: j.data?.user, notice: PAT_MEMORY_ONLY_NOTICE }
+      }
+      this._patMemoryOnly = false
       this.saveToken()
       return { ok: true, user: j.data?.user }
     } catch (e) {
@@ -1044,6 +1106,7 @@ export class PixelOfficeClient {
     this._epoch++
     this._authed = false
     this._pat = ''
+    this._patMemoryOnly = false
     this._userName = ''
     this._wsUrl = ''
     // A pending debounced cookie save — or an async write already in flight — must
@@ -3554,11 +3617,16 @@ export class PixelOfficeClient {
     }
   }
 
-  status(): { connected: boolean; base: string; email?: string } {
+  status(): { connected: boolean; base: string; email?: string; notice?: string } {
     const c = this.loadConfig()
     // Fallback resolves to the user-configured base (Settings page) when there is
     // no live/last-logged-in base, so both login forms default to it. `login()`/
     // `autoConnect()` are untouched — they use the form-supplied / last base.
-    return { connected: this._authed, base: this.base || c?.baseUrl || getOfficeBaseUrl(), email: this._email || c?.email }
+    return {
+      connected: this._authed,
+      base: this.base || c?.baseUrl || getOfficeBaseUrl(),
+      email: this._email || c?.email,
+      ...(this._patMemoryOnly ? { notice: PAT_MEMORY_ONLY_NOTICE } : {})
+    }
   }
 }

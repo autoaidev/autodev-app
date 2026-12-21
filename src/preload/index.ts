@@ -446,13 +446,18 @@ const api = {
   onPtyExit: (cb: (d: { id: string; exitCode: number }) => void) => sub('pty:exit', cb),
   // Remote pixel-office — connect + list + operate agents
   officeLogin: (baseUrl: string, email: string, password: string) => ipcRenderer.invoke('office:login', baseUrl, email, password),
-  /** One-click Pixel Office connect (OAuth PKCE, scope account → pat_…). */
-  officeOAuth: (baseUrl: string): Promise<{ ok: true; user: unknown } | { error: string }> =>
+  /** One-click Pixel Office connect (OAuth PKCE, scope account → pat_…).
+   *  `notice` is set when the personal token could not be sealed and stays in memory only. */
+  officeOAuth: (baseUrl: string): Promise<{ ok: true; user: unknown; notice?: string } | { error: string }> =>
     ipcRenderer.invoke('office:oauth', baseUrl),
-  /** One-click SyntheticMem connect (OAuth PKCE, scope memory). The token is the MCP bearer. */
-  syntheticMemOAuth: (issuer?: string): Promise<
-    { ok: true; access_token: string; token_type: 'Bearer'; user?: { name: string }; api_url?: string; mcp_url?: string } | { error: string }
-  > => ipcRenderer.invoke('syntheticmem:oauth', issuer),
+  /** Stop a browser sign-in that is still waiting on the loopback redirect. */
+  oauthCancel: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('oauth:cancel'),
+  /** One-click SyntheticMem connect. Main wires the MCP bearer; the renderer gets the agent name only. */
+  syntheticMemOAuth: (issuer: string, agentPath: string): Promise<{ ok: true; agentName: string } | { error: string }> =>
+    ipcRenderer.invoke('syntheticmem:oauth', issuer, agentPath),
+  /** Revoke the OAuth memory key, then remove the SyntheticMem MCP entry. */
+  syntheticMemRemove: (agentPath: string): Promise<{ ok: true; warning?: string } | { error: string }> =>
+    ipcRenderer.invoke('syntheticmem:remove', agentPath),
   officeAutoConnect: () => ipcRenderer.invoke('office:autoConnect'),
   officeStatus: () => ipcRenderer.invoke('office:status'),
   // Reachability probe for a candidate Server URL (Test connection) — no

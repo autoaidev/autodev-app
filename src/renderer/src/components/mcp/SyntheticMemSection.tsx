@@ -98,9 +98,10 @@ export function SyntheticMemSection({
   const url = typeof entry.server.url === 'string' ? entry.server.url : ''
   const header = auth?.header || 'Authorization'
   const registerUrl = auth?.registerUrl || 'https://syntheticmem.com/app'
-  const anyBusy = busy || demoBusy || permBusy || oauthBusy
+  const formBusy = busy || demoBusy || permBusy
+  const anyBusy = formBusy || oauthBusy
 
-  // One-click SyntheticMem OAuth (scope memory). The access token is the MCP bearer.
+  // One-click SyntheticMem OAuth. Main wires the bearer; this only hears the agent name.
   const connectBrowser = async (): Promise<void> => {
     setOauthBusy(true)
     setError(null)
@@ -108,18 +109,24 @@ export function SyntheticMemSection({
     try {
       let issuer = 'https://syntheticmem.com'
       try { issuer = new URL(url).origin } catch { /* catalog URL missing — public host */ }
-      const r = await window.api.syntheticMemOAuth(issuer)
+      const r = await window.api.syntheticMemOAuth(issuer, agentPath)
       if (!r || !('ok' in r) || !r.ok) {
         setError(('error' in (r ?? {})) ? (r as { error?: string }).error || 'Could not connect SyntheticMem.' : 'Could not connect SyntheticMem.')
         return
       }
-      await enable(r.access_token, 'permanent', r.mcp_url)
+      const who = r.agentName?.trim()
+      setNotice(who
+        ? `Connected ${who} — permanent memory is synced to every provider.`
+        : 'Permanent memory enabled — synced to every provider.')
+      onMcpChanged()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not connect SyntheticMem.')
     } finally {
       setOauthBusy(false)
     }
   }
+
+  const cancelBrowser = (): void => { void window.api.oauthCancel() }
 
   const enable = async (useKey: string, mode: EnableMode, mcpUrl?: string): Promise<void> => {
     const k = useKey.trim()
@@ -158,13 +165,14 @@ export function SyntheticMemSection({
     setError(null)
     setNotice(null)
     try {
-      const r = await window.api.mcpApply({ path: agentPath, op: 'remove', name: SYNTHETICMEM_ID })
-      if (!r.ok) {
-        setError(r.error || 'Failed to remove SyntheticMem')
+      const r = await window.api.syntheticMemRemove(agentPath)
+      if (!r || !('ok' in r) || !r.ok) {
+        const message = r && 'error' in r ? r.error : ''
+        setError(message || 'Failed to remove SyntheticMem')
         return
       }
       setKey('')
-      setNotice('SyntheticMem removed.')
+      setNotice(r.warning ? `SyntheticMem removed. ${r.warning}` : 'SyntheticMem removed.')
       onMcpChanged()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to remove SyntheticMem')
@@ -309,6 +317,11 @@ export function SyntheticMemSection({
               <Button variant="secondary" size="sm" onClick={() => void connectBrowser()} disabled={anyBusy}>
                 {oauthBusy ? 'Waiting for the browser…' : 'Connect in browser'}
               </Button>
+              {oauthBusy && (
+                <Button variant="secondary" size="sm" onClick={cancelBrowser} disabled={formBusy}>
+                  Cancel
+                </Button>
+              )}
               <Button variant="primary" size="sm" onClick={() => void enablePermanent()} disabled={anyBusy}>
                 <Icon name="sparkle" size={12} />
                 {permBusy ? 'Enabling…' : 'Enable permanent memory'}
@@ -326,6 +339,11 @@ export function SyntheticMemSection({
               <Button variant="primary" size="sm" onClick={() => void connectBrowser()} disabled={anyBusy}>
                 {oauthBusy ? 'Waiting for the browser…' : 'Connect in browser'}
               </Button>
+              {oauthBusy && (
+                <Button variant="secondary" size="sm" onClick={cancelBrowser} disabled={formBusy}>
+                  Cancel
+                </Button>
+              )}
               <Button variant="secondary" size="sm" onClick={() => void enable(key, 'key')} disabled={anyBusy || !key.trim()}>
                 <Icon name="sparkle" size={12} />
                 {busy ? 'Enabling…' : 'Enable with my key'}

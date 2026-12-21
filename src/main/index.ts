@@ -30,8 +30,9 @@ import {
 } from './shellIntegration'
 import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
 import { homedir, hostname } from 'os'
-import { runDesktopOAuth } from './oauthFlow'
+import { cancelDesktopOAuth, runDesktopOAuth } from './oauthFlow'
 import { sanitizeDeviceName } from './oauthPkce'
+import { connectSyntheticMem, removeSyntheticMem } from './syntheticMemConnect'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
 import { detectRunningAgents, agentStillIn, agentProcessesNow, batchScan, type RunningAgent } from './runningAgents'
@@ -1036,26 +1037,21 @@ ipcMain.handle('office:oauth', async (_e, baseUrl: string) => {
   if ((r as { ok?: boolean }).ok) { startOfficePolling(); void refreshOfficePresence() }
   return r
 })
-ipcMain.handle('syntheticmem:oauth', async (_e, issuer?: string) => {
-  const grant = await runDesktopOAuth({
+ipcMain.handle('oauth:cancel', () => ({ ok: cancelDesktopOAuth() }))
+ipcMain.handle('syntheticmem:oauth', async (_e, issuer?: string, agentPath?: string) => {
+  // The bearer is wired here. The renderer only learns whether it worked and the
+  // memory agent's name — never the token.
+  return connectSyntheticMem({
     issuer: String(issuer ?? 'https://syntheticmem.com'),
-    scope: 'memory',
+    agentPath: String(agentPath ?? ''),
     deviceName: sanitizeDeviceName(hostname()),
-    openBrowser: (url) => openAuthorizeUrl(url)
+    openBrowser: (url) => openAuthorizeUrl(url),
+    mcpApply: (opts) => manager.mcpApply(opts),
+    mcpCatalog: () => manager.mcpCatalog()
   })
-  if ('error' in grant) return grant
-  if (grant.scope !== 'memory') return { error: 'SyntheticMem did not return a memory connection.' }
-  const mem = grant
-  // The bearer is returned to the renderer so it can wire the MCP server the same
-  // way a pasted key is wired. It is not written to a log.
-  return {
-    ok: true as const,
-    access_token: mem.access_token,
-    token_type: mem.token_type,
-    ...(mem.user ? { user: mem.user } : {}),
-    ...(mem.api_url ? { api_url: mem.api_url } : {}),
-    ...(mem.mcp_url ? { mcp_url: mem.mcp_url } : {})
-  }
+})
+ipcMain.handle('syntheticmem:remove', async (_e, agentPath?: string) => {
+  return removeSyntheticMem(String(agentPath ?? ''), (opts) => manager.mcpApply(opts))
 })
 ipcMain.handle('office:login', async (_e, baseUrl: string, email: string, password: string) => {
   // A previous sign-out still owes clean-up: the OLD account's keys must be gone
@@ -1117,20 +1113,26 @@ function reportSignOutNotes(): string[] {
   }
   return notes
 }
-ipcMain.handle('office:logout', () => {
+ipcMain.handle('office:logout', async () => {
   ownSessionReporter.stop()
   hostedOffices.clear() // signed out → this app hosts nothing any more
+  // Revoke the personal token while we still hold it. A cookie session has nothing
+  // to revoke. Failure does not keep the local sign-in — the user asked to leave.
+  let revokeError: string | null = null
+  try { revokeError = await office.revokePersonalToken() } catch (e) { revokeError = String((e as Error)?.message ?? e) }
+  const revokeNote = revokeError ? `Signed out here, but the server did not revoke the personal token: ${revokeError}` : ''
   try {
     if (moveInFlight || officeOpsInFlight > 0) {
       const roots = ws.cleanupWorkspaceRoots()
       // Persists the owed purge (userData/logout-pending.json) — it runs when the
       // move / office ops end, or after startup recovery if the app quits first.
       office.logout({ deferDir: (d) => roots.some((r) => ws.isSameOrInside(d, r)), purge: false })
-      return { ok: true as const, deferred: true as const }
+      return revokeNote ? { ok: true as const, deferred: true as const, notes: [revokeNote] } : { ok: true as const, deferred: true as const }
     }
     office.logout()
     clearDiskUsageCache()
     const notes = reportSignOutNotes()
+    if (revokeNote) notes.unshift(revokeNote)
     return notes.length ? { ok: true as const, notes } : true
   } catch (e) { return { error: `Signed out, but cleaning up local office keys failed — ${String((e as Error)?.message ?? e)}` } }
 })

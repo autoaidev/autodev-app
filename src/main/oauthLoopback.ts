@@ -18,7 +18,7 @@ export interface LoopbackWait {
   close: () => void
 }
 
-const PAGE_OK = '<!doctype html><meta charset="utf-8"><title>AutoDev</title><p>AutoDev is connected. You can close this window and return to the app.</p>'
+const PAGE_OK = '<!doctype html><meta charset="utf-8"><title>AutoDev</title><p>Return to AutoDev to finish connecting.</p>'
 const PAGE_NO = '<!doctype html><meta charset="utf-8"><title>AutoDev</title><p>AutoDev did not connect. You can close this window and try again in the app.</p>'
 
 function send(res: ServerResponse, status: number, ok: boolean): void {

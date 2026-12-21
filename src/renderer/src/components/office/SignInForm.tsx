@@ -37,6 +37,8 @@ export interface SignInFormProps {
   onSubmit: () => void
   /** One-click OAuth (system browser, PKCE). When set, it is the primary action. */
   onBrowserConnect?: () => void
+  /** Shown while the browser sign-in is waiting. Closes the loopback. */
+  onBrowserCancel?: () => void
   browserBusy?: boolean
   loading?: boolean
   error?: string
@@ -103,6 +105,7 @@ export function SignInForm({
   onPassword,
   onSubmit,
   onBrowserConnect,
+  onBrowserCancel,
   browserBusy = false,
   loading = false,
   error,
@@ -299,6 +302,11 @@ export function SignInForm({
             <Button variant="cta" type="button" block disabled={loading || browserBusy} onClick={() => onBrowserConnect()} style={{ marginTop: 4 }}>
               {browserBusy ? 'Waiting for the browser…' : 'Connect in browser'}
             </Button>
+            {browserBusy && onBrowserCancel && (
+              <Button variant="secondary" type="button" block onClick={() => onBrowserCancel()} style={{ marginTop: 8 }}>
+                Cancel
+              </Button>
+            )}
             <p style={{ margin: '14px 0 12px', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', textAlign: 'center' }}>
               Opens your browser to sign in or create an account. The app never sees your password.
               Or use email and password.
