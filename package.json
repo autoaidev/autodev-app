@@ -1,6 +1,6 @@
 {
   "name": "autodev-app",
-  "version": "0.3.160",
+  "version": "0.3.161",
   "//": "private: this dir builds the DESKTOP APP, it is not the npm package. Publishing it would ship a package with no out/ (gitignored, so `main` points at nothing), no bin, and electron only as a devDependency — it installs fine and does nothing. The published `autodev-app` package is npm/ — a launcher that fetches the release artifact.",
   "private": true,
   "autodevCliMinVersion": "1.4.31",
@@ -44,7 +44,7 @@
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "autodev-cli": "1.10.15",
+    "autodev-cli": "1.10.16",
     "c8": "^12.0.0",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
