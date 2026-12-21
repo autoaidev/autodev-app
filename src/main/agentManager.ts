@@ -6,6 +6,7 @@ import { join, basename, dirname, resolve, sep, delimiter as pathDelimiter } fro
 import { homedir, userInfo } from 'os'
 import { app } from 'electron'
 import { resolveCliJs, nodeRunner } from './cli'
+import { collectSecrets, runSecretMcpAdd, scrubSecrets, serverCarriesSecrets } from './mcpSecretApply'
 import { killTree } from './killTree'
 import { reapGrokLeader } from './leaderStop'
 import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
@@ -2305,11 +2306,27 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
+   * Add a server whose spec carries a secret (remote headers, stdio env, or a
+   * token in the url/args). The secret is not placed on the CLI command line.
+   */
+  private async applyMcpAddOffArgv(path: string, name: string, server: McpJsonEntry): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
+    const cliJs = resolveCliJs()
+    if (!cliJs) return { ok: false, error: 'autodev CLI not found' }
+    const { cmd, baseEnv } = nodeRunner()
+    const secrets = collectSecrets(server)
+    const applied = await runSecretMcpAdd({ cmd, baseEnv, cliJs, workspace: path, name, server })
+    if (!applied.ok) return { ok: false, error: scrubSecrets(applied.error, secrets) }
+    return { ok: true, stdout: applied.stdout }
+  }
+
+  /**
    * Apply one MCP mutation to a workspace THROUGH the CLI. `add` builds the argv
-   * from a server spec (stdio via --command/--arg/--env, remote via --url/--header
-   * /--sse); enable/disable/remove are name-only. Dash-prefixed --arg/--env/--header
-   * values MUST use the `--flag=value` single-token form (execFile passes argv with
-   * no shell, so `--arg -y` would be mis-parsed by commander as an option).
+   * from a server spec (stdio via --command/--arg, remote via --url/--sse).
+   * Header and env values are never argv — they ride in a 0600 temp file the
+   * CLI saver reads (see mcpSecretApply). enable/disable/remove are name-only.
+   * Dash-prefixed --arg values use the `--arg=value` single-token form (execFile
+   * passes argv with no shell, so `--arg -y` would be mis-parsed as an option).
+   * Error text is scrubbed before it can reach the renderer.
    */
   async mcpApply(opts: {
     path: string
@@ -2320,20 +2337,20 @@ export class AgentManager extends EventEmitter {
     const { path, op, name, server } = opts
     if (!path) return { ok: false, error: 'No workspace path' }
     if (!name) return { ok: false, error: 'No server name' }
+    const secrets = collectSecrets(server)
     let args: string[]
     if (op === 'add') {
       const s = server ?? {}
-      args = ['mcp', 'add', name, path]
       const url = typeof s.url === 'string' ? s.url.trim() : ''
+      if (!url && !s.command) return { ok: false, error: `Server "${name}" has no command or url` }
+      if (serverCarriesSecrets(s)) return this.applyMcpAddOffArgv(path, name, s)
+      args = ['mcp', 'add', name, path]
       if (url) {
         args.push('--url', url)
-        for (const [k, v] of Object.entries(s.headers ?? {})) args.push(`--header=${k}=${v}`)
         if (s.type === 'sse') args.push('--sse')
       } else {
-        if (!s.command) return { ok: false, error: `Server "${name}" has no command or url` }
-        args.push('--command', s.command)
+        args.push('--command', s.command as string)
         for (const a of s.args ?? []) args.push(`--arg=${a}`)
-        for (const [k, v] of Object.entries(s.env ?? {})) args.push(`--env=${k}=${v}`)
       }
     } else if (op === 'remove') {
       args = ['mcp', 'remove', name, path]
@@ -2341,8 +2358,8 @@ export class AgentManager extends EventEmitter {
       args = ['mcp', op, name, path]
     }
     const r = await this.runCli(args, path)
-    if (r.code !== 0) return { ok: false, error: (r.stderr || r.stdout || `mcp ${op} failed`).trim() }
-    return { ok: true, stdout: (r.stdout || '').trim() }
+    if (r.code !== 0) return { ok: false, error: scrubSecrets((r.stderr || r.stdout || `mcp ${op} failed`).trim(), secrets) }
+    return { ok: true, stdout: scrubSecrets((r.stdout || '').trim(), secrets) }
   }
 
   // --- Per-agent trace export (TraceX) -------------------------------------

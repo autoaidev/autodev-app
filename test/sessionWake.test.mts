@@ -192,13 +192,19 @@ test('off that fails says so, is shown as not known to be off, and is done at a 
   const dir = folder()
   claude({ [dir]: { mcpServers: {} } })
   await W.turnOn(deps(dir), T)
-  fs.chmodSync(CLAUDE, 0)
+  const savedClaude = fs.readFileSync(CLAUDE)
+  // mode 000 does not stop root from reading. A directory is unreadable as a file for every uid.
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0
+  if (asRoot) { fs.rmSync(CLAUDE); fs.mkdirSync(CLAUDE) } else fs.chmodSync(CLAUDE, 0)
   try {
     assert.throws(() => off(dir), /can’t be read/)
     assert.match(W.wakeHere(dir).broken, /can’t be read/)
     assert.equal(json(RECORD).on[0].off, true)
     assert.equal(W.retryTurnOff(() => true).length, 1, 'still not')
-  } finally { fs.chmodSync(CLAUDE, 0o600) }
+  } finally {
+    fs.rmSync(CLAUDE, { recursive: true, force: true })
+    fs.writeFileSync(CLAUDE, savedClaude, { mode: 0o600 })
+  }
   // Moved away, not a repository any more, the character forgotten: the record knows where.
   fs.rmSync(dir, { recursive: true })
   assert.deepEqual(W.retryTurnOff(() => true), [])

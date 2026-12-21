@@ -783,6 +783,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const r = await officeService.connect(base, email, password)
     if (!('error' in r)) setPassword('')
   }, [base, email, password])
+  const [browserBusy, setBrowserBusy] = useState(false)
+  const connectBrowser = useCallback(async () => {
+    setBrowserBusy(true)
+    try {
+      await officeService.connectOAuth(base.trim() || 'https://app.pixeloffice.org')
+    } finally {
+      setBrowserBusy(false)
+    }
+  }, [base])
+  const cancelBrowser = useCallback(() => { void window.api.oauthCancel() }, [])
 
   // Rail error-box actions. Retry re-fetches the list; Reconnect re-auths in place when
   // live terminals exist (keeping them running) and only drops to login otherwise — both
@@ -1287,6 +1297,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         onEmail={setEmail}
         onPassword={setPassword}
         onSubmit={() => void connect()}
+        onBrowserConnect={() => void connectBrowser()}
+        onBrowserCancel={cancelBrowser}
+        browserBusy={browserBusy}
         loading={office.loading}
         error={office.authError}
         basePlaceholder={office.baseUrlPlaceholder && office.baseUrlPlaceholder !== 'https://…' ? office.baseUrlPlaceholder : undefined}
@@ -1440,6 +1453,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               <Icon name="refresh" size={13} />
             </IconButton>
           </div>
+          {office.sessionNotice && (
+            <div role="status" style={{ marginTop: 8, fontSize: 'var(--fs-desc)', color: 'var(--tx-2)', lineHeight: 1.45 }}>
+              {office.sessionNotice}
+            </div>
+          )}
           <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
             <div
               style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-desc)', color: 'var(--tx-5)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}

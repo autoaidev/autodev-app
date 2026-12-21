@@ -115,7 +115,11 @@ test('main refuses the ordinary operate for it (by id), and only it', async () =
 test('Operate in a default folder: a new conversation when it is separate or in use, else the last one; a loop is refused', async () => {
   const home = testDir('own-session-op-')
   const prev = process.env.HOME
+  const prevCli = process.env.AUTODEV_CLI_JS
   process.env.HOME = home
+  // Loop operate resolves the bundled CLI before it can refuse a joined conversation.
+  // The devDependency is enough; a sibling autodev-cli checkout is not required.
+  process.env.AUTODEV_CLI_JS = join(process.cwd(), 'node_modules', 'autodev-cli', 'bin', 'autodev.js')
   try {
     const { PixelOfficeClient, LOOP_WOULD_JOIN } = await importBundled('src/main/pixelOffice.ts')
     const c = new PixelOfficeClient() as any
@@ -150,7 +154,11 @@ test('Operate in a default folder: a new conversation when it is separate or in 
     setCharacterFolder('team', { id: '9', slug: 'dev' }, mine, { mode: 'loop' })
     assert.equal((await cmd('grok-acp', { loopWouldJoin: joins(true) })).error, LOOP_WOULD_JOIN)
     assert.equal(asked.at(-1), 'grok-acp')
-  } finally { process.env.HOME = prev }
+  } finally {
+    process.env.HOME = prev
+    if (prevCli === undefined) delete process.env.AUTODEV_CLI_JS
+    else process.env.AUTODEV_CLI_JS = prevCli
+  }
 })
 
 async function registry(api: Record<string, unknown>): Promise<{ reg: any; calls: string[] }> {

@@ -7,8 +7,9 @@ import type { McpCatalogServer, McpListEntry } from '@renderer/lib/mcp'
  * server (permanent, provenance-aware agent memory). Mirrors CreativeAppsSection:
  * everything routes through the bundled CLI (the single source of truth). The
  * server URL + auth metadata come from the CLI catalog entry (window.api.mcpCatalog,
- * kind:'remote'); enabling writes the remote server via window.api.mcpApply (→
- * `autodev mcp add syntheticmem --url … --header=…`, propagated to every provider).
+ * kind:'remote'); enabling writes the remote server via window.api.mcpApply.
+ * Main runs the CLI saver so a bearer is not placed on the command line, and
+ * the CLI propagates the server to every provider.
  * This component never hand-writes .mcp.json and never embeds the server URL.
  *
  * ONE-CLICK PERMANENT MEMORY (office characters): when this editor is scoped to an
@@ -22,6 +23,18 @@ import type { McpCatalogServer, McpListEntry } from '@renderer/lib/mcp'
  */
 
 const SYNTHETICMEM_ID = 'syntheticmem'
+
+/** Keep a memory MCP URL only when it cannot be downgraded off https (loopback http is the dev exception). */
+function secureMemoryUrl(mcpUrl: string | undefined, fallback: string): string {
+  if (!mcpUrl) return fallback
+  try {
+    const u = new URL(mcpUrl)
+    if (u.username || u.password) return fallback
+    if (u.protocol === 'https:') return u.toString()
+    if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) return u.toString()
+  } catch { /* not a URL */ }
+  return fallback
+}
 
 const sectionLabel: React.CSSProperties = {
   fontFamily: 'var(--font-sans)',
@@ -75,6 +88,7 @@ export function SyntheticMemSection({
   const [busy, setBusy] = React.useState(false)
   const [demoBusy, setDemoBusy] = React.useState(false)
   const [permBusy, setPermBusy] = React.useState(false)
+  const [oauthBusy, setOauthBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
 
@@ -85,9 +99,37 @@ export function SyntheticMemSection({
   const url = typeof entry.server.url === 'string' ? entry.server.url : ''
   const header = auth?.header || 'Authorization'
   const registerUrl = auth?.registerUrl || 'https://syntheticmem.com/app'
-  const anyBusy = busy || demoBusy || permBusy
+  const formBusy = busy || demoBusy || permBusy
+  const anyBusy = formBusy || oauthBusy
 
-  const enable = async (useKey: string, mode: EnableMode): Promise<void> => {
+  // One-click SyntheticMem OAuth. Main wires the bearer; this only hears the agent name.
+  const connectBrowser = async (): Promise<void> => {
+    setOauthBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      let issuer = 'https://syntheticmem.com'
+      try { issuer = new URL(url).origin } catch { /* catalog URL missing — public host */ }
+      const r = await window.api.syntheticMemOAuth(issuer, agentPath)
+      if (!r || !('ok' in r) || !r.ok) {
+        setError(('error' in (r ?? {})) ? (r as { error?: string }).error || 'Could not connect SyntheticMem.' : 'Could not connect SyntheticMem.')
+        return
+      }
+      const who = r.agentName?.trim()
+      setNotice(who
+        ? `Connected ${who} — permanent memory is synced to every provider.`
+        : 'Permanent memory enabled — synced to every provider.')
+      onMcpChanged()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not connect SyntheticMem.')
+    } finally {
+      setOauthBusy(false)
+    }
+  }
+
+  const cancelBrowser = (): void => { void window.api.oauthCancel() }
+
+  const enable = async (useKey: string, mode: EnableMode, mcpUrl?: string): Promise<void> => {
     const k = useKey.trim()
     if (!k) {
       setError('Paste an agt_ key, or enable permanent / demo memory.')
@@ -97,7 +139,8 @@ export function SyntheticMemSection({
     setError(null)
     setNotice(null)
     try {
-      const server = { type: 'http' as const, url, headers: { [header]: `Bearer ${k}` } }
+      const wired = secureMemoryUrl(mcpUrl, url)
+      const server = { type: 'http' as const, url: wired, headers: { [header]: `Bearer ${k}` } }
       const r = await window.api.mcpApply({ path: agentPath, op: 'add', name: SYNTHETICMEM_ID, server })
       if (!r.ok) {
         setError(r.error || 'Failed to enable SyntheticMem')
@@ -123,13 +166,14 @@ export function SyntheticMemSection({
     setError(null)
     setNotice(null)
     try {
-      const r = await window.api.mcpApply({ path: agentPath, op: 'remove', name: SYNTHETICMEM_ID })
-      if (!r.ok) {
-        setError(r.error || 'Failed to remove SyntheticMem')
+      const r = await window.api.syntheticMemRemove(agentPath)
+      if (!r || !('ok' in r) || !r.ok) {
+        const message = r && 'error' in r ? r.error : ''
+        setError(message || 'Failed to remove SyntheticMem')
         return
       }
       setKey('')
-      setNotice('SyntheticMem removed.')
+      setNotice(r.warning ? `SyntheticMem removed. ${r.warning}` : 'SyntheticMem removed.')
       onMcpChanged()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to remove SyntheticMem')
@@ -271,6 +315,14 @@ export function SyntheticMemSection({
           ) : canMintPermanent ? (
             // Office character — the PRIMARY action is the one-click permanent mint.
             <>
+              <Button variant="secondary" size="sm" onClick={() => void connectBrowser()} disabled={anyBusy}>
+                {oauthBusy ? 'Waiting for the browser…' : 'Connect in browser'}
+              </Button>
+              {oauthBusy && (
+                <Button variant="secondary" size="sm" onClick={cancelBrowser} disabled={formBusy}>
+                  Cancel
+                </Button>
+              )}
               <Button variant="primary" size="sm" onClick={() => void enablePermanent()} disabled={anyBusy}>
                 <Icon name="sparkle" size={12} />
                 {permBusy ? 'Enabling…' : 'Enable permanent memory'}
@@ -285,7 +337,15 @@ export function SyntheticMemSection({
           ) : (
             // Local agent — no office to mint against: paste a key or grab a demo key.
             <>
-              <Button variant="primary" size="sm" onClick={() => void enable(key, 'key')} disabled={anyBusy}>
+              <Button variant="primary" size="sm" onClick={() => void connectBrowser()} disabled={anyBusy}>
+                {oauthBusy ? 'Waiting for the browser…' : 'Connect in browser'}
+              </Button>
+              {oauthBusy && (
+                <Button variant="secondary" size="sm" onClick={cancelBrowser} disabled={formBusy}>
+                  Cancel
+                </Button>
+              )}
+              <Button variant="secondary" size="sm" onClick={() => void enable(key, 'key')} disabled={anyBusy || !key.trim()}>
                 <Icon name="sparkle" size={12} />
                 {busy ? 'Enabling…' : 'Enable with my key'}
               </Button>

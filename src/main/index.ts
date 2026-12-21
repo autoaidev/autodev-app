@@ -29,7 +29,10 @@ import {
   isWindows
 } from './shellIntegration'
 import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
-import { homedir } from 'os'
+import { homedir, hostname } from 'os'
+import { cancelDesktopOAuth, runDesktopOAuth } from './oauthFlow'
+import { sanitizeDeviceName } from './oauthPkce'
+import { connectSyntheticMem, removeSyntheticMem } from './syntheticMemConnect'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
 import { detectRunningAgents, agentStillIn, agentProcessesNow, batchScan, type RunningAgent } from './runningAgents'
@@ -213,6 +216,14 @@ function deliverOpenFolder(p: string): void {
  * custom protocol handlers) are a known local-file / code-execution vector — and
  * some of these URLs are built from remote pixel-office data (e.g. office.slug).
  */
+/** OAuth authorize URL — https, or http only when the flow already constrained it to loopback. */
+async function openAuthorizeUrl(url: string): Promise<void> {
+  const u = new URL(url)
+  const loopback = u.protocol === 'http:' && u.hostname === '127.0.0.1'
+  if (u.protocol !== 'https:' && !loopback) throw new Error('Refusing to open a non-http sign-in URL.')
+  await shell.openExternal(url)
+}
+
 function openExternalSafe(url: string): void {
   try {
     const p = new URL(url).protocol
@@ -1008,6 +1019,40 @@ ipcMain.handle('pty:kill', (_e, id: string) => { ptys.kill(id); ownSessionEnded(
 // --- Remote pixel-office: connect + list + operate agents -------------------
 // After a fresh login / token re-verify, immediately refresh office presence so
 // the Agents list reflects online characters without waiting for the 8s poll.
+ipcMain.handle('office:oauth', async (_e, baseUrl: string) => {
+  // One-click connect: system browser, PKCE, personal API token (pat_…).
+  if (office.hasPendingPurge()) {
+    if (moveInFlight || officeOpsInFlight > 0) return { error: 'Finishing the previous sign-out — wait for the workspace folder change to finish, then sign in again.' }
+    try { office.stripDeferredKeys() } catch { /* best effort */ }
+  }
+  const grant = await runDesktopOAuth({
+    issuer: String(baseUrl ?? ''),
+    scope: 'account',
+    deviceName: sanitizeDeviceName(hostname()),
+    openBrowser: (url) => openAuthorizeUrl(url)
+  })
+  if ('error' in grant) return grant
+  if (grant.scope !== 'account') return { error: 'The office did not return an account connection.' }
+  const r = await office.adoptAccountToken(grant)
+  if ((r as { ok?: boolean }).ok) { startOfficePolling(); void refreshOfficePresence() }
+  return r
+})
+ipcMain.handle('oauth:cancel', () => ({ ok: cancelDesktopOAuth() }))
+ipcMain.handle('syntheticmem:oauth', async (_e, issuer?: string, agentPath?: string) => {
+  // The bearer is wired here. The renderer only learns whether it worked and the
+  // memory agent's name — never the token.
+  return connectSyntheticMem({
+    issuer: String(issuer ?? 'https://syntheticmem.com'),
+    agentPath: String(agentPath ?? ''),
+    deviceName: sanitizeDeviceName(hostname()),
+    openBrowser: (url) => openAuthorizeUrl(url),
+    mcpApply: (opts) => manager.mcpApply(opts),
+    mcpCatalog: () => manager.mcpCatalog()
+  })
+})
+ipcMain.handle('syntheticmem:remove', async (_e, agentPath?: string) => {
+  return removeSyntheticMem(String(agentPath ?? ''), (opts) => manager.mcpApply(opts))
+})
 ipcMain.handle('office:login', async (_e, baseUrl: string, email: string, password: string) => {
   // A previous sign-out still owes clean-up: the OLD account's keys must be gone
   // before this login provisions anything (folder purge skipped — the user is back).
@@ -1068,20 +1113,26 @@ function reportSignOutNotes(): string[] {
   }
   return notes
 }
-ipcMain.handle('office:logout', () => {
+ipcMain.handle('office:logout', async () => {
   ownSessionReporter.stop()
   hostedOffices.clear() // signed out → this app hosts nothing any more
+  // Revoke the personal token while we still hold it. A cookie session has nothing
+  // to revoke. Failure does not keep the local sign-in — the user asked to leave.
+  let revokeError: string | null = null
+  try { revokeError = await office.revokePersonalToken() } catch (e) { revokeError = String((e as Error)?.message ?? e) }
+  const revokeNote = revokeError ? `Signed out here, but the server did not revoke the personal token: ${revokeError}` : ''
   try {
     if (moveInFlight || officeOpsInFlight > 0) {
       const roots = ws.cleanupWorkspaceRoots()
       // Persists the owed purge (userData/logout-pending.json) — it runs when the
       // move / office ops end, or after startup recovery if the app quits first.
       office.logout({ deferDir: (d) => roots.some((r) => ws.isSameOrInside(d, r)), purge: false })
-      return { ok: true as const, deferred: true as const }
+      return revokeNote ? { ok: true as const, deferred: true as const, notes: [revokeNote] } : { ok: true as const, deferred: true as const }
     }
     office.logout()
     clearDiskUsageCache()
     const notes = reportSignOutNotes()
+    if (revokeNote) notes.unshift(revokeNote)
     return notes.length ? { ok: true as const, notes } : true
   } catch (e) { return { error: `Signed out, but cleaning up local office keys failed — ${String((e as Error)?.message ?? e)}` } }
 })

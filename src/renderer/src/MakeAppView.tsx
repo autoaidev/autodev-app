@@ -6,7 +6,7 @@ import { useOfficeSelection, useLocalOffices, NEW_OFFICE } from './composables/u
 import { InfoTip, Button, Pill, Icon, LeaderBadge } from '@renderer/ui'
 import { useAppActions } from '@renderer/services/appActions'
 import { useCliStatus } from '@renderer/services/cliStatus'
-import { useAgents } from '@renderer/services/agentStore'
+import { useAgents, useAgentsLoaded } from '@renderer/services/agentStore'
 import { FreeSpaceText, ChangeFolderLink } from './components/office/OfficeTargetLine'
 import { samePath, joinPath, spaceWarning, spaceLevel, spaceColor, isWorkspaceFolderError, localizeHint, type OfficeTarget, type DiskSpace } from '@renderer/lib/workspace'
 import { PROVIDER_GROUPS, modelKeyFor, useModelCatalog, modelsForFamily, slugify, providerAuthFor, fetchDefaultModels, defaultModelFor } from '@renderer/lib/providers'
@@ -90,6 +90,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // from the local agentStore, so they exist with or without a pixel-office session.
   const localOffices = useLocalOffices()
   const fleet = useAgents()
+  const fleetLoaded = useAgentsLoaded()
   const hasLocalAgents = fleet.length > 0
   // The whole spawn funnel needs the AutoDev runner; read the shared status so we
   // can block Generate/Spawn before they silently no-op instead of after.
@@ -164,18 +165,20 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // user proceed WITHOUT a Pixel Office. `localOnly` bypasses the sign-in gate and
   // forces the local roster path; office-backed generation still requires sign-in.
   const [localOnly, setLocalOnly] = useState(false)
+  // The "Sign in to a Pixel Office" link sets this so the full-screen form opens
+  // even when local agents already exist. It is not inferred from the fleet.
+  const [signInRequested, setSignInRequested] = useState(false)
   // A3: once, when local agents already exist and we're not connected, default to
   // the local path instead of forcing the full-screen sign-in. `autoLocaled` gates
-  // it to a single flip so the "Sign in to a Pixel Office" link (which sets
-  // localOnly=false) still reopens the sign-in form.
+  // it to a single flip. A requested sign-in is left alone.
   const [autoLocaled, setAutoLocaled] = useState(false)
   useEffect(() => {
-    if (!autoLocaled && !connected && hasLocalAgents) {
+    if (!autoLocaled && !connected && hasLocalAgents && !signInRequested) {
       setLocalOnly(true)
       officeSel.setUseOffice(false)
       setAutoLocaled(true)
     }
-  }, [autoLocaled, connected, hasLocalAgents, officeSel])
+  }, [autoLocaled, connected, hasLocalAgents, officeSel, signInRequested])
   // Office generation only happens when actually connected AND opted-in; in
   // local-only mode this is false so `make` takes the local default-roster path.
   const officeMode = connected && useOffice
@@ -355,6 +358,25 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     const st = (await window.api.officeStatus()) as { base: string }
     if (st.base) setBase(st.base)
   }, [base, email, password, officeSel])
+  const [browserBusy, setBrowserBusy] = useState(false)
+  const [oauthNotice, setOauthNotice] = useState('')
+  const connectBrowser = useCallback(async () => {
+    setBrowserBusy(true); setErr(''); setOauthNotice('')
+    try {
+      const r = (await window.api.officeOAuth(base.trim() || 'https://app.pixeloffice.org')) as { ok?: boolean; error?: string; notice?: string }
+      if (r?.error) { setErr(r.error); return }
+      if (r?.notice) setOauthNotice(r.notice)
+      setPassword(''); officeSel.setConnected(true)
+      const st = (await window.api.officeStatus()) as { base: string; notice?: string }
+      if (st.base) setBase(st.base)
+      if (st.notice) setOauthNotice(st.notice)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not connect in the browser.')
+    } finally {
+      setBrowserBusy(false)
+    }
+  }, [base, officeSel])
+  const cancelBrowser = useCallback(() => { void window.api.oauthCancel() }, [])
 
   // Fold an ensure-leader reply into the roster: mark the leader row, and append a
   // newly created dedicated Lead so it gets spawned with the rest of the team.
@@ -647,11 +669,13 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // ── not connected (and not local-only): login form with an escape hatch ──
   // R: removed the DEAD-END. Signing in unlocks AI team-generation + shared
   // offices, but a user who only wants LOCAL agents can proceed without it.
-  // A3: never force this full-screen gate when local agents already exist — those
-  // users land straight on the local path (the office step becomes optional-inline
-  // via the banner + OfficeSelector below). The `autoLocaled` effect flips
-  // `localOnly` for that case, and the sign-in link can still reopen this form.
-  if (!connected && !localOnly && !hasLocalAgents) {
+  // Keep the hasLocalAgents guard on this render (not only in an effect) so a
+  // user who already has local agents never sees the full-screen gate, including
+  // the frame before `autoLocaled` flips. Wait until the fleet has loaded so an
+  // empty first snapshot is not treated as "no agents". "Sign in to a Pixel
+  // Office" sets signInRequested and opens this form on purpose.
+  const showSignInGate = !connected && !localOnly && (signInRequested || (fleetLoaded && !hasLocalAgents))
+  if (showSignInGate) {
     return (
       <SignInForm
         title="Make app"
@@ -663,6 +687,9 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
         onEmail={setEmail}
         onPassword={setPassword}
         onSubmit={() => void connect()}
+        onBrowserConnect={() => void connectBrowser()}
+        onBrowserCancel={cancelBrowser}
+        browserBusy={browserBusy}
         loading={busy}
         error={err}
         width={340}
@@ -670,7 +697,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
           <Button
             variant="secondary"
             block
-            onClick={() => { setLocalOnly(true); officeSel.setUseOffice(false); setErr('') }}
+            onClick={() => { setSignInRequested(false); setLocalOnly(true); officeSel.setUseOffice(false); setErr('') }}
           >
             Continue without an office (local agents only) →
           </Button>
@@ -719,6 +746,9 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
         <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-page-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>
           <Icon name="sparkle" size={17} color="var(--accent)" />Make app
         </h2>
+        {oauthNotice && (
+          <div role="status" style={{ margin: '0 0 10px', fontSize: 'var(--fs-desc)', color: 'var(--tx-2)', lineHeight: 1.45 }}>{oauthNotice}</div>
+        )}
         <p style={{ margin: '0 0 14px', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>
           Describe your app, generate a team, tweak each agent&rsquo;s name and model, then spawn them locally or open the office.
         </p>
@@ -1072,7 +1102,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
             {!connected && (
               <div style={{ padding: '10px 12px', background: 'var(--bg-panel)', border: '1px solid var(--bd-card)', borderRadius: 'var(--r-card)', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
                 <strong style={{ color: 'var(--tx-2)' }}>Local agents only.</strong> Not connected to a Pixel Office — a generic default team is used (AI team-generation is office-backed).{' '}
-                <a href="#" onClick={(e) => { e.preventDefault(); setLocalOnly(false) }} style={{ color: 'var(--accent)' }}>Sign in to a Pixel Office</a> for an AI-generated team and shared offices.
+                <a href="#" onClick={(e) => { e.preventDefault(); setSignInRequested(true); setLocalOnly(false) }} style={{ color: 'var(--accent)' }}>Sign in to a Pixel Office</a> for an AI-generated team and shared offices.
               </div>
             )}
 
