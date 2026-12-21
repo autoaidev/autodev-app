@@ -446,6 +446,13 @@ const api = {
   onPtyExit: (cb: (d: { id: string; exitCode: number }) => void) => sub('pty:exit', cb),
   // Remote pixel-office — connect + list + operate agents
   officeLogin: (baseUrl: string, email: string, password: string) => ipcRenderer.invoke('office:login', baseUrl, email, password),
+  /** One-click Pixel Office connect (OAuth PKCE, scope account → pat_…). */
+  officeOAuth: (baseUrl: string): Promise<{ ok: true; user: unknown } | { error: string }> =>
+    ipcRenderer.invoke('office:oauth', baseUrl),
+  /** One-click SyntheticMem connect (OAuth PKCE, scope memory). The token is the MCP bearer. */
+  syntheticMemOAuth: (issuer?: string): Promise<
+    { ok: true; access_token: string; token_type: 'Bearer'; user?: { name: string }; api_url?: string; mcp_url?: string } | { error: string }
+  > => ipcRenderer.invoke('syntheticmem:oauth', issuer),
   officeAutoConnect: () => ipcRenderer.invoke('office:autoConnect'),
   officeStatus: () => ipcRenderer.invoke('office:status'),
   // Reachability probe for a candidate Server URL (Test connection) — no

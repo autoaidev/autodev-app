@@ -783,6 +783,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const r = await officeService.connect(base, email, password)
     if (!('error' in r)) setPassword('')
   }, [base, email, password])
+  const [browserBusy, setBrowserBusy] = useState(false)
+  const connectBrowser = useCallback(async () => {
+    setBrowserBusy(true)
+    try {
+      await officeService.connectOAuth(base.trim() || 'https://app.pixeloffice.org')
+    } finally {
+      setBrowserBusy(false)
+    }
+  }, [base])
 
   // Rail error-box actions. Retry re-fetches the list; Reconnect re-auths in place when
   // live terminals exist (keeping them running) and only drops to login otherwise — both
@@ -1287,6 +1296,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         onEmail={setEmail}
         onPassword={setPassword}
         onSubmit={() => void connect()}
+        onBrowserConnect={() => void connectBrowser()}
+        browserBusy={browserBusy}
         loading={office.loading}
         error={office.authError}
         basePlaceholder={office.baseUrlPlaceholder && office.baseUrlPlaceholder !== 'https://…' ? office.baseUrlPlaceholder : undefined}

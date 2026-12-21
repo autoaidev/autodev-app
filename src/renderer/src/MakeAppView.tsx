@@ -355,6 +355,21 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     const st = (await window.api.officeStatus()) as { base: string }
     if (st.base) setBase(st.base)
   }, [base, email, password, officeSel])
+  const [browserBusy, setBrowserBusy] = useState(false)
+  const connectBrowser = useCallback(async () => {
+    setBrowserBusy(true); setErr('')
+    try {
+      const r = (await window.api.officeOAuth(base.trim() || 'https://app.pixeloffice.org')) as { ok?: boolean; error?: string }
+      if (r?.error) { setErr(r.error); return }
+      setPassword(''); officeSel.setConnected(true)
+      const st = (await window.api.officeStatus()) as { base: string }
+      if (st.base) setBase(st.base)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not connect in the browser.')
+    } finally {
+      setBrowserBusy(false)
+    }
+  }, [base, officeSel])
 
   // Fold an ensure-leader reply into the roster: mark the leader row, and append a
   // newly created dedicated Lead so it gets spawned with the rest of the team.
@@ -650,8 +665,9 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // A3: never force this full-screen gate when local agents already exist — those
   // users land straight on the local path (the office step becomes optional-inline
   // via the banner + OfficeSelector below). The `autoLocaled` effect flips
-  // `localOnly` for that case, and the sign-in link can still reopen this form.
-  if (!connected && !localOnly && !hasLocalAgents) {
+  // `localOnly` for that case. "Sign in to a Pixel Office" sets localOnly false
+  // and this form opens again, including Connect in browser.
+  if (!connected && !localOnly) {
     return (
       <SignInForm
         title="Make app"
@@ -663,6 +679,8 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
         onEmail={setEmail}
         onPassword={setPassword}
         onSubmit={() => void connect()}
+        onBrowserConnect={() => void connectBrowser()}
+        browserBusy={browserBusy}
         loading={busy}
         error={err}
         width={340}

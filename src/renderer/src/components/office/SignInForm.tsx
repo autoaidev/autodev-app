@@ -35,6 +35,9 @@ export interface SignInFormProps {
   onEmail: (v: string) => void
   onPassword: (v: string) => void
   onSubmit: () => void
+  /** One-click OAuth (system browser, PKCE). When set, it is the primary action. */
+  onBrowserConnect?: () => void
+  browserBusy?: boolean
   loading?: boolean
   error?: string
   submitLabel?: string
@@ -99,6 +102,8 @@ export function SignInForm({
   onEmail,
   onPassword,
   onSubmit,
+  onBrowserConnect,
+  browserBusy = false,
   loading = false,
   error,
   submitLabel = 'Connect',
@@ -289,6 +294,18 @@ export function SignInForm({
           </div>
         </label>
 
+        {onBrowserConnect && (
+          <>
+            <Button variant="cta" type="button" block disabled={loading || browserBusy} onClick={() => onBrowserConnect()} style={{ marginTop: 4 }}>
+              {browserBusy ? 'Waiting for the browser…' : 'Connect in browser'}
+            </Button>
+            <p style={{ margin: '14px 0 12px', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', textAlign: 'center' }}>
+              Opens your browser to sign in or create an account. The app never sees your password.
+              Or use email and password.
+            </p>
+          </>
+        )}
+
         {/* EMAIL */}
         <label style={{ display: 'block', marginBottom: 11 }}>
           <span style={fieldLabel}>EMAIL</span>
@@ -343,8 +360,8 @@ export function SignInForm({
             <span>{missing ?? error}</span>
           </div>
         )}
-        <Button variant="primary" type="submit" block disabled={loading} style={{ marginTop: 10 }}>
-          {loading ? connectingLabel : submitLabel}
+        <Button variant={onBrowserConnect ? 'secondary' : 'primary'} type="submit" block disabled={loading || browserBusy} style={{ marginTop: 10 }}>
+          {loading ? connectingLabel : onBrowserConnect ? 'Sign in with email' : submitLabel}
         </Button>
 
         {/* Built-in create-account line — never a dead click. Opens the typed server

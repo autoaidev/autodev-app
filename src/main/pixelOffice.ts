@@ -7,6 +7,7 @@ import { Jar } from './cookieJar'
 import { resolveCliJs, nodeRunner, ensureCliShim } from './cli'
 import { resolveBinOnPath } from './spawnEnv'
 import { isValidSessionId, safeSeg, safeMcpUrl, safeWsUrl, isSecureBaseUrl } from './officeSanitize'
+import { officeAuthHeaders, type AccountGrant } from './oauthPkce'
 import { humanizeFetchError } from './netError'
 import { machineHereOf, machineSelf, type MachineHere } from './machineIdentity'
 // NOTE: appSettings imports DEFAULT_OFFICE_BASE from this module; the dependency
@@ -280,7 +281,15 @@ export interface KeyUsage {
   unlimited?: boolean
 }
 
-interface Persisted { baseUrl: string; email: string; cookies: [string, string][] }
+interface Persisted {
+  baseUrl: string
+  email: string
+  cookies: [string, string][]
+  /** Personal API token from one-click OAuth (scope account). Bearer, not a cookie. */
+  pat?: string
+  userName?: string
+  wsUrl?: string
+}
 
 export const DEFAULT_OFFICE_BASE = 'https://app.pixeloffice.org'
 
@@ -677,6 +686,11 @@ export class PixelOfficeClient {
       async () => rosterArray(await this.getJson(`/api/offices/${encodeURIComponent(officeSlug)}/agents`)), maxAgeMs)
   }
   private _email = ''
+  /** Personal API token (`pat_…`) from OAuth scope=account. When set, admin calls
+   *  send Authorization: Bearer and never the session cookie or CSRF header. */
+  private _pat = ''
+  private _userName = ''
+  private _wsUrl = ''
   private readonly _cfg = join(app.getPath('userData'), 'pixel-office.json')
   /**
    * Credential persistence (round-3 item 4). A rotated session/XSRF cookie is
@@ -857,7 +871,12 @@ export class PixelOfficeClient {
     if (!this._authed || !this.base) return null
     try {
       const cookies = this.jar.dump()
-      const payload = JSON.stringify({ baseUrl: this.base, email: this._email, cookies })
+      const payload = JSON.stringify({
+        baseUrl: this.base,
+        email: this._email,
+        cookies,
+        ...(this._pat ? { pat: this._pat, userName: this._userName, wsUrl: this._wsUrl } : {})
+      })
       let toWrite: string
       try {
         if (safeStorage.isEncryptionAvailable()) {
@@ -871,15 +890,20 @@ export class PixelOfficeClient {
   }
 
   async login(baseUrl: string, email: string, password: string): Promise<{ ok: true; user: unknown } | { error: string }> {
-    this.base = baseUrl.replace(/\/+$/, '')
+    const base = String(baseUrl ?? '').replace(/\/+$/, '')
     // The Server URL is free-text. Refuse to POST the password + persist the
     // durable remember_web token over plain http (harvestable by any passive/MITM
     // observer on the LAN) — require https, tolerating http only for a loopback
-    // dev office. Fail BEFORE any credential leaves the machine.
-    if (!isSecureBaseUrl(this.base)) {
+    // dev office. Fail BEFORE touching the live session: assigning this.base first
+    // would send the current pat or cookie to that host on the next poll.
+    if (!isSecureBaseUrl(base)) {
       return { error: 'Server URL must use https:// (http is only allowed for localhost).' }
     }
+    this.base = base
     this.jar = new Jar()
+    this._pat = ''
+    this._userName = ''
+    this._wsUrl = ''
     this._authed = false
     this._email = email
     const ep = ++this._epoch
@@ -890,7 +914,9 @@ export class PixelOfficeClient {
       const r2 = await fetchT(`${this.base}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: this.jar.header() },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email, password }),
+        // A 307 would replay the password at Location. Refuse to follow it.
+        redirect: 'error'
       })
       if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
       this.jar.store(r2)
@@ -911,10 +937,13 @@ export class PixelOfficeClient {
   async autoConnect(): Promise<boolean> {
     removeStaleTemps(this._cfg) // a crash mid-write (launch) — the real file is intact
     const c = this.loadConfig()
-    if (!c?.baseUrl || !c.cookies?.length) { dbg('autoConnect: no stored token'); return false }
+    if (!c?.baseUrl) { dbg('autoConnect: no stored token'); return false }
     // Never replay a durable token over cleartext http (a legacy/tampered config
-    // could carry an insecure base) — that would leak the remember_web cookie.
+    // could carry an insecure base) — that would leak the remember_web cookie or the pat.
     if (!isSecureBaseUrl(c.baseUrl)) { dbg('autoConnect: insecure base rejected', c.baseUrl); return false }
+    if (c.pat) return this.autoConnectPat(c)
+    if (!c.cookies?.length) { dbg('autoConnect: no stored token'); return false }
+    this._pat = ''
     this.base = c.baseUrl
     this._email = c.email
     this.jar = new Jar()
@@ -933,6 +962,77 @@ export class PixelOfficeClient {
     } catch (e) { dbg('autoConnect error', e); return false }
   }
 
+  /** Restore a one-click personal token (`pat_…`) and confirm it still authenticates. */
+  private async autoConnectPat(c: Persisted): Promise<boolean> {
+    if (!c.pat || !/^pat_[A-Za-z0-9._-]{8,}$/.test(c.pat)) { dbg('autoConnect: pat rejected'); return false }
+    this.base = c.baseUrl
+    this._email = c.email
+    this._userName = c.userName ?? ''
+    this._wsUrl = c.wsUrl ?? ''
+    this._pat = c.pat
+    this.jar = new Jar()
+    const ep = ++this._epoch
+    try {
+      const r = await fetchRetry(`${this.base}/api/auth/me`, {
+        headers: officeAuthHeaders({ pat: this._pat, cookie: '', xsrf: '', write: false }),
+        redirect: 'error'
+      })
+      if (ep !== this._epoch) return false
+      const j = (await r.json().catch(() => ({}))) as { success?: boolean; data?: { user?: { email?: string; name?: string } } }
+      if (ep !== this._epoch) return false
+      this._authed = !!(r.ok && j.success)
+      if (this._authed) {
+        if (typeof j.data?.user?.email === 'string' && j.data.user.email) this._email = j.data.user.email
+        if (typeof j.data?.user?.name === 'string' && j.data.user.name) this._userName = j.data.user.name
+        this.saveToken()
+      } else this._pat = ''
+      dbg('autoConnect pat', this._authed ? 'ok' : `failed (${r.status})`)
+      return this._authed
+    } catch (e) {
+      dbg('autoConnect pat error', e)
+      if (ep === this._epoch) this._pat = ''
+      return false
+    }
+  }
+
+  /**
+   * Finish one-click OAuth (scope account). `access_token` is a personal API token
+   * (pat_…, named on the server "AutoDev desktop on <device name>"). Admin calls
+   * send it as Bearer. The sign-in is persisted only after /api/auth/me accepts it.
+   */
+  async adoptAccountToken(grant: AccountGrant): Promise<{ ok: true; user: unknown } | { error: string }> {
+    if (!isSecureBaseUrl(grant.api_url)) return { error: 'The office returned an API URL this app will not use.' }
+    this.base = grant.api_url.replace(/\/+$/, '')
+    this.jar = new Jar()
+    this._pat = grant.access_token
+    this._userName = grant.user.name
+    this._wsUrl = grant.ws_url
+    this._email = ''
+    this._authed = false
+    const ep = ++this._epoch
+    try {
+      const r = await fetchRetry(`${this.base}/api/auth/me`, {
+        headers: officeAuthHeaders({ pat: this._pat, cookie: '', xsrf: '', write: false }),
+        redirect: 'error'
+      })
+      if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
+      const j = (await r.json().catch(() => ({}))) as { success?: boolean; error?: string; data?: { user?: { email?: string; name?: string } } }
+      if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
+      if (!r.ok || !j.success) {
+        this._pat = ''
+        return { error: j.error || `The personal token was rejected (${r.status}).` }
+      }
+      if (typeof j.data?.user?.email === 'string') this._email = j.data.user.email
+      if (typeof j.data?.user?.name === 'string' && j.data.user.name) this._userName = j.data.user.name
+      this._authed = true
+      this.saveToken()
+      return { ok: true, user: j.data?.user }
+    } catch (e) {
+      if (ep === this._epoch) this._pat = ''
+      return { error: String((e as Error)?.message ?? e) }
+    }
+  }
+
   /**
    * Sign out. The AUTH part (token file, cookie jar, stripping office keys from
    * every provisioned dir) always runs immediately; `deferDir(dir)` = true keeps a
@@ -943,6 +1043,9 @@ export class PixelOfficeClient {
   logout(opts: { deferDir?: (dir: string) => boolean; purge?: boolean } = {}): void {
     this._epoch++
     this._authed = false
+    this._pat = ''
+    this._userName = ''
+    this._wsUrl = ''
     // A pending debounced cookie save — or an async write already in flight — must
     // never re-create the token file we are about to delete (clear() voids both;
     // _tokenSnapshot also refuses while signed out).
@@ -1077,6 +1180,9 @@ export class PixelOfficeClient {
     // A response to a request from an older session (signed out / switched since)
     // must not touch the current jar or re-save a token.
     if (ep !== this._epoch) return
+    // A personal token does not use the session jar. Absorbing Set-Cookie off a
+    // Bearer response would mix the next password-less call with a cookie session.
+    if (this._pat) return
     this.jar.store(r)
     if (this._authed && this.jar.header() !== before) this.saveTokenSoon()
   }
@@ -1092,6 +1198,20 @@ export class PixelOfficeClient {
   private async reauth(): Promise<boolean> {
     try {
       const ep = this._epoch
+      if (this._pat) {
+        if (!this.base) return false
+        const r = await fetchRetry(`${this.base}/api/auth/me`, {
+          headers: officeAuthHeaders({ pat: this._pat, cookie: '', xsrf: '', write: false }),
+          redirect: 'error'
+        })
+        if (ep !== this._epoch) return false
+        const j = (await r.json().catch(() => ({}))) as { success?: boolean }
+        const ok = !!(r.ok && j.success)
+        if (ep !== this._epoch) return false
+        if (ok) this._authed = true
+        else this._pat = ''
+        return ok
+      }
       if (!this.base || this.jar.size() === 0) return false // signed out — nothing to re-auth
       const before = this.jar.header()
       const r = await fetchRetry(`${this.base}/api/auth/me`, { headers: { Accept: 'application/json', Cookie: before } })
@@ -1159,8 +1279,16 @@ export class PixelOfficeClient {
   private async getJson(path: string): Promise<any> {
     const before = this.jar.header()
     const ep = this._epoch
-    const r = await fetchRetry(`${this.base}${path}`, { headers: { Accept: 'application/json', Cookie: before } })
-    if (r.status === 401) { if (ep === this._epoch) this._authed = false; throw new Error('Session expired — reconnect.') }
+    const r = await fetchRetry(`${this.base}${path}`, {
+      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: '', write: false }),
+      ...(this._pat ? { redirect: 'error' as const } : {})
+    })
+    if (r.status === 401) {
+      // Drop the in-memory personal token with the session. The file stays so
+      // autoConnect can try /api/auth/me again; a later call must not keep sending it.
+      if (ep === this._epoch) { this._authed = false; this._pat = '' }
+      throw new Error('Session expired — reconnect.')
+    }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
     this.absorbCookies(before, r, ep)
     return r.json()
@@ -1172,8 +1300,9 @@ export class PixelOfficeClient {
     const ep = this._epoch
     const r = await fetchT(`${this.base}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: before },
-      body: JSON.stringify(body)
+      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true, json: true }),
+      body: JSON.stringify(body),
+      ...(this._pat ? { redirect: 'error' as const } : {})
     })
     this.absorbCookies(before, r, ep)
     return r
@@ -1185,7 +1314,8 @@ export class PixelOfficeClient {
     const ep = this._epoch
     const r = await fetchT(`${this.base}${path}`, {
       method: 'DELETE',
-      headers: { Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: before }
+      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true }),
+      ...(this._pat ? { redirect: 'error' as const } : {})
     })
     this.absorbCookies(before, r, ep)
     return r
@@ -1197,8 +1327,9 @@ export class PixelOfficeClient {
     const ep = this._epoch
     const r = await fetchT(`${this.base}${path}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': this.jar.xsrf(), Cookie: before },
-      body: JSON.stringify(body)
+      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true, json: true }),
+      body: JSON.stringify(body),
+      ...(this._pat ? { redirect: 'error' as const } : {})
     })
     this.absorbCookies(before, r, ep)
     return r
@@ -1207,7 +1338,7 @@ export class PixelOfficeClient {
   /** PATCH mirror of postJson: same 419 (stale CSRF) + 401 (session) self-heal. */
   private async patchJson(path: string, body: unknown): Promise<any> {
     let r = await this.doPatch(path, body)
-    if (r.status === 419) {
+    if (!this._pat && r.status === 419) {
       try {
         const before = this.jar.header()
         const ep = this._epoch
@@ -1219,7 +1350,11 @@ export class PixelOfficeClient {
     if (r.status === 401) {
       if (await this.reauth()) r = await this.doPatch(path, body)
     }
-    if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
+    if (r.status === 401 || r.status === 419) {
+      this._authed = false
+      this._pat = ''
+      throw new Error('Session expired — reconnect.')
+    }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
     if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
@@ -1228,7 +1363,7 @@ export class PixelOfficeClient {
   /** DELETE mirror of postJson: same 419 (stale CSRF) + 401 (session) self-heal. */
   private async deleteJson(path: string): Promise<any> {
     let r = await this.doDelete(path)
-    if (r.status === 419) {
+    if (!this._pat && r.status === 419) {
       try {
         const before = this.jar.header()
         const ep = this._epoch
@@ -1240,7 +1375,11 @@ export class PixelOfficeClient {
     if (r.status === 401) {
       if (await this.reauth()) r = await this.doDelete(path)
     }
-    if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
+    if (r.status === 401 || r.status === 419) {
+      this._authed = false
+      this._pat = ''
+      throw new Error('Session expired — reconnect.')
+    }
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
     if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
@@ -1262,7 +1401,7 @@ export class PixelOfficeClient {
     // session. Silently GET a fresh CSRF token once and retry the POST — otherwise
     // Make-app / Connect-to-office / Generate-team dead-end on an opaque "419" with
     // no self-heal (e.g. after a durable-token re-auth rotated the session cookie).
-    if (r.status === 419) {
+    if (!this._pat && r.status === 419) {
       try {
         const before = this.jar.header()
         const ep = this._epoch
@@ -1279,7 +1418,11 @@ export class PixelOfficeClient {
     if (r.status === 401) {
       if (await this.reauth()) r = await this.doPost(path, body)
     }
-    if (r.status === 401 || r.status === 419) { this._authed = false; throw new Error('Session expired — reconnect.') }
+    if (r.status === 401 || r.status === 419) {
+      this._authed = false
+      this._pat = ''
+      throw new Error('Session expired — reconnect.')
+    }
     return r
   }
 

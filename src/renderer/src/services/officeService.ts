@@ -105,6 +105,7 @@ type Api = {
   officeStatus: () => Promise<{ connected: boolean; base?: string; email?: string }>
   officeAutoConnect: () => Promise<boolean>
   officeLogin: (base: string, email: string, password: string) => Promise<{ ok?: boolean; error?: string }>
+  officeOAuth?: (base: string) => Promise<{ ok?: boolean; error?: string }>
   officeLogout: () => Promise<unknown>
   officeAgents: (fresh?: boolean) => Promise<Array<RawOfficeAgent & { avatarSprite?: number }>>
   officeSprites?: (indices: number[]) => Promise<Record<number, string>>
@@ -662,6 +663,23 @@ export async function connect(
     return { error: r.error }
   }
   emit({ connected: true, base, email, authError: '' })
+  resolved = true
+  await loadAgents()
+  return { ok: true }
+}
+
+/** One-click browser sign-in (OAuth PKCE). On success the office session is a pat_ token. */
+export async function connectOAuth(base: string): Promise<{ ok: true } | { error: string }> {
+  const oauth = api().officeOAuth
+  if (!oauth) return { error: 'One-click connect is not available in this build.' }
+  emit({ loading: true, listError: '', authError: '' })
+  const r = await oauth(base)
+  if (r?.error) {
+    emit({ loading: false, authError: r.error })
+    return { error: r.error }
+  }
+  const st = await api().officeStatus().catch(() => ({ base, email: '' as string | undefined }))
+  emit({ connected: true, base: st.base || base, email: st.email || '', authError: '' })
   resolved = true
   await loadAgents()
   return { ok: true }

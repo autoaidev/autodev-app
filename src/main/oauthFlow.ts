@@ -1,0 +1,153 @@
+/**
+ * One-click desktop connect: PKCE → system browser → loopback redirect →
+ * POST /oauth/token. No client secret. The browser opener is injected so tests
+ * (and Electron) decide how the system browser is launched.
+ */
+import {
+  buildAuthorizeUrl,
+  codeChallengeS256,
+  generateCodeVerifier,
+  generateState,
+  issuerOrigin,
+  oauthErrorMessage,
+  parseAccountGrant,
+  parseMemoryGrant,
+  sanitizeDeviceName,
+  tokenRequestFields,
+  type AccountGrant,
+  type DesktopScope,
+  type MemoryGrant
+} from './oauthPkce'
+import { startLoopback } from './oauthLoopback'
+
+const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
+
+export interface OAuthFlowOptions {
+  /** Pixel Office or SyntheticMem server URL (origin is used). */
+  issuer: string
+  scope: DesktopScope
+  deviceName: string
+  openBrowser: (url: string) => void | Promise<void>
+  fetchImpl?: typeof fetch
+  timeoutMs?: number
+}
+
+let inflight = false
+
+export function oauthInFlight(): boolean {
+  return inflight
+}
+
+export async function runDesktopOAuth(
+  opts: OAuthFlowOptions
+): Promise<AccountGrant | MemoryGrant | { error: string }> {
+  if (inflight) return { error: 'A browser sign-in is already open.' }
+  const origin = issuerOrigin(opts.issuer)
+  if (!origin) return { error: 'Server URL must use https:// (http is only allowed for localhost).' }
+  const deviceName = sanitizeDeviceName(opts.deviceName)
+  const fetchImpl = opts.fetchImpl ?? fetch
+  const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS
+
+  inflight = true
+  let closeWait: (() => void) | null = null
+  try {
+    const verifier = generateCodeVerifier()
+    const challenge = codeChallengeS256(verifier)
+    const state = generateState()
+    const wait = await startLoopback(state, timeoutMs)
+    closeWait = wait.close
+    const authorizeUrl = buildAuthorizeUrl({
+      issuer: origin,
+      redirectUri: wait.redirectUri,
+      state,
+      codeChallenge: challenge,
+      scope: opts.scope,
+      deviceName
+    })
+    // Don't block the loopback timer on shell.openExternal. A hung opener used to
+    // hold the single-flight lock until it returned.
+    const opening = Promise.resolve()
+      .then(() => opts.openBrowser(authorizeUrl))
+      .then(() => '')
+      .catch(() => 'Could not open the browser for sign-in.')
+    const winner = await Promise.race([
+      wait.done.then((cb) => ({ source: 'cb' as const, cb })),
+      opening.then((openError) => ({ source: 'open' as const, openError }))
+    ])
+    if (winner.source === 'open' && winner.openError) return { error: winner.openError }
+    const cb = winner.source === 'cb' ? winner.cb : await wait.done
+    if (winner.source === 'cb') {
+      const openError = await opening
+      if (openError && (cb.error === 'timeout' || cb.error === 'cancelled')) return { error: openError }
+    }
+    closeWait = null
+    if (cb.error === 'timeout') return { error: 'The browser sign-in timed out. Try Connect again.' }
+    if (cb.error === 'cancelled') return { error: 'The browser sign-in was cancelled.' }
+    if (cb.error) return { error: oauthErrorMessage(cb.error, cb.errorDescription) }
+    if (!cb.code) return { error: 'The browser did not return a sign-in code.' }
+
+    let fields: Record<string, string>
+    try {
+      fields = tokenRequestFields({
+        code: cb.code,
+        codeVerifier: verifier,
+        redirectUri: wait.redirectUri,
+        deviceName
+      })
+    } catch (e) {
+      return { error: String((e as Error)?.message ?? e) }
+    }
+
+    let response: Response
+    const tokenAbort = new AbortController()
+    const tokenTimer = setTimeout(() => tokenAbort.abort(), 30_000)
+    if (typeof tokenTimer.unref === 'function') tokenTimer.unref()
+    try {
+      response = await fetchImpl(`${origin}/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(fields),
+        redirect: 'error',
+        // The loopback wait has its own timer. This one only bounds a hung token endpoint
+        // so a stuck POST cannot hold the single-flight lock forever.
+        signal: tokenAbort.signal
+      })
+    } catch (e) {
+      const name = (e as { name?: string })?.name
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        return { error: 'The server did not finish sign-in. Try Connect again.' }
+      }
+      return { error: 'Could not reach the server to finish sign-in.' }
+    } finally {
+      clearTimeout(tokenTimer)
+    }
+    if (response.status === 404 || response.status === 405) {
+      return { error: 'This server has no one-click connect yet. Sign in with email, or update the server.' }
+    }
+    const body = await response.json().catch(() => null)
+    if (!response.ok && body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string') {
+      return { error: oauthErrorMessage((body as { error: string }).error, (body as { error_description?: unknown }).error_description) }
+    }
+    if (!response.ok) return { error: `Sign-in failed (${response.status}).` }
+    const parsed = opts.scope === 'account' ? parseAccountGrant(body) : parseMemoryGrant(body)
+    if ('error' in parsed) return parsed
+    // The user typed this issuer. A token response that points api_url or mcp_url
+    // at another host would send the new bearer there. Stay on the issuer.
+    if (parsed.scope === 'account') {
+      if (parsed.api_url !== origin) return { error: 'The office returned an API URL this app will not use.' }
+      return parsed
+    }
+    if (parsed.api_url && parsed.api_url !== origin) delete parsed.api_url
+    if (parsed.mcp_url) {
+      try {
+        if (new URL(parsed.mcp_url).origin !== origin) delete parsed.mcp_url
+      } catch { delete parsed.mcp_url }
+    }
+    return parsed
+  } catch (e) {
+    return { error: String((e as Error)?.message ?? e) }
+  } finally {
+    try { closeWait?.() } catch { /* already closed */ }
+    inflight = false
+  }
+}

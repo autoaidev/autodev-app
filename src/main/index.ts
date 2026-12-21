@@ -29,7 +29,9 @@ import {
   isWindows
 } from './shellIntegration'
 import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
-import { homedir } from 'os'
+import { homedir, hostname } from 'os'
+import { runDesktopOAuth } from './oauthFlow'
+import { sanitizeDeviceName } from './oauthPkce'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
 import { detectRunningAgents, agentStillIn, agentProcessesNow, batchScan, type RunningAgent } from './runningAgents'
@@ -213,6 +215,14 @@ function deliverOpenFolder(p: string): void {
  * custom protocol handlers) are a known local-file / code-execution vector — and
  * some of these URLs are built from remote pixel-office data (e.g. office.slug).
  */
+/** OAuth authorize URL — https, or http only when the flow already constrained it to loopback. */
+async function openAuthorizeUrl(url: string): Promise<void> {
+  const u = new URL(url)
+  const loopback = u.protocol === 'http:' && u.hostname === '127.0.0.1'
+  if (u.protocol !== 'https:' && !loopback) throw new Error('Refusing to open a non-http sign-in URL.')
+  await shell.openExternal(url)
+}
+
 function openExternalSafe(url: string): void {
   try {
     const p = new URL(url).protocol
@@ -1008,6 +1018,45 @@ ipcMain.handle('pty:kill', (_e, id: string) => { ptys.kill(id); ownSessionEnded(
 // --- Remote pixel-office: connect + list + operate agents -------------------
 // After a fresh login / token re-verify, immediately refresh office presence so
 // the Agents list reflects online characters without waiting for the 8s poll.
+ipcMain.handle('office:oauth', async (_e, baseUrl: string) => {
+  // One-click connect: system browser, PKCE, personal API token (pat_…).
+  if (office.hasPendingPurge()) {
+    if (moveInFlight || officeOpsInFlight > 0) return { error: 'Finishing the previous sign-out — wait for the workspace folder change to finish, then sign in again.' }
+    try { office.stripDeferredKeys() } catch { /* best effort */ }
+  }
+  const grant = await runDesktopOAuth({
+    issuer: String(baseUrl ?? ''),
+    scope: 'account',
+    deviceName: sanitizeDeviceName(hostname()),
+    openBrowser: (url) => openAuthorizeUrl(url)
+  })
+  if ('error' in grant) return grant
+  if (grant.scope !== 'account') return { error: 'The office did not return an account connection.' }
+  const r = await office.adoptAccountToken(grant)
+  if ((r as { ok?: boolean }).ok) { startOfficePolling(); void refreshOfficePresence() }
+  return r
+})
+ipcMain.handle('syntheticmem:oauth', async (_e, issuer?: string) => {
+  const grant = await runDesktopOAuth({
+    issuer: String(issuer ?? 'https://syntheticmem.com'),
+    scope: 'memory',
+    deviceName: sanitizeDeviceName(hostname()),
+    openBrowser: (url) => openAuthorizeUrl(url)
+  })
+  if ('error' in grant) return grant
+  if (grant.scope !== 'memory') return { error: 'SyntheticMem did not return a memory connection.' }
+  const mem = grant
+  // The bearer is returned to the renderer so it can wire the MCP server the same
+  // way a pasted key is wired. It is not written to a log.
+  return {
+    ok: true as const,
+    access_token: mem.access_token,
+    token_type: mem.token_type,
+    ...(mem.user ? { user: mem.user } : {}),
+    ...(mem.api_url ? { api_url: mem.api_url } : {}),
+    ...(mem.mcp_url ? { mcp_url: mem.mcp_url } : {})
+  }
+})
 ipcMain.handle('office:login', async (_e, baseUrl: string, email: string, password: string) => {
   // A previous sign-out still owes clean-up: the OLD account's keys must be gone
   // before this login provisions anything (folder purge skipped — the user is back).
