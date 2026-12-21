@@ -3,18 +3,30 @@
  *
  * The renderer asks for a workspace and an issuer. It receives `{ ok, agentName }`
  * and never the bearer. The bearer is sealed with safeStorage when the OS
- * keychain works (source of truth) and copied into the workspace `.mcp.json`
- * because the MCP client has to present it. That file is gitignored and mode 0600.
- * Without a keychain the bearer stays in process memory plus that MCP file —
- * never a second plaintext copy.
+ * keychain works (source of truth) and copied into the MCP files the CLI writes
+ * (`.mcp.json`, `opencode.json`, `.vscode/mcp.json`, `.grok/config.toml`,
+ * `.autodev/copilot-mcp.json`) because those clients have to present it. Every
+ * one of those paths is gitignored (patterns from the CLI's projectGitignore
+ * when it can be loaded) and mode 0600. Connect is refused when any of them is
+ * tracked. Without a keychain the bearer stays in process memory plus those
+ * MCP files — never a second plaintext copy.
  *
  * Remove revokes the minted key at `{issuer}/oauth/revoke` before the MCP entry
  * is deleted.
  */
 import { app, safeStorage } from 'electron'
-import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from 'fs'
+import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { isTrackedByGit, parseMcpText, serversOf, entryKey } from './mcpJsonEdit'
+import { parseMcpText, serversOf, entryKey } from './mcpJsonEdit'
+import { resolveCliJs } from './cli'
+import {
+  MCP_BEARER_FILES,
+  bearerIgnorePlan,
+  ensureBearerGitignored,
+  trackedBearerError,
+  trackedBearerFiles
+} from './mcpBearerFiles'
+import { scrubSecrets } from './mcpSecretApply'
 import { runDesktopOAuth } from './oauthFlow'
 import { issuerOrigin, type MemoryGrant } from './oauthPkce'
 import { revokeOAuthToken } from './oauthRevoke'
@@ -181,20 +193,11 @@ function bearerInWorkspace(agentPath: string): string | null {
   } catch { return null }
 }
 
-function ensureGitignored(dir: string): void {
-  try {
-    const gi = join(dir, '.gitignore')
-    let cur = ''
-    try { cur = readFileSync(gi, 'utf8') } catch { /* none yet */ }
-    const have = new Set(cur.split(/\r?\n/).map((l) => l.trim()))
-    if (have.has('.mcp.json')) return
-    appendFileSync(gi, (cur && !cur.endsWith('\n') ? '\n' : '') + '.mcp.json\n')
-  } catch { /* best effort */ }
-}
-
-function tightenMcpFile(agentPath: string): void {
-  const file = join(agentPath, '.mcp.json')
-  try { if (existsSync(file)) chmodSync(file, 0o600) } catch { /* best effort */ }
+function tightenBearerFiles(agentPath: string): void {
+  for (const rel of MCP_BEARER_FILES) {
+    const file = join(agentPath, rel)
+    try { if (existsSync(file)) chmodSync(file, 0o600) } catch { /* best effort */ }
+  }
 }
 
 /** Keep a memory MCP URL only when it is the issuer the user signed in to. */
@@ -242,9 +245,13 @@ export async function connectSyntheticMem(opts: {
   if (!agentPath) return { error: 'No workspace path.' }
   const origin = issuerOrigin(opts.issuer)
   if (!origin) return { error: 'Server URL must use https:// (http is only allowed for localhost).' }
-  // A tracked .mcp.json would put the bearer in git. Refuse before minting a key.
-  if (isTrackedByGit(agentPath, '.mcp.json') !== false) {
-    return { error: '.mcp.json is tracked by git here. Add it to .gitignore before connecting SyntheticMem — the memory key cannot go in a tracked file.' }
+  // mcp add copies the bearer into every provider file. A tracked one would
+  // put the key in git. Refuse before minting, then ignore the same paths.
+  const blocked = trackedBearerFiles(agentPath)
+  if (blocked.length) return { error: trackedBearerError(blocked) }
+  const ignore = bearerIgnorePlan(resolveCliJs())
+  if (!ensureBearerGitignored(agentPath, ignore.patterns, ignore.ensure)) {
+    return { error: 'Could not git-ignore the MCP config files SyntheticMem would write, so nothing was connected.' }
   }
   const grant = await runDesktopOAuth({
     issuer: origin,
@@ -258,7 +265,6 @@ export async function connectSyntheticMem(opts: {
   const mem: MemoryGrant = grant
   const target = await catalogTarget(opts.mcpCatalog, origin, mem.mcp_url)
   if (!target.url) return { error: 'SyntheticMem did not return a memory server URL this app will use.' }
-  ensureGitignored(agentPath)
   const applied = await opts.mcpApply({
     path: agentPath,
     op: 'add',
@@ -267,9 +273,10 @@ export async function connectSyntheticMem(opts: {
   })
   if (!applied.ok) {
     await revokeOAuthToken(origin, mem.access_token, opts.fetchImpl).catch(() => undefined)
-    return { error: applied.error || 'Failed to enable SyntheticMem.' }
+    const raw = applied.error || 'Failed to enable SyntheticMem.'
+    return { error: scrubSecrets(raw, [mem.access_token, `Bearer ${mem.access_token}`]) }
   }
-  tightenMcpFile(agentPath)
+  tightenBearerFiles(agentPath)
   rememberMemoryGrant({
     agentPath,
     issuer: origin,

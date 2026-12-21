@@ -660,6 +660,17 @@ function spriteIndexOf(avatarIndex: unknown): number | undefined {
   return ((Math.trunc(avatarIndex) % 7) + 7) % 7 // office wraps avatarIndex mod CHAR_COUNT (=7)
 }
 
+/**
+ * Pixel Office answers `GET /api/auth/me` with `{ success: true, data: { user: null } }`
+ * for a missing, garbage, or revoked personal token. `success` alone is not a sign-in.
+ */
+export function authMeHasUser(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return false
+  const data = (body as { data?: unknown }).data
+  if (!data || typeof data !== 'object') return false
+  return (data as { user?: unknown }).user != null
+}
+
 export class PixelOfficeClient {
   private jar = new Jar()
   private base = ''
@@ -872,6 +883,18 @@ export class PixelOfficeClient {
     try { return safeStorage.isEncryptionAvailable() } catch { return false }
   }
 
+  /** The office did not accept this personal token. Drop it and report signed out. */
+  private rejectPat(serverError?: unknown): string {
+    const pat = this._pat
+    const text = typeof serverError === 'string' ? serverError : ''
+    this._pat = ''
+    this._authed = false
+    this._patMemoryOnly = false
+    this.forgetPatFile()
+    if (!text || (pat && text.includes(pat))) return 'The personal token was rejected, so AutoDev is not connected.'
+    return text
+  }
+
   /** Drop the on-disk sign-in so a plaintext personal token cannot linger. */
   private forgetPatFile(): void {
     this._tokenWriter.clear()
@@ -1028,7 +1051,8 @@ export class PixelOfficeClient {
       if (ep !== this._epoch) return false
       const j = (await r.json().catch(() => ({}))) as { success?: boolean; data?: { user?: { email?: string; name?: string } } }
       if (ep !== this._epoch) return false
-      this._authed = !!(r.ok && j.success)
+      // success with data.user null is what a revoked or unknown pat_ gets back.
+      this._authed = !!(r.ok && j.success && authMeHasUser(j))
       if (this._authed) {
         if (typeof j.data?.user?.email === 'string' && j.data.user.email) this._email = j.data.user.email
         if (typeof j.data?.user?.name === 'string' && j.data.user.name) this._userName = j.data.user.name
@@ -1041,7 +1065,7 @@ export class PixelOfficeClient {
           this._patMemoryOnly = false
           this.saveToken()
         }
-      } else this._pat = ''
+      } else if (ep === this._epoch) this.rejectPat()
       dbg('autoConnect pat', this._authed ? 'ok' : `failed (${r.status})`)
       return this._authed
     } catch (e) {
@@ -1074,9 +1098,8 @@ export class PixelOfficeClient {
       if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
       const j = (await r.json().catch(() => ({}))) as { success?: boolean; error?: string; data?: { user?: { email?: string; name?: string } } }
       if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
-      if (!r.ok || !j.success) {
-        this._pat = ''
-        return { error: j.error || `The personal token was rejected (${r.status}).` }
+      if (!r.ok || !j.success || !authMeHasUser(j)) {
+        return { error: this.rejectPat(j.error) }
       }
       if (typeof j.data?.user?.email === 'string') this._email = j.data.user.email
       if (typeof j.data?.user?.name === 'string' && j.data.user.name) this._userName = j.data.user.name
@@ -1268,11 +1291,11 @@ export class PixelOfficeClient {
           redirect: 'error'
         })
         if (ep !== this._epoch) return false
-        const j = (await r.json().catch(() => ({}))) as { success?: boolean }
-        const ok = !!(r.ok && j.success)
+        const j = (await r.json().catch(() => ({}))) as { success?: boolean; data?: { user?: unknown } }
+        const ok = !!(r.ok && j.success && authMeHasUser(j))
         if (ep !== this._epoch) return false
         if (ok) this._authed = true
-        else this._pat = ''
+        else if (ep === this._epoch) this.rejectPat()
         return ok
       }
       if (!this.base || this.jar.size() === 0) return false // signed out — nothing to re-auth

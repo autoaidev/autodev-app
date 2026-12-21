@@ -7,8 +7,9 @@ import type { McpCatalogServer, McpListEntry } from '@renderer/lib/mcp'
  * server (permanent, provenance-aware agent memory). Mirrors CreativeAppsSection:
  * everything routes through the bundled CLI (the single source of truth). The
  * server URL + auth metadata come from the CLI catalog entry (window.api.mcpCatalog,
- * kind:'remote'); enabling writes the remote server via window.api.mcpApply (→
- * `autodev mcp add syntheticmem --url … --header=…`, propagated to every provider).
+ * kind:'remote'); enabling writes the remote server via window.api.mcpApply.
+ * Main runs the CLI saver so a bearer is not placed on the command line, and
+ * the CLI propagates the server to every provider.
  * This component never hand-writes .mcp.json and never embeds the server URL.
  *
  * ONE-CLICK PERMANENT MEMORY (office characters): when this editor is scoped to an

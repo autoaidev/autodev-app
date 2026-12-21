@@ -681,6 +681,83 @@ test('a personal token is not written in plaintext when the keychain cannot seal
   }
 })
 
+test('a personal token is not connected when /api/auth/me has no user', async () => {
+  const { PixelOfficeClient, authMeHasUser } = await importBundled<typeof import('../src/main/pixelOffice.ts')>('src/main/pixelOffice.ts')
+  assert.equal(authMeHasUser({ success: true, data: { user: null } }), false)
+  assert.equal(authMeHasUser({ success: true, data: {} }), false)
+  assert.equal(authMeHasUser({ success: true }), false)
+  assert.equal(authMeHasUser(null), false)
+  assert.equal(authMeHasUser({ success: true, data: { user: { email: 'ada@example.com' } } }), true)
+
+  const issuer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'GET' && url.pathname === '/api/auth/me') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ success: true, data: { user: null } }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const port = await listen(issuer)
+  const origin = `http://127.0.0.1:${port}`
+  try {
+    const c = new PixelOfficeClient() as {
+      _cfg: string
+      _pat: string
+      _authed: boolean
+      base: string
+      adoptAccountToken: (g: { scope: 'account'; access_token: string; token_type: 'Bearer'; user: { name: string }; api_url: string; ws_url: string }) => Promise<{ ok: true } | { error: string }>
+      autoConnect: () => Promise<boolean>
+      reauth: () => Promise<boolean>
+      status: () => { connected: boolean }
+    }
+    const adopted = await c.adoptAccountToken({
+      scope: 'account',
+      access_token: 'pat_revoked01',
+      token_type: 'Bearer',
+      user: { name: 'Ada' },
+      api_url: origin,
+      ws_url: `ws://127.0.0.1:${port}/ws`
+    })
+    assert.equal('error' in adopted, true)
+    if ('error' in adopted) assert.equal(adopted.error.includes('pat_revoked01'), false)
+    assert.equal(c._pat, '')
+    assert.equal(c._authed, false)
+    assert.equal(c.status().connected, false)
+    assert.equal(existsSync(c._cfg), false)
+
+    writeFileSync(c._cfg, JSON.stringify({
+      baseUrl: origin,
+      email: 'ada@example.com',
+      pat: 'pat_revoked01',
+      cookies: []
+    }), { mode: 0o600 })
+    assert.equal(await c.autoConnect(), false)
+    assert.equal(c._pat, '')
+    assert.equal(c._authed, false)
+    assert.equal(c.status().connected, false)
+    assert.equal(existsSync(c._cfg), false)
+
+    writeFileSync(c._cfg, JSON.stringify({
+      baseUrl: origin,
+      email: 'ada@example.com',
+      pat: 'pat_revoked01',
+      cookies: []
+    }), { mode: 0o600 })
+    c._pat = 'pat_revoked01'
+    c.base = origin
+    c._authed = true
+    assert.equal(await c.reauth(), false)
+    assert.equal(c._pat, '')
+    assert.equal(c._authed, false)
+    assert.equal(c.status().connected, false)
+    assert.equal(existsSync(c._cfg), false)
+  } finally {
+    await closeServer(issuer)
+  }
+})
+
 test('sign-out asks the office to revoke before the local personal token is cleared', () => {
   const src = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
   const handler = src.slice(src.indexOf("ipcMain.handle('office:logout'"))
@@ -763,7 +840,12 @@ test('SyntheticMem connect stays in the main process and Remove revokes the memo
     assert.equal(peekMemoryGrant(agentPath), null)
     const mode = statSync(join(agentPath, '.mcp.json')).mode & 0o777
     assert.equal(mode, 0o600)
-    assert.match(readFileSync(join(agentPath, '.gitignore'), 'utf8'), /\.mcp\.json/)
+    const gi = readFileSync(join(agentPath, '.gitignore'), 'utf8')
+    assert.equal(gi.includes(TOKEN), false)
+    execFileSync('git', ['init'], { cwd: agentPath, stdio: 'ignore' })
+    for (const rel of ['.mcp.json', 'opencode.json', '.vscode/mcp.json', '.grok/config.toml', '.autodev/copilot-mcp.json']) {
+      execFileSync('git', ['check-ignore', '-q', '--', rel], { cwd: agentPath })
+    }
   } finally {
     await closeServer(issuer)
     rmSync(agentPath, { recursive: true, force: true })
@@ -843,7 +925,66 @@ test('a tracked .mcp.json is refused before a memory token is minted', async () 
       fetchImpl: async () => { throw new Error('token endpoint must not be called') }
     })
     assert.equal(opened, false)
-    assert.deepEqual(r, { error: '.mcp.json is tracked by git here. Add it to .gitignore before connecting SyntheticMem — the memory key cannot go in a tracked file.' })
+    assert.deepEqual(r, { error: '.mcp.json is tracked by git here. Untrack it before connecting SyntheticMem — the memory key cannot go in a tracked file.' })
+  } finally {
+    rmSync(agentPath, { recursive: true, force: true })
+  }
+})
+
+test('every file mcp add writes the bearer into is refused when tracked, before a token is minted', async () => {
+  const { connectSyntheticMem } = memMod
+  const agentPath = join(tmpdir(), `sm-tracked-all-${Date.now()}`)
+  mkdirSync(agentPath, { recursive: true })
+  let opened = false
+  try {
+    const git = (args: string[]) => execFileSync('git', args, { cwd: agentPath, stdio: 'ignore' })
+    git(['init'])
+    for (const rel of ['opencode.json', '.vscode/mcp.json', '.grok/config.toml', '.autodev/copilot-mcp.json']) {
+      mkdirSync(join(agentPath, rel, '..'), { recursive: true })
+      writeFileSync(join(agentPath, rel), '{}\n')
+    }
+    git(['add', '-f', 'opencode.json', '.vscode/mcp.json', '.grok/config.toml', '.autodev/copilot-mcp.json'])
+    execFileSync('git', ['-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '-m', 'track bearer files'], { cwd: agentPath, stdio: 'ignore' })
+    const r = await connectSyntheticMem({
+      issuer: 'https://syntheticmem.com',
+      agentPath,
+      deviceName: 'ci-box',
+      openBrowser: () => { opened = true },
+      mcpCatalog: async () => ({ servers: [] }),
+      mcpApply: async () => { throw new Error('mcp apply must not run') },
+      fetchImpl: async () => { throw new Error('token endpoint must not be called') }
+    })
+    assert.equal(opened, false)
+    assert.equal('error' in r, true)
+    if ('error' in r) {
+      for (const rel of ['opencode.json', '.vscode/mcp.json', '.grok/config.toml', '.autodev/copilot-mcp.json']) {
+        assert.equal(r.error.includes(rel), true, rel)
+      }
+      assert.equal(r.error.includes('tracked by git'), true)
+    }
+  } finally {
+    rmSync(agentPath, { recursive: true, force: true })
+  }
+})
+
+test('SyntheticMem connect refuses when the MCP files cannot be gitignored', async () => {
+  const { connectSyntheticMem } = memMod
+  const agentPath = join(tmpdir(), `sm-noignore-${Date.now()}`)
+  mkdirSync(agentPath, { recursive: true })
+  mkdirSync(join(agentPath, '.gitignore'))
+  let opened = false
+  try {
+    const r = await connectSyntheticMem({
+      issuer: 'https://syntheticmem.com',
+      agentPath,
+      deviceName: 'ci-box',
+      openBrowser: () => { opened = true },
+      mcpCatalog: async () => ({ servers: [] }),
+      mcpApply: async () => { throw new Error('mcp apply must not run') },
+      fetchImpl: async () => { throw new Error('token endpoint must not be called') }
+    })
+    assert.equal(opened, false)
+    assert.deepEqual(r, { error: 'Could not git-ignore the MCP config files SyntheticMem would write, so nothing was connected.' })
   } finally {
     rmSync(agentPath, { recursive: true, force: true })
   }
