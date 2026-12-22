@@ -12,9 +12,15 @@
  * same-named character in ANOTHER office — its chat, and its recipient.
  */
 export interface LocalRef {
+  /** IDENTITY, from office presence (main matched the folder by id, or by slug inside
+   *  the folder's own office): the character's office and id. */
   officeSlug?: string
   officeAgentSlug?: string
   officeAgentId?: string
+  /** EVIDENCE, from the folder itself (no office asked): the office it lives under
+   *  in the app's workspace layout, or a stored binding's office and character id. */
+  folderOffice?: string
+  folderAgentId?: string
 }
 
 export interface CharacterRef {
@@ -25,54 +31,36 @@ export interface CharacterRef {
 
 const norm = (v: unknown): string => (v == null ? '' : String(v).trim().toLowerCase())
 
-/** What the caller knows about the whole roster (every office of the account). */
-export interface MatchOptions {
-  /**
-   * Is this character slug used by exactly ONE character across all offices? Needed
-   * only for a local folder whose office is unknown: its slug may decide only then.
-   * Absent (or the roster not loaded yet) = not unique = no slug-only match.
-   */
-  slugUnique?: (slug: string) => boolean
-}
-
 /**
  * Does local agent `l` run office character `a`? `'id'` and `'slug'` say what
  * matched; `null` means no.
- *  • Both name an office and they differ → never.
- *  • The local agent is bound to a character id → only that id matches (the same
- *    slug under another id is another character).
- *  • Otherwise the slug decides — when the local folder's office is KNOWN (and is
- *    this one). A folder whose office is unknown (before the first presence poll,
- *    a deleted office or character, another account's office) matches by slug only
- *    if no other office has a character with that slug; else it matches nobody.
+ *
+ *  1. Identity known (presence): the id decides; a different office never matches.
+ *  2. Otherwise the folder's own evidence decides:
+ *       • a stored binding's character id → only that id;
+ *       • the office the folder lives under → the same slug IN THAT OFFICE.
+ *     If that office is gone, renamed or another one, the folder is nobody's.
+ *  3. A folder with neither identity nor evidence matches nobody.
+ *
+ * There is deliberately no "the slug is unique across the offices" rule. Uniqueness
+ * right now proves nothing: delete the office a folder belonged to and the same slug
+ * in another office BECOMES unique — the folder would turn into that character, and
+ * a message typed in its chat would reach it.
  */
-export function matchCharacter(l: LocalRef, a: CharacterRef, opts: MatchOptions = {}): 'id' | 'slug' | null {
-  const lo = norm(l.officeSlug)
+export function matchCharacter(l: LocalRef, a: CharacterRef): 'id' | 'slug' | null {
   const ao = norm(a.officeSlug)
+  const aid = norm(a.id)
+  const lo = norm(l.officeSlug)
   if (lo && ao && lo !== ao) return null
   const lid = norm(l.officeAgentId)
-  const aid = norm(a.id)
   if (lid && aid) return lid === aid ? 'id' : null
+  const fid = norm(l.folderAgentId)
+  if (fid && aid) return fid === aid ? 'id' : null
   const ls = norm(l.officeAgentSlug)
   if (!ls || ls !== norm(a.slug)) return null
-  if (lo && ao) return 'slug'
-  return opts.slugUnique?.(ls) ? 'slug' : null
-}
-
-/** slug → how many characters across all offices carry it (for MatchOptions.slugUnique). */
-export function slugCounts(roster: Iterable<CharacterRef>): Map<string, number> {
-  const m = new Map<string, number>()
-  for (const c of roster) {
-    const s = norm(c.slug)
-    if (s) m.set(s, (m.get(s) ?? 0) + 1)
-  }
-  return m
-}
-
-/** MatchOptions for a roster: a slug is unique when exactly one character has it. */
-export function rosterOptions(roster: Iterable<CharacterRef>): MatchOptions {
-  const counts = slugCounts(roster)
-  return { slugUnique: (slug) => counts.get(norm(slug)) === 1 }
+  // Same slug: it counts only inside the office the folder is known to be in.
+  const home = lo || norm(l.folderOffice)
+  return home && ao && home === ao ? 'slug' : null
 }
 
 /** slug/id key → every local entry that carries it (several offices can share a slug). */
@@ -88,17 +76,18 @@ export function indexLocal<E extends LocalRef>(entries: Iterable<E>): LocalIndex
   for (const e of entries) {
     add(norm(e.officeAgentSlug), e)
     add(norm(e.officeAgentId), e)
+    add(norm(e.folderAgentId), e)
   }
   return m
 }
 
 /** The local entry for character `a`, or undefined. An id match wins over a slug match. */
-export function findLocal<E extends LocalRef>(index: LocalIndex<E>, a: CharacterRef, opts: MatchOptions = {}): E | undefined {
+export function findLocal<E extends LocalRef>(index: LocalIndex<E>, a: CharacterRef): E | undefined {
   let bySlug: E | undefined
   for (const k of [norm(a.id), norm(a.slug)]) {
     if (!k) continue
     for (const e of index.get(k) ?? []) {
-      const how = matchCharacter(e, a, opts)
+      const how = matchCharacter(e, a)
       if (how === 'id') return e
       if (how === 'slug' && !bySlug) bySlug = e
     }
@@ -111,11 +100,11 @@ export function findLocal<E extends LocalRef>(index: LocalIndex<E>, a: Character
  * findLocal, with the same rules. `undefined` when none matches; `'ambiguous'` when
  * more than one does (never guess between them).
  */
-export function findCharacter<C extends CharacterRef>(l: LocalRef, roster: readonly C[], opts: MatchOptions = rosterOptions(roster)): C | 'ambiguous' | undefined {
+export function findCharacter<C extends CharacterRef>(l: LocalRef, roster: readonly C[]): C | 'ambiguous' | undefined {
   let byId: C | undefined
   const bySlug: C[] = []
   for (const c of roster) {
-    const how = matchCharacter(l, c, opts)
+    const how = matchCharacter(l, c)
     if (how === 'id') byId ??= c
     else if (how === 'slug') bySlug.push(c)
   }
@@ -134,21 +123,14 @@ export interface OpenRef {
 
 /**
  * Which local agent an "open agent" request means. A path is exact. An office
- * character resolves through matchCharacter — never through a bare slug when the
- * request names an office, so asking for Marketing's "frontend-dev" cannot open
- * Acme's folder. A request with only a slug (no office, no id) keeps the old
- * folder-name fallback, but only when exactly one agent fits.
+ * character (office + slug, or an id) resolves through matchCharacter, so asking for
+ * Marketing's "frontend-dev" cannot open Acme's folder. A request that names neither
+ * a path, an office nor an id opens nothing — a bare slug is never enough.
  */
-export function resolveOpen<A extends LocalRef & { path: string }>(list: readonly A[], ref: OpenRef, opts: MatchOptions = {}): A | undefined {
+export function resolveOpen<A extends LocalRef & { path: string }>(list: readonly A[], ref: OpenRef): A | undefined {
   if (ref.path) return list.find((a) => a.path === ref.path)
-  const slug = norm(ref.agentSlug)
-  if (!slug && !ref.agentId) return undefined
-  if (ref.officeSlug || ref.agentId) {
-    const ch: CharacterRef = { id: ref.agentId ?? '', slug: ref.agentSlug, officeSlug: ref.officeSlug }
-    return findLocal(indexLocal(list), ch, opts)
-  }
-  const hits = list.filter((a) => norm(a.officeAgentSlug) === slug || a.path.toLowerCase().endsWith('/' + slug))
-  return hits.length === 1 ? hits[0] : undefined
+  if (!ref.agentId && !(ref.officeSlug && norm(ref.agentSlug))) return undefined
+  return findLocal(indexLocal(list), { id: ref.agentId ?? '', slug: ref.agentSlug, officeSlug: ref.officeSlug })
 }
 
 /**
@@ -158,12 +140,13 @@ export function resolveOpen<A extends LocalRef & { path: string }>(list: readonl
  *    is that character's (office + id) and the recipient is that id — or nothing, when
  *    the folder is known to be another character's.
  *  • no `expect` (the Agents view shows a folder): a folder bound to a character id
- *    uses it. A folder known only by slug is looked up in the roster and must match
- *    exactly one character; otherwise the pane shows no conversation and sends nothing.
+ *    uses it. Any other folder is looked up in the roster on its own evidence (its
+ *    office, or a stored binding) and must match exactly one character; a folder
+ *    whose office is gone is 'orphaned'. No match → no conversation, nothing sent.
  */
 export type ChatRoute =
   | { ok: true; officeSlug: string; ref: string; target: string }
-  | { ok: false; reason: 'unlinked' | 'wrong-character' | 'ambiguous' | 'unknown' }
+  | { ok: false; reason: 'unlinked' | 'wrong-character' | 'ambiguous' | 'unknown' | 'orphaned' }
 
 export function chatRoute<C extends CharacterRef>(
   agent: LocalRef,
@@ -175,15 +158,27 @@ export function chatRoute<C extends CharacterRef>(
     if (lid && lid !== norm(expect.agentId)) return { ok: false, reason: 'wrong-character' }
     const lo = norm(agent.officeSlug)
     if (lo && expect.officeSlug && lo !== norm(expect.officeSlug)) return { ok: false, reason: 'wrong-character' }
+    // No identity yet: the folder's own evidence must not contradict the character.
+    const fid = norm(agent.folderAgentId)
+    if (!lid && fid && fid !== norm(expect.agentId)) return { ok: false, reason: 'wrong-character' }
+    const fo = norm(agent.folderOffice)
+    if (!lid && !lo && !fid && fo && expect.officeSlug && fo !== norm(expect.officeSlug)) return { ok: false, reason: 'wrong-character' }
     return { ok: true, officeSlug: expect.officeSlug ?? agent.officeSlug ?? '', ref: String(expect.agentId), target: String(expect.agentId) }
   }
-  if (!lid && !norm(agent.officeAgentSlug)) return { ok: false, reason: 'unlinked' }
+  if (!lid && !norm(agent.officeAgentSlug) && !norm(agent.folderAgentId)) return { ok: false, reason: 'unlinked' }
   // An id is unique across offices: it names the character by itself.
   if (lid) return { ok: true, officeSlug: agent.officeSlug ?? '', ref: String(agent.officeAgentId), target: String(agent.officeAgentId) }
-  // Slug only. The roster decides; without it (not loaded) nothing is assumed.
+  // No identity. The roster decides, on the folder's own evidence; without the
+  // roster (not loaded) nothing is assumed.
   if (!roster) return { ok: false, reason: 'unknown' }
   const c = findCharacter(agent, roster)
   if (c === 'ambiguous') return { ok: false, reason: 'ambiguous' }
-  if (!c) return { ok: false, reason: 'unknown' }
+  if (!c) {
+    // The folder lives under an office that no character of the roster is in any
+    // more (deleted, or renamed): say that, rather than "character not found".
+    const fo = norm(agent.folderOffice)
+    const officeGone = !!fo && !roster.some((r) => norm(r.officeSlug) === fo)
+    return { ok: false, reason: officeGone ? 'orphaned' : 'unknown' }
+  }
   return { ok: true, officeSlug: c.officeSlug ?? '', ref: String(c.id), target: String(c.id) }
 }

@@ -44,6 +44,8 @@ type DiscoveredLoop = {
   officeAgentSlug?: string
   officeAgentId?: string
   officeSlug?: string
+  folderOffice?: string
+  folderAgentId?: string
   ownerUid?: number
   ownerUser?: string
   foreign?: boolean
@@ -90,12 +92,14 @@ function isActive(): boolean {
 function foldLoops(list: DiscoveredLoop[]): LocalIndex<LocalLoop> {
   const out: LocalLoop[] = []
   for (const l of list) {
-    if (!l?.officeAgentSlug && !l?.officeAgentId) continue
+    if (!l?.officeAgentSlug && !l?.officeAgentId && !l?.folderAgentId) continue
     out.push({
       ownerUid: l.ownerUid,
       ownerUser: l.ownerUser,
       foreign: l.foreign === true,
       officeSlug: l.officeSlug,
+      folderOffice: l.folderOffice,
+      folderAgentId: l.folderAgentId,
       officeAgentSlug: l.officeAgentSlug,
       officeAgentId: l.officeAgentId == null ? undefined : String(l.officeAgentId)
     })
@@ -105,7 +109,8 @@ function foldLoops(list: DiscoveredLoop[]): LocalIndex<LocalLoop> {
 
 function loopEqual(a: LocalLoop, b: LocalLoop): boolean {
   return a.foreign === b.foreign && a.ownerUid === b.ownerUid && a.ownerUser === b.ownerUser &&
-    a.officeSlug === b.officeSlug && a.officeAgentSlug === b.officeAgentSlug && a.officeAgentId === b.officeAgentId
+    a.officeSlug === b.officeSlug && a.officeAgentSlug === b.officeAgentSlug && a.officeAgentId === b.officeAgentId &&
+    a.folderOffice === b.folderOffice && a.folderAgentId === b.folderAgentId
 }
 function loopsEqual(a: LocalIndex<LocalLoop>, b: LocalIndex<LocalLoop>): boolean {
   if (a.size !== b.size) return false

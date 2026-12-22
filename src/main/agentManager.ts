@@ -20,11 +20,11 @@ import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { todoFileFrom } from './todoStatus'
 import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
-import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknown, CORRUPT_MAP_ERROR } from './characterFolders'
+import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknown, attachedOwnerOf, CORRUPT_MAP_ERROR } from './characterFolders'
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
-import { buildPresenceIndex, lookupPresence, matchPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
+import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 
 /** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
 type ProcScanResult = { at: number; extCandidates: ExtCandidate[]; loops: DiscoveredLoop[] }
@@ -322,6 +322,11 @@ export interface AgentState {
    *  folder and slug keep the name it was created with, so after a rename this is
    *  the only place the real name lives. Undefined when the office is not connected. */
   officeAgentName?: string
+  /** What the FOLDER says about whose it is, with no office asked (FolderEvidence):
+   *  its office (the workspace layout segment, or a stored binding's) and, for a
+   *  stored binding, the character id. */
+  folderOffice?: string
+  folderAgentId?: string
   /** The bound office character is its office's team leader (presence poll; undefined for
    *  local, non-office agents — they have no leader). Lists sort it first + badge it. */
   isLeader?: boolean
@@ -369,6 +374,9 @@ export interface DiscoveredLoop {
   /** The office the loop's character belongs to, from office presence; undefined
    *  when presence could not place it (not connected yet, or no such character). */
   officeSlug?: string
+  /** What the loop's folder itself says (FolderEvidence). */
+  folderOffice?: string
+  folderAgentId?: string
   /** The uid that OWNS the loop process (`stat('/proc/<pid>').uid`, with a
    *  `/proc/<pid>/status` `Uid:` fallback). Undefined only when the owner was
    *  unreadable — the renderer then treats the loop as current-account. */
@@ -979,7 +987,8 @@ export class AgentManager extends EventEmitter {
       if (byPath.has(abs)) continue
       const settings = this._readJson(join(dir, '.autodev', 'settings.json'))
       const slug = this._endpointSlug(settings?.wsUrl) || settings?.agentId || basename(dir)
-      const presence = lookupPresence(this._officeOnline, { agentId: settings?.agentId, slug, officeSlug: basename(dirname(dir)) })
+      const evidence = this._folderEvidence(dir)
+      const presence = identityPresence(this._officeOnline, { evidence, settingsAgentId: settings?.agentId, slug })
       const ownerUid = this._procUid(ent)
       const owner: { ownerUid?: number; ownerUser?: string; foreign?: boolean } = {}
       if (ownerUid !== undefined) {
@@ -991,10 +1000,12 @@ export class AgentManager extends EventEmitter {
         path: abs,
         officeAgentSlug: slug || undefined,
         officeAgentId: presence?.agentId,
-        // The loop's office, when presence placed it (its id, or its slug under the
-        // folder's parent as the office). Unknown otherwise — the renderer then
-        // matches it by slug only if no other office has a character of that slug.
+        // The loop's office, when presence identified it (by id, or by slug inside the
+        // folder's own office). Otherwise the renderer goes by the folder's own
+        // evidence below — never by the slug alone.
         officeSlug: presence?.officeSlug,
+        folderOffice: evidence.folderOffice,
+        folderAgentId: evidence.folderAgentId,
         ...owner
       })
     }
@@ -1120,20 +1131,14 @@ export class AgentManager extends EventEmitter {
   }
 
   private _officePresence(wsUrl?: string, agentId?: string, path?: string): PresenceEntry | undefined {
-    return this._officePresenceMatch(wsUrl, agentId, path)?.entry
+    return identityPresence(this._officeOnline, { evidence: path ? this._folderEvidence(path) : {}, settingsAgentId: agentId, slug: this._endpointSlug(wsUrl) })
   }
 
-  /** _officePresence plus how it matched (see matchPresence: a 'bare' match is not identity). */
-  private _officePresenceMatch(wsUrl?: string, agentId?: string, path?: string): ReturnType<typeof matchPresence> {
-    // Unique agent id first, then the endpoint slug scoped to the office — an
-    // app-spawned workspace lives at `<root>/<officeSlug>/<agentSlug>`, so its parent
-    // folder is the office hint (a wrong hint just misses) — then a bare slug only
-    // when no two offices share it.
-    return matchPresence(this._officeOnline, {
-      agentId,
-      slug: this._endpointSlug(wsUrl),
-      officeSlug: path ? basename(dirname(path)) : undefined
-    })
+  /** What the folder itself says about whose it is (workspace layout / stored binding). */
+  private _folderEvidence(dir: string): FolderEvidence {
+    let owner: { officeSlug: string; agentId: string } | null = null
+    try { owner = attachedOwnerOf(dir) } catch { owner = null }
+    return folderEvidence(dir, knownWorkspaceRoots(), owner, sep)
   }
 
   /** The office character's endpoint/agent slug from a wsUrl `endpoint=<slug>`. */
@@ -1153,7 +1158,9 @@ export class AgentManager extends EventEmitter {
    * character's slug/id) supplies the avatar/color/activity when it is online.
    */
   private _readOperateState(path: string, op: OperateMeta): AgentState {
-    const presence = lookupPresence(this._officeOnline, { agentId: op.officeAgentId, slug: op.officeAgentSlug, officeSlug: op.officeSlug })
+    // The operate meta is a stored binding (office + id): identity by id, or by slug
+    // inside that office — never a bare slug.
+    const presence = identityPresence(this._officeOnline, { evidence: { folderOffice: op.officeSlug, folderAgentId: op.officeAgentId }, slug: op.officeAgentSlug })
     const officeOnline = !!presence?.online
     const todo = this._readTodoCounts(this.todoFile(path))
     return {
@@ -1200,8 +1207,10 @@ export class AgentManager extends EventEmitter {
     // locally — an mcp-operate bridge or a loop on a remote VM.
     const externalPid = ownProc ? null : this._externalPid(path)
     const localRunning = ownProc || externalPid !== null
-    const presenceMatch = this._officePresenceMatch(settings.wsUrl, settings.agentId, path)
-    const presence = presenceMatch?.entry
+    // Identity (office, id, name, avatar, leader — and online) only from an id match
+    // or a slug match inside the folder's OWN office; never from a bare slug.
+    const evidence = this._folderEvidence(path)
+    const presence = identityPresence(this._officeOnline, { evidence, settingsAgentId: settings.agentId, slug: this._endpointSlug(settings.wsUrl) })
     const officeOnline = !!presence?.online
     const running = localRunning || officeOnline
     // Running, but NOT by a child of ours: an external CLI loop owns the cwd, or
@@ -1334,9 +1343,11 @@ export class AgentManager extends EventEmitter {
       // undefined when offline), so an offline agent falls back to the monogram.
       officeAvatarUrl: presence?.avatarUrl,
       officeColor: presence?.color,
-      // The NAME only from a real identity match (id, or slug inside the folder's own
-      // office) — never from a bare-slug fallback, which may be another office's character.
-      officeAgentName: presenceMatch && presenceMatch.by !== 'bare' ? presence?.name : undefined,
+      officeAgentName: presence?.name,
+      // What the folder itself says (see FolderEvidence): the renderer matches a
+      // character to this folder on it when presence has not identified it.
+      folderOffice: evidence.folderOffice,
+      folderAgentId: evidence.folderAgentId,
       // The bound office character is its office's team leader (from the same presence poll).
       isLeader: presence?.isLeader === true || undefined,
       authMessage,

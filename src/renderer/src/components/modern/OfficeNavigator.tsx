@@ -381,7 +381,9 @@ function OfficeNavigatorView({
                     dim={!a.running}
                     status={rowStatus(a)}
                     tone={looseTone(a)}
-                    preview={rowPreview(a).text}
+                    // A folder that lives in an office's folder, yet is no office's
+                    // character: its office (or character) is gone.
+                    preview={state === 'ready' && a.folderOffice ? `No longer in an office · ${rowPreview(a).text}` : rowPreview(a).text}
                     selected={activeNav === 'agents' && a.path === selectedPath}
                   />
                 </div>

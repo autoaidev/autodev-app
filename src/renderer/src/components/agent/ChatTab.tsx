@@ -43,6 +43,9 @@ interface AgentLite {
   officeSlug?: string
   /** The bound character's current name in its office (after a rename). */
   officeAgentName?: string
+  /** What the folder itself says about whose it is (see localMatch.LocalRef). */
+  folderOffice?: string
+  folderAgentId?: string
 }
 
 // There are no slash-command chips here any more. The four that used to sit above
@@ -314,6 +317,17 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
         ),
         cta: 'Open Office',
         onCta: () => navigate('office')
+      }
+    } else if (route && !route.ok && route.reason === 'orphaned') {
+      unavailable = {
+        title: 'This folder’s office no longer exists',
+        body: (
+          <>
+            The office this folder was created for is not in your offices any more (it
+            was deleted or renamed), so there is no conversation to show and nothing is
+            sent from here. The folder and its files are untouched.
+          </>
+        )
       }
     } else if (route && !route.ok && route.reason === 'unknown' && rosterKnown) {
       unavailable = {

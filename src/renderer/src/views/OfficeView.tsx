@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, IconButton, Icon, Modal, Splitter, MenuButton, ErrorBoundary, usePersistedSize, type ContextMenuEntry } from '@renderer/ui'
 import { useSkin, initialSkin } from '@renderer/services/skin'
+import { isWindowActive, subscribeWindowActive } from '@renderer/services/windowFocus'
 import { useSidebar, onNewOfficeRequest } from '@renderer/services/sidebarSlot'
 import { OfficeNavigator, rowKey, type NavRowView, type NavState } from '../components/modern/OfficeNavigator'
 import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel'
@@ -12,7 +13,7 @@ import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
 import { CharacterActionBar, type CharacterHandlers } from '../components/office/CharacterActions'
-import { findLocal, indexLocal, rosterOptions, type LocalIndex, type LocalRef, type MatchOptions } from '../components/office/localMatch'
+import { findLocal, indexLocal, type LocalIndex, type LocalRef } from '../components/office/localMatch'
 import { parseViewMode, VIEW_MODES, type OfficeViewMode } from '../components/office/agentTableModel'
 import { characterFolders } from '../components/office/characterFolderCache'
 import { CharacterSettingsModal } from '../components/office/CharacterSettingsModal'
@@ -135,6 +136,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // null = not read yet. Only selectOffice writes it, never the automatic pick below.
   const [remembered, setRemembered] = useState<string | null>(null)
   const selectOffice = useCallback((slug: string) => {
+    goneRef.current = false
+    setGoneOffice(null)
     setSelectedSlug(slug)
     setRemembered(slug)
     void window.api.setSettings({ lastOffice: slug }).catch(() => undefined)
@@ -359,11 +362,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // The local entry for an office character. Office-aware (see localMatch): a slug
   // is only unique inside its office, so this never hands a character the folder —
   // and the chat recipient — of a same-named character in another office.
-  // A folder (or loop) whose OWN office is unknown matches by slug only when no
-  // other office has a character of that slug (rosterOptions over every office).
-  // Until the list has loaded the roster is empty, so nothing matches by slug alone.
-  const rosterOpts = useMemo<MatchOptions>(() => rosterOptions(office.agents), [office.agents])
-  const localOf = useCallback((a: OfficeAgent): LocalEntry | undefined => findLocal(localByKey, a, rosterOpts), [localByKey, rosterOpts])
+  const localOf = useCallback((a: OfficeAgent): LocalEntry | undefined => findLocal(localByKey, a), [localByKey])
   // Same-host loop keys (Part A): office-agent slugs/ids of autodev loops RUNNING ON
   // THIS MACHINE that the app never spawned/added (a terminal `autodev office`, an
   // app office-spawn, a loop under another user, or an operated row dropped on
@@ -382,7 +381,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // always-on 4s discoverLocalLoops interval. Keyed by office-agent slug AND id.
   const localLoopOwners = localLoopsService.useLocalLoops()
   // The same-host loop that runs an office character, office-aware like localOf.
-  const loopOf = useCallback((a: OfficeAgent) => findLocal(localLoopOwners, a, rosterOpts), [localLoopOwners, rosterOpts])
+  const loopOf = useCallback((a: OfficeAgent) => findLocal(localLoopOwners, a), [localLoopOwners])
   // Office slugs (lower-cased) with an on-disk workspace under ~/.autodev-app/offices
   // on THIS machine — the "genuinely materialized here" signal. Offices are
   // account-wide, so without this an OFFLINE account office with no local footprint
@@ -416,9 +415,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         // What ties this folder to ONE office character (localMatch).
         officeSlug: a.officeSlug,
         officeAgentSlug: a.officeAgentSlug,
-        officeAgentId: a.officeAgentId
+        officeAgentId: a.officeAgentId,
+        folderOffice: a.folderOffice,
+        folderAgentId: a.folderAgentId
       }
-      if (a.officeAgentSlug || a.officeAgentId) next.push(entry)
+      if (a.officeAgentSlug || a.officeAgentId || a.folderAgentId) next.push(entry)
     }
     setLocalByKey(indexLocal(next))
   }, [])
@@ -494,11 +495,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     let last = 0
     let timer: ReturnType<typeof setTimeout> | null = null
     const run = (): void => { timer = null; last = Date.now(); void officeService.syncList() }
-    const off = window.api.onAgentsChanged(() => {
+    const ask = (): void => {
       if (timer) return
       timer = setTimeout(run, Math.max(0, 8000 - (Date.now() - last)))
-    })
-    return () => { off?.(); if (timer) clearTimeout(timer) }
+    }
+    const off = window.api.onAgentsChanged(ask)
+    // An office created or renamed elsewhere changes no presence, so main sends no
+    // signal for it: also re-read once whenever the window becomes active again.
+    const offFocus = subscribeWindowActive(() => { if (isWindowActive()) ask() })
+    return () => { off?.(); offFocus(); if (timer) clearTimeout(timer) }
   }, [modern, visible])
 
   // Seed the login form's Server URL / Email from the resolved connection ONCE (so a
@@ -819,7 +824,27 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // Keep the selection valid (rules: officePick.ts).
   const machineScanned = localLoopsService.useScanned()
+  // The office being viewed vanished from the list (deleted, or access removed):
+  // say so instead of silently opening another office's first character.
+  const seenOfficeRef = useRef<{ slug: string; name: string } | null>(null)
+  const [goneOffice, setGoneOffice] = useState<{ slug: string; name: string } | null>(null)
+  // Set in the same effect pass, so the pick below sees it without waiting a render.
+  const goneRef = useRef(false)
   useEffect(() => {
+    if (!office.loaded) return
+    const cur = sortedOffices.find((g) => g.slug === selectedSlug)
+    if (cur) { seenOfficeRef.current = { slug: cur.slug, name: cur.name }; return }
+    const seen = seenOfficeRef.current
+    if (selectedSlug && seen?.slug === selectedSlug && sortedOffices.length > 0) {
+      seenOfficeRef.current = null
+      goneRef.current = true
+      setGoneOffice(seen)
+      setSelectedSlug('')
+    }
+  }, [sortedOffices, selectedSlug, office.loaded])
+  useEffect(() => {
+    // While the "was deleted" note shows, nothing is picked for the user.
+    if (goneOffice || goneRef.current) return
     setSelectedSlug((current) => pickOffice({
       current,
       remembered: remembered ?? '',
@@ -828,7 +853,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       ready: office.loaded && remembered !== null,
       localReady: machineScanned && fleetKnown
     }))
-  }, [sortedOffices, officeSections, remembered, office.loaded, machineScanned, fleetKnown])
+  }, [sortedOffices, officeSections, remembered, office.loaded, machineScanned, fleetKnown, goneOffice])
 
   // Office slug → the OTHER OS account on this computer it lives under (from the
   // foreign sections above). Such an office runs there: watch + Open map only here.
@@ -1224,7 +1249,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // The folder this view already matched to the character (office-aware), so the
     // Agents view opens exactly it; the character's identity goes along so that
     // view locks its composers to this character.
-    actions.openAgent({ path: localOf(a)?.path, officeSlug: a.officeSlug, agentSlug: a.slug, agentId: a.id, agentName: a.name })
+    const path = localOf(a)?.path
+    if (!path) {
+      // Nothing to open: stay here. (Switching to the Agents view would leave the
+      // user looking at whichever agent was selected there, with a live composer.)
+      actions.toast(`${a.name} has no folder on this computer — there is no local agent to open.`, false)
+      return
+    }
+    actions.openAgent({ path, officeSlug: a.officeSlug, agentSlug: a.slug, agentId: a.id, agentName: a.name })
   }, [actions, localOf])
 
   const openBrowser = useCallback((forSlug?: unknown) => {
@@ -1616,7 +1648,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             office message would only reach it as a task later). */}
         {oActive && oActive.kind !== 'session' && !oActive.ownSession && (
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '9px 14px', borderTop: '1px solid var(--bd-2)' }}>
-            <TermSteer disabled={false} onSend={(t) => void steer(oActive.agentId, t)} name={oActive.name.split(' · ')[0]} />
+            <TermSteer disabled={false} onSend={(t) => void steer(oActive.agentId, t)} name={agentById(oActive.agentId)?.name ?? oActive.name.split(' · ')[0]} />
           </div>
         )}
       </div>
@@ -1873,9 +1905,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       {/* ── office detail ── */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
         {!selectedGroup ? (
+          goneOffice ? (
+            <div role="status" style={{ margin: 'auto', maxWidth: 380, padding: 24, textAlign: 'center' }}>
+              <div style={{ fontSize: 'var(--fs-agent-name)', fontWeight: 700, color: 'var(--tx-hi)' }}>This office was deleted</div>
+              <div style={{ marginTop: 6, fontSize: 'var(--fs-meta)', color: 'var(--tx-dim)', lineHeight: 1.55 }}>
+                “{goneOffice.name}” is no longer in your offices. Its folders on this computer are kept; they are no office’s characters any more. Pick another office from the list.
+              </div>
+            </div>
+          ) : (
           <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>
             Select an office to view its characters.
           </div>
+          )
         ) : (
           <>
             {/* header — WRAPS on a narrow window: the action cluster (right) drops to

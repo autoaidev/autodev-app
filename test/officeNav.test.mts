@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { importBundled } from './_bundle.mts'
 import { mayNeedFold } from '../src/renderer/src/components/modern/chatModel.ts'
-import { buildPresenceIndex, lookupPresence, matchPresence } from '../src/main/officePresenceIndex.ts'
+import { buildPresenceIndex, lookupPresence } from '../src/main/officePresenceIndex.ts'
 
 const nav = await importBundled('src/renderer/src/components/modern/navModel.ts')
 const { buildSections, defaultOpen, looseAgents, liveLabel, rowViewOf } = nav
@@ -135,18 +135,13 @@ test('a renamed character is shown by its current office name', async () => {
   assert.equal(model.agentEqual({ ...a, officeAgentName: 'A' }, { ...a, officeAgentName: 'B' }), false, 'a rename re-renders the row')
 })
 
-test('presence: a bare-slug fallback is not identity (no name from another office\'s character)', () => {
-  // Only Marketing has a "frontend-dev" now; a folder from a deleted office "old"
-  // carries the same slug. The bare key still answers "is that slug online"…
-  const idx = buildPresenceIndex([{ slug: 'frontend-dev', id: 'm2', online: true, officeSlug: 'marketing', name: 'Marketing FE' }])
-  const hit = matchPresence(idx, { slug: 'frontend-dev', officeSlug: 'old' })
-  assert.deepEqual([hit?.by, hit?.entry.agentId], ['bare', 'm2'])
-  // …and says HOW it matched, so main does not take the character's name from it.
-  assert.equal(matchPresence(idx, { slug: 'frontend-dev', officeSlug: 'marketing' })?.by, 'office')
-  assert.equal(matchPresence(idx, { agentId: 'm2' })?.by, 'id')
-  assert.equal(matchPresence(idx, { slug: 'nobody' }), undefined)
+test('main takes a folder\'s identity only through identityPresence (never a bare slug)', () => {
+  // Behaviour: test/localMatch.test.mts (deleted office, renamed office). This pins
+  // that every reader in main goes through it.
   const main = read('src/main/agentManager.ts')
-  assert.match(main, /officeAgentName: presenceMatch && presenceMatch\.by !== 'bare' \? presence\?\.name : undefined/)
+  assert.doesNotMatch(main, /lookupPresence\(|matchPresence\(/, 'no direct weak lookup left in agentManager')
+  assert.equal((main.match(/identityPresence\(this\._officeOnline/g) ?? []).length, 4, 'readState, operate rows, discovered loops, _officePresence')
+  assert.match(main, /folderOffice: evidence\.folderOffice,\n\s+folderAgentId: evidence\.folderAgentId/)
 })
 
 test('every composer is wired to the one recipient decision (chatRoute — behaviour in localMatch.test)', () => {
@@ -166,14 +161,17 @@ test('every composer is wired to the one recipient decision (chatRoute — behav
   assert.match(detail, /if \(notThatCharacter\) return/)
   assert.match(detail, /disabled=\{notThatCharacter\}/)
   const agents = read('src/renderer/src/views/AgentsView.tsx')
-  assert.match(agents, /resolveOpen\(list, d, rosterOptions\(roster\)\)/)
+  assert.match(agents, /resolveOpen\(list, d\)/)
   assert.doesNotMatch(agents, /list\.find\(bySlug\)/, 'no slug-only fallback')
   // Office view: folders, loops and "Open agent" all go through the office-aware match.
   const view = read('src/renderer/src/views/OfficeView.tsx')
   assert.doesNotMatch(view, /localByKey\.get\(|localLoopOwners\.(has|get)\(/)
-  assert.match(view, /findLocal\(localByKey, a, rosterOpts\)/)
-  assert.match(view, /findLocal\(localLoopOwners, a, rosterOpts\)/)
-  assert.match(view, /actions\.openAgent\(\{ path: localOf\(a\)\?\.path, officeSlug: a\.officeSlug, agentSlug: a\.slug, agentId: a\.id/)
+  assert.match(view, /findLocal\(localByKey, a\)/)
+  assert.match(view, /findLocal\(localLoopOwners, a\)/)
+  assert.match(view, /actions\.openAgent\(\{ path, officeSlug: a\.officeSlug, agentSlug: a\.slug, agentId: a\.id/)
+  // No folder here → a toast, and the view does not change.
+  const open = view.slice(view.indexOf('const openAgentTab'), view.indexOf('actions.openAgent({ path, officeSlug'))
+  assert.match(open, /if \(!path\) \{[\s\S]*actions\.toast\([\s\S]*return\n/)
 })
 
 test('slash-command chips are gone (none of the four had a handler)', () => {
