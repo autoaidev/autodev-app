@@ -204,10 +204,12 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
           // grok login is INTERACTIVE — a headless restart just re-hits the same
           // logged-out gate. For grok, open the provider-aware "Sign in to grok"
           // modal (device-code login / XAI_API_KEY + copy, with a headless retry).
-          // Non-grok providers keep the headless restart as the closest re-auth.
+          // Every other provider: a bare restart walks into the same expired login,
+          // so open the agent instead — its banner names the provider, shows the
+          // login command and has the "I've signed in — retry" button.
           const isGrok = /grok/i.test(a.authProvider || a.provider || '')
           if (isGrok) return { label: 'Sign in', onClick: () => setSignInAgent(a) }
-          return { label: 'Re-auth', onClick: () => void restart(a.path) }
+          return { label: 'Sign in', onClick: () => appActions.openAgent({ path: a.path }) }
         }
         case 'rate-limited':
           return { label: 'Retry', onClick: () => void restart(a.path) }
@@ -217,7 +219,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
           return { label: 'Retry', onClick: () => void restart(a.path) }
       }
     },
-    [restart]
+    [restart, appActions]
   )
 
   /* -------------------------- add-task / provider -------------------------- */
