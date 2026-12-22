@@ -2514,6 +2514,12 @@ export class AgentManager extends EventEmitter {
   runningCount(): number { return this._procs.size }
 
   disposeAll(): void {
+    // Once only. before-quit can fire twice: a quit held for an update install
+    // (autoUpdate.ts), a quit cancelled and retried. A second pass would re-spawn
+    // the leader reapers and send external loops a second SIGINT, and the CLI
+    // force-exits on a second SIGINT >500 ms after the first, skipping its
+    // graceful teardown (office offline notice, persistent sessions).
+    if (this._disposing) return
     // App is quitting: stop any pending auto-restart from resurrecting a loop.
     this._disposing = true
     for (const t of this._retryTimers.values()) { try { clearTimeout(t) } catch { /* ignore */ } }

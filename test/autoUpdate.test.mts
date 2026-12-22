@@ -1,5 +1,5 @@
 // Auto-update: always install the feed's NEWEST version (src/main/updateFlow.ts) and
-// the electron wiring around it (src/main/autoUpdate.ts).
+// the electron wiring around it (src/main/autoUpdate.ts, src/main/appImageName.ts).
 //
 // The bug: a download sat in electron-updater's pending cache (6 h checks, a "Restart
 // now" box left open, "Later"), and Restart installed THAT file although a newer
@@ -15,7 +15,8 @@ import fs from 'node:fs'
 import http from 'node:http'
 import Module, { createRequire } from 'node:module'
 import path from 'node:path'
-import { compareVersions, decideUpdate, UpdateFlow, type FeedCheck, type UpdateState } from '../src/main/updateFlow.ts'
+import { compareVersions, decideUpdate, UpdateFlow, type FeedCheck, type UpdateMode, type UpdateState } from '../src/main/updateFlow.ts'
+import { keepAppImageName } from '../src/main/appImageName.ts'
 import { importBundled, testDir } from './_bundle.mts'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -26,29 +27,37 @@ async function waitFor(cond: () => boolean, what = 'condition', ms = 5000): Prom
     await sleep(5)
   }
 }
-
 /** Keep plain node's event loop alive while `p` waits on unref()'d timers (Electron's loop always runs). */
 async function alive<T>(p: Promise<T>): Promise<T> {
   const keep = setInterval(() => {}, 1000)
   try { return await p } finally { clearInterval(keep) }
 }
 
-// ── decideUpdate ───────────────────────────────────────────────────────────────
+// ── versions + decideUpdate ───────────────────────────────────────────────────
 
-test('compareVersions: numeric parts, prerelease below release, v-prefix', () => {
+test('compareVersions: numeric parts, semver prerelease precedence, v-prefix', () => {
   assert.ok(compareVersions('0.3.10', '0.3.9') > 0)
   assert.ok(compareVersions('0.3.164', '0.3.165') < 0)
   assert.ok(compareVersions('1.0.0', '1.0.0-beta.1') > 0)
+  assert.ok(compareVersions('1.0.0-beta.10', '1.0.0-beta.9') > 0, 'numeric identifiers compare as numbers')
+  assert.ok(compareVersions('1.0.0-alpha', '1.0.0-alpha.1') < 0, 'fewer identifiers sort first')
+  assert.ok(compareVersions('1.0.0-1', '1.0.0-alpha') < 0, 'numeric sorts before alphanumeric')
   assert.equal(compareVersions('v0.3.2', '0.3.2'), 0)
   assert.equal(compareVersions('0.3', '0.3.0'), 0)
 })
 
+test('compareVersions agrees with the semver package electron-updater uses', async () => {
+  const semver = createRequire(import.meta.url)('semver') as { compare(a: string, b: string): number }
+  const vs = ['0.3.9', '0.3.10', '1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0']
+  for (const a of vs) for (const b of vs) assert.equal(Math.sign(compareVersions(a, b)), Math.sign(semver.compare(a, b)), `${a} vs ${b}`)
+})
+
 test('decideUpdate: the feed newest is the only install target; offline installs what is downloaded', () => {
   const S = (downloaded: string | null, downloading: string | null = null): UpdateState => ({ current: '0.3.1', downloaded, downloading })
-  const OK = (v: string): FeedCheck => ({ ok: true, version: v })
+  const OK = (v: string, available = true): FeedCheck => ({ ok: true, version: v, available })
   const DOWN: FeedCheck = { ok: false, reason: 'offline' }
   const rows: Array<[string, UpdateState, FeedCheck, 'background' | 'install', unknown]> = [
-    ['up to date', S(null), OK('0.3.1'), 'background', { kind: 'none' }],
+    ['up to date', S(null), OK('0.3.1', false), 'background', { kind: 'none' }],
     ['newer on the feed', S(null), OK('0.3.3'), 'background', { kind: 'download', version: '0.3.3' }],
     ['stale download is replaced', S('0.3.2'), OK('0.3.3'), 'background', { kind: 'download', version: '0.3.3' }],
     ['THE BUG: install wants the newest, not the stale download', S('0.3.2'), OK('0.3.3'), 'install', { kind: 'download', version: '0.3.3' }],
@@ -59,11 +68,13 @@ test('decideUpdate: the feed newest is the only install target; offline installs
     ['feed unreachable, download in flight → wait', S(null, '0.3.2'), DOWN, 'install', { kind: 'wait', version: '0.3.2' }],
     ['newest already downloading → wait', S(null, '0.3.3'), OK('0.3.3'), 'install', { kind: 'wait', version: '0.3.3' }],
     ['older downloading → switch to the newest', S(null, '0.3.2'), OK('0.3.3'), 'background', { kind: 'download', version: '0.3.3' }],
-    ['release pulled (feed back to current) → drop it', S('0.3.2'), OK('0.3.1'), 'install', { kind: 'discard' }],
-    ['feed older than current → drop it', S('0.3.2'), OK('0.3.0'), 'background', { kind: 'discard' }],
+    ['release pulled (feed back to current) → drop it', S('0.3.2'), OK('0.3.1', false), 'install', { kind: 'discard' }],
+    ['feed older than current → drop it', S('0.3.2'), OK('0.3.0', false), 'background', { kind: 'discard' }],
     ['nothing downloaded, offline, install → none', S(null), DOWN, 'install', { kind: 'none' }],
     ['numeric compare 0.3.9 → 0.3.10', S('0.3.9'), OK('0.3.10'), 'install', { kind: 'download', version: '0.3.10' }],
-    ['a "download" of the running version is ignored', S('0.3.1'), OK('0.3.2'), 'background', { kind: 'download', version: '0.3.2' }]
+    ['a "download" of the running version is ignored', S('0.3.1'), OK('0.3.2'), 'background', { kind: 'download', version: '0.3.2' }],
+    ['newer but not offered here (staged rollout) → no download', S(null), OK('0.3.3', false), 'background', { kind: 'none' }],
+    ['newer but not offered here → install what is downloaded', S('0.3.2'), OK('0.3.3', false), 'install', { kind: 'install', version: '0.3.2' }]
   ]
   for (const [name, s, feed, purpose, want] of rows) assert.deepEqual(decideUpdate(s, feed, purpose), want, name)
 })
@@ -82,6 +93,8 @@ class FakeUpdater {
   feed: string
   fail: Error | null = null
   hang = false
+  inactive = false
+  unavailable = false // isUpdateAvailable:false although newer (staged rollout)
   failDownload = false
   holdDownloads = false
   checks = 0
@@ -94,12 +107,15 @@ class FakeUpdater {
   onDownloaded: (v: string) => void = () => {}
   onProgress: (p: number) => void = () => {}
   constructor(current: string) { this.current = current; this.feed = current }
-  checkForUpdates(): Promise<{ updateInfo: { version: string } }> {
+  get installerPath(): string | null { return this.pending ? `pending/AutoDev-${this.pending}-x86_64.AppImage` : null }
+  checkForUpdates(): Promise<{ isUpdateAvailable: boolean; updateInfo: { version: string } } | null> {
     this.checks++
     if (this.hang) return new Promise(() => {})
     if (this.fail) return Promise.reject(this.fail)
-    if (compareVersions(this.feed, this.current) > 0) this.lastAvailable = this.feed
-    return Promise.resolve({ updateInfo: { version: this.feed } })
+    if (this.inactive) return Promise.resolve(null)
+    const available = compareVersions(this.feed, this.current) > 0 && !this.unavailable
+    if (available) this.lastAvailable = this.feed
+    return Promise.resolve({ isUpdateAvailable: available, updateInfo: { version: this.feed } })
   }
   async downloadUpdate(token: Token): Promise<string[]> {
     const v = this.lastAvailable
@@ -127,16 +143,21 @@ class FakeUpdater {
   }
 }
 
-interface Box { version: string; signal: AbortSignal; answered: boolean; answer: (r: 'restart' | 'later') => void }
+interface Box { version: string; signal: AbortSignal; mode?: UpdateMode; answered: boolean; answer: (r: 'restart' | 'later') => void }
 interface Wait { version: string; mode: 'restart' | 'quit'; signal: AbortSignal; press: () => void }
+interface Hold { signal: AbortSignal; press: () => void }
+interface Avail { version: string; signal: AbortSignal; answer: (r: 'download' | 'later') => void }
 class FakeUi {
   readies: Box[] = []
   fetching: Wait[] = []
+  holds: Hold[] = []
+  avails: Avail[] = []
+  opened: string[] = []
   notices: Array<[string, string]> = []
   progressed: Array<number | null> = []
-  ready(version: string, signal: AbortSignal): Promise<'restart' | 'later'> {
+  ready(version: string, signal: AbortSignal, mode?: UpdateMode): Promise<'restart' | 'later'> {
     return new Promise((resolve) => {
-      const box: Box = { version, signal, answered: false, answer: (r) => { box.answered = true; resolve(r) } }
+      const box: Box = { version, signal, mode, answered: false, answer: (r) => { box.answered = true; resolve(r) } }
       this.readies.push(box)
       signal.addEventListener('abort', () => resolve('later'))
     })
@@ -147,33 +168,59 @@ class FakeUi {
       signal.addEventListener('abort', () => resolve())
     })
   }
+  quitHold(signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      this.holds.push({ signal, press: () => resolve() })
+      signal.addEventListener('abort', () => resolve())
+    })
+  }
+  available(version: string, signal: AbortSignal): Promise<'download' | 'later'> {
+    return new Promise((resolve) => {
+      this.avails.push({ version, signal, answer: resolve })
+      signal.addEventListener('abort', () => resolve('later'))
+    })
+  }
+  openDownload(version: string): void { this.opened.push(version) }
   notice(kind: string, version: string): void { this.notices.push([kind, version]) }
   progress(f: number | null): void { this.progressed.push(f) }
   /** Boxes still on screen: neither answered nor closed by the flow. */
   openReady(): Box[] { return this.readies.filter((b) => !b.signal.aborted && !b.answered) }
 }
 
-function setup(o: { current?: string; feed?: string; now?: () => number; timing?: Record<string, number>; noSyncInstall?: boolean } = {}) {
+function setup(o: {
+  current?: string; feed?: string; now?: () => number; timing?: Record<string, number>
+  noSyncInstall?: boolean; mode?: UpdateMode; fileExists?: (p: string) => boolean
+} = {}) {
   const current = o.current ?? '0.3.1'
   const up = new FakeUpdater(current)
   up.feed = o.feed ?? current
   const ui = new FakeUi()
   let exits = 0
+  let resets = 0
   const logs: string[] = []
   if (o.noSyncInstall) (up as { install?: unknown }).install = undefined
   const flow = new UpdateFlow({
     updater: up,
     ui,
     currentVersion: current,
+    mode: o.mode,
+    fileExists: o.fileExists,
     newCancelToken: () => new Token(),
     exitApp: () => { exits++ },
+    resetCheck: () => { resets++ },
     log: (m) => logs.push(m),
     now: o.now,
     timing: { installFallbackMs: 10 * 60_000, ...(o.timing ?? {}) }
   })
   up.onDownloaded = (v) => flow.onDownloaded(v)
   up.onProgress = (p) => flow.onProgress(p)
-  return { up, ui, flow, exits: () => exits, logs }
+  return { up, ui, flow, exits: () => exits, resets: () => resets, logs }
+}
+/** Download 0.3.2, answer its box with Later: the state install-on-quit starts from. */
+async function laterOn(t: ReturnType<typeof setup>): Promise<void> {
+  await t.flow.check()
+  t.ui.readies[0].answer('later')
+  await sleep(0)
 }
 
 test('flow: a check downloads the feed newest and offers exactly that version', async () => {
@@ -256,102 +303,180 @@ test('flow: a newer release found mid-download cancels the older download', asyn
 })
 
 test('flow: after Later a newer release downloads silently and the quit installs it', async () => {
-  const { up, ui, flow } = setup({ feed: '0.3.2' })
-  await flow.check()
-  ui.readies[0].answer('later')
-  await sleep(0)
-  assert.equal(flow.shouldHoldQuit(), true, 'Later arms install-on-quit')
-  up.feed = '0.3.3'
-  await flow.check()
-  assert.equal(ui.readies.length, 1, 'no second box after Later')
-  await flow.installOnQuit()
-  assert.deepEqual(up.installs, [{ version: '0.3.3', silent: true, forceRun: false, via: 'install' }])
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  assert.equal(t.flow.shouldHoldQuit(), true, 'Later arms install-on-quit')
+  t.up.feed = '0.3.3'
+  await t.flow.check()
+  assert.equal(t.ui.readies.length, 1, 'no second box after Later')
+  await t.flow.installOnQuit()
+  assert.deepEqual(t.up.installs, [{ version: '0.3.3', silent: true, forceRun: false, via: 'install' }])
 })
 
 test('flow: on quit a newer release on the feed is fetched first, then installed silently', async () => {
-  const { up, ui, flow, exits } = setup({ feed: '0.3.2' })
-  await flow.check()
-  ui.readies[0].answer('later')
-  await sleep(0)
-  up.feed = '0.3.3' // no background check saw it yet
-  await flow.installOnQuit()
-  assert.deepEqual(ui.fetching.map((w) => [w.version, w.mode]), [['0.3.3', 'quit']])
-  assert.deepEqual(up.installs, [{ version: '0.3.3', silent: true, forceRun: false, via: 'install' }])
-  assert.equal(exits(), 1, 'installed, then exit without a second before-quit')
-  assert.equal(flow.shouldHoldQuit(), false, 'nothing holds the quit again')
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  t.up.feed = '0.3.3' // no background check saw it yet
+  await t.flow.installOnQuit()
+  assert.deepEqual(t.ui.fetching.map((w) => [w.version, w.mode]), [['0.3.3', 'quit']])
+  assert.deepEqual(t.up.installs, [{ version: '0.3.3', silent: true, forceRun: false, via: 'install' }])
+  assert.equal(t.exits(), 1, 'installed, then exit without a second before-quit')
+  assert.equal(t.flow.onBeforeQuit(), 'pass', 'nothing holds a quit after that')
+})
+
+test('flow: the quit hold shows its box at once and swallows further quit requests', async () => {
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  t.up.feed = '0.3.3'
+  t.up.holdDownloads = true
+  assert.equal(t.flow.onBeforeQuit(), 'hold')
+  const q = t.flow.installOnQuit()
+  assert.equal(t.ui.holds.length, 1, '"Updating AutoDev before it closes…" is up before the feed answers')
+  assert.equal(t.flow.onBeforeQuit(), 'swallow', 'a second Quit during the re-check is swallowed')
+  await waitFor(() => t.up.holds.length === 1, 'newer download')
+  assert.ok(t.ui.holds[0].signal.aborted, 'the hold box gives way to the downloading box')
+  assert.equal(t.flow.onBeforeQuit(), 'swallow', 'a Quit during the download is swallowed too')
+  t.up.holds[0].release()
+  await q
+  assert.deepEqual(t.up.installs, [{ version: '0.3.3', silent: true, forceRun: false, via: 'install' }], 'the promised install still happens')
+  assert.equal(t.exits(), 1)
+})
+
+test('flow: "Quit without updating" on the hold box quits at once, without installing', async () => {
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  t.up.hang = true // the feed re-check never answers
+  const q = t.flow.installOnQuit()
+  t.ui.holds[0].press()
+  await q
+  assert.equal(t.exits(), 1)
+  assert.equal(t.up.installs.length, 0)
 })
 
 test('flow: on quit with the feed unreachable the download is installed', async () => {
-  const { up, ui, flow } = setup({ feed: '0.3.2' })
-  await flow.check()
-  ui.readies[0].answer('later')
-  await sleep(0)
-  up.fail = new Error('offline')
-  await flow.installOnQuit()
-  assert.deepEqual(up.installs, [{ version: '0.3.2', silent: true, forceRun: false, via: 'install' }])
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  t.up.fail = new Error('offline')
+  await t.flow.installOnQuit()
+  assert.deepEqual(t.up.installs, [{ version: '0.3.2', silent: true, forceRun: false, via: 'install' }])
 })
 
-test('flow: "Quit without updating" cancels the newer download and quits plainly', async () => {
-  const { up, ui, flow, exits } = setup({ feed: '0.3.2' })
-  await flow.check()
-  ui.readies[0].answer('later')
-  await sleep(0)
-  up.feed = '0.3.3'
-  up.holdDownloads = true
-  const q = flow.installOnQuit()
-  await waitFor(() => ui.fetching.length === 1 && up.holds.length === 1, 'downloading box')
-  ui.fetching[0].press()
+test('flow: "Quit without updating" on the downloading box cancels the newer download and quits plainly', async () => {
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  t.up.feed = '0.3.3'
+  t.up.holdDownloads = true
+  const q = t.flow.installOnQuit()
+  await waitFor(() => t.ui.fetching.length === 1 && t.up.holds.length === 1, 'downloading box')
+  t.ui.fetching[0].press()
   await q
-  assert.equal(exits(), 1)
-  assert.equal(up.installs.length, 0)
-  assert.equal(flow.shouldHoldQuit(), false, 'our own quit goes through')
+  assert.equal(t.exits(), 1)
+  assert.equal(t.up.installs.length, 0)
+  assert.equal(t.flow.shouldHoldQuit(), false, 'our own quit goes through')
 })
 
 test('flow: on quit a newer download that takes too long is abandoned', async () => {
-  const { up, ui, flow, exits } = setup({ feed: '0.3.2', timing: { quitDownloadMs: 30 } })
-  await flow.check()
-  ui.readies[0].answer('later')
+  const t = setup({ feed: '0.3.2', timing: { quitDownloadMs: 30 } })
+  await laterOn(t)
+  t.up.feed = '0.3.3'
+  t.up.holdDownloads = true
+  await alive(t.flow.installOnQuit())
+  assert.equal(t.exits(), 1)
+  assert.equal(t.up.installs.length, 0)
+})
+
+test('flow: the session ending during the hold (re-check or download) quits at once, installing nothing', async () => {
+  const a = setup({ feed: '0.3.2' })
+  await laterOn(a)
+  a.up.hang = true
+  const qa = a.flow.installOnQuit()
+  a.flow.systemShuttingDown() // Windows log-off / SIGTERM while the feed is asked
+  await qa
+  assert.equal(a.exits(), 1)
+  assert.equal(a.up.installs.length, 0)
+
+  const b = setup({ feed: '0.3.2' })
+  await laterOn(b)
+  b.up.feed = '0.3.3'
+  b.up.holdDownloads = true
+  const qb = b.flow.installOnQuit()
+  await waitFor(() => b.up.holds.length === 1, 'newer download')
+  b.flow.systemShuttingDown()
+  await qb
+  assert.equal(b.exits(), 1)
+  assert.equal(b.up.installs.length, 0, 'no silent installer during a log-off')
+})
+
+test('flow: no hold during an OS shutdown / log-off, nor without Later', async () => {
+  const t = setup({ feed: '0.3.2' })
+  await t.flow.check()
+  assert.equal(t.flow.onBeforeQuit(), 'pass', 'box unanswered: no install on quit')
+  t.ui.readies[0].answer('later')
   await sleep(0)
-  up.feed = '0.3.3'
-  up.holdDownloads = true
-  await alive(flow.installOnQuit())
-  assert.equal(exits(), 1)
-  assert.equal(up.installs.length, 0)
+  assert.equal(t.flow.onBeforeQuit(), 'hold')
+  t.flow.systemShuttingDown()
+  assert.equal(t.flow.onBeforeQuit(), 'pass')
+  assert.equal(t.exits(), 0, 'no hold was running: the OS quit just goes on')
+})
+
+test('flow: a quit while Restart now is still re-checking is not held a second time', async () => {
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  await t.flow.check({ manual: true }) // shows the ready box again
+  t.up.hang = true // the Restart re-check takes its time
+  t.ui.openReady()[0].answer('restart')
+  await waitFor(() => t.flow.state().busy === 'install', 'restart flow')
+  assert.equal(t.flow.onBeforeQuit(), 'pass', 'no second, concurrent install flow')
 })
 
 test('flow: an updater without install() (macOS) uses quitAndInstall; if that does not quit, the app exits', async () => {
-  const { up, ui, flow, exits } = setup({ feed: '0.3.2', timing: { installFallbackMs: 20 }, noSyncInstall: true })
-  await flow.check()
-  ui.readies[0].answer('later')
-  await sleep(0)
-  await flow.installOnQuit()
-  assert.deepEqual(up.installs, [{ version: '0.3.2', silent: true, forceRun: false, via: 'quitAndInstall' }])
-  assert.equal(exits(), 0)
-  await waitFor(() => exits() === 1, 'fallback exit')
+  const t = setup({ feed: '0.3.2', timing: { installFallbackMs: 20 }, noSyncInstall: true })
+  await laterOn(t)
+  await t.flow.installOnQuit()
+  assert.deepEqual(t.up.installs, [{ version: '0.3.2', silent: true, forceRun: false, via: 'quitAndInstall' }])
+  assert.equal(t.flow.onBeforeQuit(), 'pass', "quitAndInstall's own quit goes through")
+  assert.equal(t.exits(), 0)
+  await waitFor(() => t.exits() === 1, 'fallback exit')
 })
 
-test('flow: the quit is never held during an OS shutdown / log-off, nor without Later', async () => {
-  const { ui, flow } = setup({ feed: '0.3.2' })
-  await flow.check()
-  assert.equal(flow.shouldHoldQuit(), false, 'box unanswered: no install on quit')
-  ui.readies[0].answer('later')
-  await sleep(0)
-  flow.systemShuttingDown()
-  assert.equal(flow.shouldHoldQuit(), false)
+test('flow: Restart now that does not take the app down tells the user', async () => {
+  const t = setup({ feed: '0.3.2', timing: { installFallbackMs: 20 } })
+  await t.flow.check()
+  t.ui.readies[0].answer('restart')
+  await waitFor(() => t.ui.notices.length === 1, 'notice')
+  assert.deepEqual(t.ui.notices, [['install-failed', '0.3.2']])
+  assert.equal(t.flow.state().busy, null, 'the user can try again')
+})
+
+test('flow: a pending file that vanished is never installed (the running AppImage would be deleted)', async () => {
+  let present = true
+  const a = setup({ feed: '0.3.2', fileExists: () => present })
+  await a.flow.check()
+  present = false
+  a.ui.readies[0].answer('restart')
+  await waitFor(() => a.ui.notices.length === 1, 'notice')
+  assert.deepEqual(a.ui.notices, [['install-failed', '0.3.2']])
+  assert.equal(a.up.installs.length, 0)
+
+  let there = true
+  const b = setup({ feed: '0.3.2', fileExists: () => there })
+  await laterOn(b)
+  there = false
+  await b.flow.installOnQuit()
+  assert.equal(b.up.installs.length, 0)
+  assert.equal(b.exits(), 1, 'the quit still happens')
 })
 
 test('flow: a manual check after Later shows the ready box again', async () => {
-  const { ui, flow } = setup({ feed: '0.3.2' })
-  await flow.check()
-  ui.readies[0].answer('later')
-  await sleep(0)
-  await flow.check()
-  assert.equal(ui.readies.length, 1, 'background checks stay quiet after Later')
-  await flow.check({ manual: true })
-  assert.deepEqual(ui.readies.map((b) => b.version), ['0.3.2', '0.3.2'])
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  await t.flow.check()
+  assert.equal(t.ui.readies.length, 1, 'background checks stay quiet after Later')
+  await t.flow.check({ manual: true })
+  assert.deepEqual(t.ui.readies.map((b) => b.version), ['0.3.2', '0.3.2'])
 })
 
-test('flow: manual check feedback — up to date, unreachable, downloading', async () => {
+test('flow: manual check feedback — up to date, unreachable, cannot update itself, downloading', async () => {
   const a = setup({ feed: '0.3.1' })
   await a.flow.check({ manual: true })
   assert.deepEqual(a.ui.notices, [['up-to-date', '0.3.1']])
@@ -359,10 +484,23 @@ test('flow: manual check feedback — up to date, unreachable, downloading', asy
   b.up.fail = new Error('offline')
   await b.flow.check({ manual: true })
   assert.deepEqual(b.ui.notices, [['check-failed', '0.3.1']])
+  const i = setup({ feed: '0.3.2' })
+  i.up.inactive = true // e.g. the npm launcher's extracted run, linux-unpacked
+  await i.flow.check({ manual: true })
+  assert.deepEqual(i.ui.notices, [['inactive', '0.3.1']])
   const c = setup({ feed: '0.3.2' })
   await c.flow.check({ manual: true })
   assert.deepEqual(c.ui.notices, [['downloading', '0.3.2']])
   assert.equal(c.ui.readies[0].version, '0.3.2')
+})
+
+test('flow: a newer release this machine is not offered (isUpdateAvailable: false) is not downloaded', async () => {
+  const t = setup({ feed: '0.3.2' })
+  t.up.unavailable = true
+  await t.flow.check({ manual: true })
+  assert.deepEqual(t.up.downloads, [])
+  assert.deepEqual(t.ui.readies, [])
+  assert.deepEqual(t.ui.notices, [['up-to-date', '0.3.1']])
 })
 
 test('flow: a release pulled from the feed is dropped; Restart now then installs nothing', async () => {
@@ -436,6 +574,86 @@ test('flow: maybeCheck — due after the min age; a failed check is retried afte
   assert.equal(up.checks, 4)
 })
 
+test('flow: a stalled check times out and is dropped, so later checks send a new request', async () => {
+  let now = 1_000_000
+  const t = setup({ feed: '0.3.2', now: () => now, timing: { checkMs: 20 } })
+  t.up.hang = true
+  await alive(t.flow.check())
+  assert.equal(t.resets(), 1, 'the stalled electron-updater check is un-pinned')
+  t.up.hang = false
+  now += 3 * 60_000
+  assert.equal(t.flow.maybeCheck(0), true, 'not blocked by the stalled one')
+  await waitFor(() => t.ui.readies.length === 1, 'ready box')
+  assert.equal(t.up.checks, 2)
+})
+
+test('flow: portable (notify) never downloads or installs; it points at the new download', async () => {
+  const t = setup({ feed: '0.3.2', mode: 'notify' })
+  await t.flow.check()
+  assert.deepEqual(t.up.downloads, [], 'no setup.exe download')
+  assert.deepEqual(t.ui.avails.map((b) => b.version), ['0.3.2'])
+  await t.flow.check()
+  assert.equal(t.ui.avails.length, 1, 'offered once per version in the background')
+  t.ui.avails[0].answer('download')
+  await sleep(0)
+  assert.deepEqual(t.ui.opened, ['0.3.2'])
+  await t.flow.check({ manual: true })
+  assert.equal(t.ui.avails.length, 2, 'a manual check offers it again')
+  assert.equal(t.flow.onBeforeQuit(), 'pass', 'no quit hold, no install on quit')
+  await t.flow.installNow()
+  assert.equal(t.up.installs.length, 0)
+  assert.deepEqual(t.ui.readies, [])
+})
+
+test('flow: .deb (restart-only) — Later never installs on quit; Restart now still does', async () => {
+  const t = setup({ feed: '0.3.2', mode: 'restart-only' })
+  await t.flow.check()
+  assert.equal(t.ui.readies[0].mode, 'restart-only', 'the box says installing asks for a password')
+  t.ui.readies[0].answer('later')
+  await sleep(0)
+  assert.equal(t.flow.onBeforeQuit(), 'pass', 'no pkexec password prompt at quit')
+  await t.flow.check({ manual: true })
+  t.ui.openReady()[0].answer('restart')
+  await waitFor(() => t.up.installs.length === 1, 'install')
+  assert.deepEqual(t.up.installs, [{ version: '0.3.2', silent: false, forceRun: true, via: 'quitAndInstall' }])
+})
+
+// ── AgentManager.disposeAll runs once (a held quit fires before-quit twice) ────
+
+test('AgentManager.disposeAll is a no-op after its first run (no second SIGINT to external loops)', async () => {
+  const { AgentManager } = await importBundled('src/main/agentManager.ts')
+  const m = new AgentManager()
+  let reaps = 0
+  let extLookups = 0
+  ;(m as any)._paths = ['/nowhere/agent-a']
+  ;(m as any)._reapLeader = () => { reaps++ }
+  ;(m as any)._externalPids = () => { extLookups++; return [] }
+  m.disposeAll()
+  m.disposeAll()
+  assert.equal(reaps, 1)
+  assert.equal(extLookups, 1)
+})
+
+// ── versioned AppImage names ───────────────────────────────────────────────────
+
+test('keepAppImageName: the old versioned name keeps launching the newest file, with no pile-up', () => {
+  const dir = testDir('appimage-name-')
+  const p = (n: string): string => path.join(dir, n)
+  // electron-updater has moved 0.3.2 in under its own name and deleted 0.3.1.
+  fs.writeFileSync(p('AutoDev-0.3.2-x86_64.AppImage'), '0.3.2')
+  assert.deepEqual(keepAppImageName(p('AutoDev-0.3.1-x86_64.AppImage'), p('AutoDev-0.3.2-x86_64.AppImage')), [p('AutoDev-0.3.1-x86_64.AppImage')])
+  assert.equal(fs.readlinkSync(p('AutoDev-0.3.1-x86_64.AppImage')), 'AutoDev-0.3.2-x86_64.AppImage', 'relative link')
+  // Next update: $APPIMAGE is the real 0.3.2 file; 0.3.3 arrives, 0.3.2 is deleted.
+  fs.rmSync(p('AutoDev-0.3.2-x86_64.AppImage'))
+  fs.writeFileSync(p('AutoDev-0.3.3-x86_64.AppImage'), '0.3.3')
+  keepAppImageName(p('AutoDev-0.3.2-x86_64.AppImage'), p('AutoDev-0.3.3-x86_64.AppImage'))
+  assert.equal(fs.readFileSync(p('AutoDev-0.3.1-x86_64.AppImage'), 'utf8'), '0.3.3', 'the original name resolves to the newest in one hop')
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['AutoDev-0.3.1-x86_64.AppImage', 'AutoDev-0.3.3-x86_64.AppImage'], 'no link left for the intermediate name')
+  // Same name (unversioned, replaced in place) or another folder: nothing to do.
+  assert.deepEqual(keepAppImageName(p('AutoDev-0.3.3-x86_64.AppImage'), p('AutoDev-0.3.3-x86_64.AppImage')), [])
+  assert.deepEqual(keepAppImageName(p('x.AppImage'), path.join(testDir('other-'), 'y.AppImage')), [])
+})
+
 // ── autoUpdate.ts wiring (electron + electron-updater stubbed) ────────────────
 
 const ELECTRON_STUB = `
@@ -443,17 +661,20 @@ const ELECTRON_STUB = `
   export const app = T.app
   export const dialog = T.dialog
   export const powerMonitor = T.powerMonitor
+  export const session = T.session
+  export const shell = T.shell
   export const BrowserWindow = class {}
-  export default { app, dialog, powerMonitor, BrowserWindow }
+  export default { app, dialog, powerMonitor, session, shell, BrowserWindow }
 `
 const UPDATER_STUB = `
   const T = globalThis.__autoUpdateTest
   export const autoUpdater = T.updater
   export const CancellationToken = T.CancellationToken
-  export default { autoUpdater, CancellationToken }
+  export const DebUpdater = T.DebUpdater
+  export default { autoUpdater, CancellationToken, DebUpdater }
 `
 
-function wiringHarness() {
+function wiringHarness(o: { deb?: boolean } = {}) {
   const app = Object.assign(new EventEmitter(), {
     isPackaged: true, quits: 0, exits: [] as number[], getVersion: () => '0.3.1',
     quit() { app.quits++ }, exit(code: number) { app.exits.push(code) }
@@ -468,25 +689,39 @@ function wiringHarness() {
       })
     }
   }
-  const updater = Object.assign(new EventEmitter(), {
+  class DebUpdater extends EventEmitter {}
+  const base = o.deb ? new DebUpdater() : new EventEmitter()
+  const pendingDir = testDir('wiring-pending-')
+  const updater = Object.assign(base, {
     autoDownload: true,
     autoInstallOnAppQuit: true,
     logger: null as unknown,
     feed: '0.3.2',
     checks: 0,
     notifyCalls: 0,
+    downloads: 0,
+    hang: false,
     pending: null as string | null,
     installs: [] as Array<[string | null, boolean, boolean, string]>,
-    checkForUpdates() { updater.checks++; return Promise.resolve({ updateInfo: { version: updater.feed } }) },
+    checkForUpdates() {
+      updater.checks++
+      if (updater.hang) return new Promise(() => {})
+      return Promise.resolve({ isUpdateAvailable: compareVersions(updater.feed, '0.3.1') > 0, updateInfo: { version: updater.feed } })
+    },
     checkForUpdatesAndNotify() { updater.notifyCalls++; return Promise.resolve(null) },
     downloadUpdate() {
+      updater.downloads++
       updater.pending = updater.feed
+      fs.writeFileSync(pendingFile()!, updater.feed)
       updater.emit('update-downloaded', { version: updater.feed })
       return Promise.resolve([])
     },
     quitAndInstall(s: boolean, f: boolean) { updater.installs.push([updater.pending, s, f, 'quitAndInstall']) },
     install(s: boolean, f: boolean) { updater.installs.push([updater.pending, s, f, 'install']); return true }
   })
+  // electron-updater's BaseUpdater getter (Object.assign would have called it too early).
+  const pendingFile = (): string | null => (updater.pending ? path.join(pendingDir, `AutoDev-${updater.pending}.AppImage`) : null)
+  Object.defineProperty(updater, 'installerPath', { get: pendingFile })
   const win = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     isVisible: () => true,
@@ -494,13 +729,42 @@ function wiringHarness() {
     progress: [] as number[],
     setProgressBar(f: number) { win.progress.push(f) }
   })
-  ;(globalThis as any).__autoUpdateTest = { app, dialog, powerMonitor: new EventEmitter(), updater, CancellationToken: Token }
-  return { app, dialog, boxes, updater, win, powerMonitor: (globalThis as any).__autoUpdateTest.powerMonitor as EventEmitter }
+  const flushes: number[] = []
+  const opened: string[] = []
+  const T = {
+    app, dialog, powerMonitor: new EventEmitter(), updater, CancellationToken: Token, DebUpdater,
+    session: { defaultSession: { cookies: { flushStore: () => { flushes.push(Date.now()); return Promise.resolve() } } } },
+    shell: { openExternal: (u: string) => { opened.push(u); return Promise.resolve() } }
+  }
+  ;(globalThis as any).__autoUpdateTest = T
+  return { app, dialog, boxes, updater, win, flushes, opened, powerMonitor: T.powerMonitor }
 }
 
-test('wiring: no auto-download, no electron-updater install-on-quit, checkForUpdates only, our box names the version', async () => {
-  const h = wiringHarness()
+/**
+ * Import autoUpdate.ts against the stubs. It registers SIGTERM/SIGHUP listeners on
+ * this very process (non-Windows); they are removed after the test so they can
+ * never keep the test runner from stopping this file.
+ */
+async function loadGlue(t: { after: (fn: () => void) => void }) {
+  const before = { SIGTERM: process.listeners('SIGTERM'), SIGHUP: process.listeners('SIGHUP') }
+  /** The signal listeners autoUpdate.ts added (call these, not process.emit: the test runner has its own). */
+  const added = (sig: 'SIGTERM' | 'SIGHUP'): Array<(s: string) => void> =>
+    process.listeners(sig).filter((l) => !before[sig].includes(l)) as Array<(s: string) => void>
+  t.after(() => {
+    for (const sig of ['SIGTERM', 'SIGHUP'] as const) for (const l of added(sig)) process.removeListener(sig, l)
+  })
   const mod = await importBundled('src/main/autoUpdate.ts', { stubs: { electron: ELECTRON_STUB, 'electron-updater': UPDATER_STUB } })
+  return { ...mod, addedSignalListeners: added }
+}
+
+test('wiring: no auto-download, checkForUpdates only, our box names the version; the quit hold ends with will-quit + app.exit', async (t) => {
+  const h = wiringHarness()
+  // index.ts registers its quit cleanup at load, before autoUpdate.ts.
+  let cleanups = 0
+  let flushOnWillQuit = 0
+  h.app.on('before-quit', () => { cleanups++ })
+  h.app.on('will-quit', () => { flushOnWillQuit++ })
+  const mod = await loadGlue(t)
   mod.initAutoUpdate(() => h.win, { delayMs: 0 })
   await waitFor(() => h.boxes.length === 1, 'ready box')
   assert.equal(h.updater.autoDownload, false)
@@ -509,42 +773,123 @@ test('wiring: no auto-download, no electron-updater install-on-quit, checkForUpd
   assert.equal(h.updater.notifyCalls, 0, 'no checkForUpdatesAndNotify → no duplicate OS notification')
   assert.equal(h.boxes[0].opts.message, 'AutoDev 0.3.2 is ready')
   assert.deepEqual(h.boxes[0].opts.buttons, ['Restart now', 'Later'])
+  assert.match(h.boxes[0].opts.detail, /installs when you quit/)
   assert.equal(h.boxes[0].parent, h.win, 'parented to the visible window')
-  // Hooks for focus / resume / quit / Windows session end are in place.
+  // Hooks for focus / resume / quit / session end are in place.
   assert.equal(h.app.listenerCount('browser-window-focus'), 1)
   assert.equal(h.powerMonitor.listenerCount('resume'), 1)
-  assert.equal(h.app.listenerCount('before-quit'), 1)
+  assert.equal(h.app.listenerCount('before-quit'), 2)
   assert.equal(h.win.listenerCount('session-end'), 1)
   assert.equal(h.powerMonitor.listenerCount('shutdown'), 0, 'no logind shutdown inhibitor on Linux')
 
-  // Later, then a newer release, then quit: the quit is held, the newer one fetched + installed.
+  // Later, then a newer release, then Quit twice (nothing seemed to happen).
   h.boxes[0].answer(1)
   await sleep(0)
   h.updater.feed = '0.3.3'
-  let prevented = false
-  h.app.emit('before-quit', { preventDefault: () => { prevented = true } })
-  assert.equal(prevented, true, 'quit held for the feed re-check')
-  await waitFor(() => h.updater.installs.length === 1, 'install on quit')
-  assert.deepEqual(h.updater.installs, [['0.3.3', true, false, 'install']])
-  assert.deepEqual(h.app.exits, [0], 'ends with app.exit: the app cleanup in before-quit is not run twice')
+  h.updater.hang = true // the re-check takes its time
+  const quit = (): boolean => { let p = false; h.app.emit('before-quit', { preventDefault: () => { p = true } }); return p }
+  assert.equal(quit(), true, 'quit held for the feed re-check')
+  assert.equal(h.boxes.at(-1)!.opts.message, 'Updating AutoDev before it closes…', 'the hold box is up at once')
+  assert.equal(quit(), true, 'a second Quit during the hold is swallowed, not passed through')
+  assert.equal(cleanups, 2, "index.ts's listener still runs; AgentManager.disposeAll makes the second pass a no-op")
+  h.updater.hang = false
+  await waitFor(() => h.app.exits.length === 1, 'exit after the install', 8000)
+  assert.deepEqual(h.updater.installs, [['0.3.2', true, false, 'install']], 'feed timed out (5 s) → the download is installed')
+  assert.deepEqual(h.app.exits, [0])
+  assert.equal(flushOnWillQuit, 1, 'will-quit listeners (office token flush) run before app.exit')
+  assert.equal(h.flushes.length, 1, 'cookie store flushed')
   assert.equal(h.app.quits, 0)
-  assert.ok(h.boxes.some((b) => b.opts.message === 'A newer version, AutoDev 0.3.3, is available — downloading…' &&
-    b.opts.buttons[0] === 'Quit without updating'))
-  let preventedAgain = false
-  h.app.emit('before-quit', { preventDefault: () => { preventedAgain = true } })
-  assert.equal(preventedAgain, false, "the install's own quit goes through")
 })
 
-test('wiring: manual check gives feedback; a hidden window gets an unparented box', async () => {
+test('wiring: manual check gives feedback; a hidden window gets an unparented box', async (t) => {
   const h = wiringHarness()
   h.updater.feed = '0.3.1'
   h.win.isVisible = () => false
-  const mod = await importBundled('src/main/autoUpdate.ts', { stubs: { electron: ELECTRON_STUB, 'electron-updater': UPDATER_STUB } })
+  const mod = await loadGlue(t)
   mod.initAutoUpdate(() => h.win, { delayMs: 60_000 }) // background start far away
   mod.checkForUpdatesManually()
   await waitFor(() => h.boxes.length === 1, 'notice')
   assert.equal(h.boxes[0].opts.message, 'You’re up to date')
   assert.equal(h.boxes[0].parent, null)
+})
+
+test('wiring: SIGTERM (Linux logout/shutdown) quits without a hold and installs nothing', { skip: process.platform === 'win32' }, async (t) => {
+  const h = wiringHarness()
+  const mod = await loadGlue(t)
+  mod.initAutoUpdate(() => h.win, { delayMs: 0 })
+  await waitFor(() => h.boxes.length === 1, 'ready box')
+  h.boxes[0].answer(1) // Later
+  await sleep(0)
+  assert.equal(mod.addedSignalListeners('SIGHUP').length, 1)
+  const term = mod.addedSignalListeners('SIGTERM')
+  assert.equal(term.length, 1)
+  term[0]('SIGTERM')
+  assert.equal(h.app.quits, 1, 'the signal still quits the app')
+  let prevented = false
+  h.app.emit('before-quit', { preventDefault: () => { prevented = true } })
+  assert.equal(prevented, false)
+  await sleep(20)
+  assert.deepEqual(h.updater.installs, [])
+})
+
+test('wiring: .deb build — the box mentions the password and Later never holds the quit', async (t) => {
+  const h = wiringHarness({ deb: true })
+  const mod = await loadGlue(t)
+  mod.initAutoUpdate(() => h.win, { delayMs: 0 })
+  await waitFor(() => h.boxes.length === 1, 'ready box')
+  assert.match(h.boxes[0].opts.detail, /asks for your password/)
+  h.boxes[0].answer(1)
+  await sleep(0)
+  let prevented = false
+  h.app.emit('before-quit', { preventDefault: () => { prevented = true } })
+  assert.equal(prevented, false)
+  assert.deepEqual(h.updater.installs, [])
+})
+
+test('wiring: Windows portable — no download, a "Download" box linking the new portable exe', async (t) => {
+  const h = wiringHarness()
+  const res = testDir('portable-res-')
+  fs.writeFileSync(path.join(res, 'app-update.yml'), 'provider: generic\nurl: http://127.0.0.1:9/feed/\nupdaterCacheDirName: x\n')
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const resources = Object.getOwnPropertyDescriptor(process, 'resourcesPath')
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+  Object.defineProperty(process, 'resourcesPath', { value: res, configurable: true, writable: true })
+  process.env.PORTABLE_EXECUTABLE_DIR = res
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform)
+    if (resources) Object.defineProperty(process, 'resourcesPath', resources)
+    else delete (process as any).resourcesPath
+    delete process.env.PORTABLE_EXECUTABLE_DIR
+  })
+  const mod = await loadGlue(t)
+  mod.initAutoUpdate(() => h.win, { delayMs: 0 })
+  await waitFor(() => h.boxes.length === 1, 'available box')
+  assert.equal(h.updater.downloads, 0, 'the setup.exe is never downloaded')
+  assert.equal(h.boxes[0].opts.message, 'AutoDev 0.3.2 is available')
+  assert.deepEqual(h.boxes[0].opts.buttons, ['Download', 'Later'])
+  h.boxes[0].answer(0)
+  await waitFor(() => h.opened.length === 1, 'download opened')
+  assert.deepEqual(h.opened, ['http://127.0.0.1:9/feed/AutoDev-0.3.2-portable.exe'])
+  let prevented = false
+  h.app.emit('before-quit', { preventDefault: () => { prevented = true } })
+  assert.equal(prevented, false, 'no quit hold, no silent setup.exe')
+  assert.deepEqual(h.updater.installs, [])
+})
+
+test('wiring: appimage-filename-updated keeps the old versioned name launching the new file', async (t) => {
+  const h = wiringHarness()
+  const dir = testDir('wiring-appimage-')
+  const oldPath = path.join(dir, 'AutoDev-0.3.1-x86_64.AppImage')
+  const newPath = path.join(dir, 'AutoDev-0.3.2-x86_64.AppImage')
+  fs.writeFileSync(newPath, 'new')
+  const prev = process.env.APPIMAGE
+  process.env.APPIMAGE = oldPath
+  t.after(() => { if (prev === undefined) delete process.env.APPIMAGE; else process.env.APPIMAGE = prev })
+  const mod = await loadGlue(t)
+  mod.checkForUpdatesManually() // wires the updater
+  await waitFor(() => h.updater.listenerCount('appimage-filename-updated') === 1, 'listener')
+  h.updater.emit('appimage-filename-updated', newPath)
+  assert.equal(fs.readlinkSync(oldPath), 'AutoDev-0.3.2-x86_64.AppImage')
 })
 
 // ── The real electron-updater against a local feed (Linux AppImage path) ──────
@@ -626,6 +971,8 @@ async function realUpdater(dir: string, port: number, current: string) {
   u.disableDifferentialDownload = true // the fake AppImage has no embedded blockmap
   u.autoDownload = false
   u.autoInstallOnAppQuit = false
+  // As autoUpdate.ts wires it: a versioned name keeps launching the new file.
+  u.on('appimage-filename-updated', (dest: string) => keepAppImageName(process.env.APPIMAGE ?? '', dest))
   return { u, quits, exits, CancellationToken, pendingDir: path.join(dir, 'cache', 'autodev-updater-test', 'pending') }
 }
 
@@ -634,6 +981,7 @@ function realFlow(r: Awaited<ReturnType<typeof realUpdater>>, current: string) {
   const flow = new UpdateFlow({
     updater: r.u, ui, currentVersion: current,
     newCancelToken: () => new r.CancellationToken(),
+    fileExists: (p) => fs.existsSync(p),
     exitApp: () => { r.exits.push(Date.now()) },
     timing: { installFallbackMs: 10 * 60_000 }
   })
@@ -641,9 +989,9 @@ function realFlow(r: Awaited<ReturnType<typeof realUpdater>>, current: string) {
   return { flow, ui }
 }
 
-async function appImageEnv(name: string) {
+async function appImageEnv(name: string, fileName = 'AutoDev.AppImage') {
   const dir = testDir(`au-${name}-`)
-  const appImage = path.join(dir, 'AutoDev.AppImage') // no version in the name → replaced in place
+  const appImage = path.join(dir, fileName)
   fs.writeFileSync(appImage, '#!/bin/sh\n# AutoDev 0.3.1\nexit 0\n', { mode: 0o755 })
   process.env.APPIMAGE = appImage
   const feed = startFeed()
@@ -729,11 +1077,42 @@ test('real electron-updater: Later, then 0.3.3 ships, then quit → 0.3.3 is ins
     ui.readies[0].answer('later')
     await sleep(0)
     env.feed.publish('0.3.3')
-    assert.equal(flow.shouldHoldQuit(), true)
+    assert.equal(flow.onBeforeQuit(), 'hold')
     await flow.installOnQuit()
-    assert.equal(r.exits.length, 1, 'exits right after the synchronous install')
-    assert.equal(r.quits.length, 0, 'no second quit (before-quit) from electron-updater')
+    assert.equal(ui.holds.length, 1, 'the hold box was up during the re-check')
     assert.deepEqual(ui.fetching.map((w) => [w.version, w.mode]), [['0.3.3', 'quit']])
     assert.equal(installedVersion(env.appImage), '0.3.3')
+    assert.equal(r.exits.length, 1, 'exits right after the synchronous install')
+    assert.equal(r.quits.length, 0, 'no second quit (before-quit) from electron-updater')
+  } finally { await env.done() }
+})
+
+test('real electron-updater: a versioned AppImage name keeps launching the newest across two updates', linuxOnly, async () => {
+  useFakeElectron()
+  const env = await appImageEnv('versioned', 'AutoDev-0.3.1-x86_64.AppImage')
+  const at = (n: string): string => path.join(env.dir, n)
+  const appImages = (): string[] => fs.readdirSync(env.dir).filter((f) => f.endsWith('.AppImage')).sort()
+  try {
+    // 0.3.1 → 0.3.2 on quit after Later.
+    const r1 = await realUpdater(env.dir, env.port, '0.3.1')
+    const one = realFlow(r1, '0.3.1')
+    env.feed.publish('0.3.2')
+    await one.flow.check()
+    one.ui.readies[0].answer('later')
+    await sleep(0)
+    await one.flow.installOnQuit()
+    assert.equal(fs.lstatSync(at('AutoDev-0.3.2-x86_64.AppImage')).isSymbolicLink(), false, 'electron-updater wrote the new version under its own name')
+    assert.equal(fs.readlinkSync(at('AutoDev-0.3.1-x86_64.AppImage')), 'AutoDev-0.3.2-x86_64.AppImage')
+    assert.equal(installedVersion(at('AutoDev-0.3.1-x86_64.AppImage')), '0.3.2', 'a launcher pinned to the old name runs 0.3.2')
+    // The AppImage runtime sets $APPIMAGE to the real file; 0.3.2 → 0.3.3 via Restart now.
+    process.env.APPIMAGE = at('AutoDev-0.3.2-x86_64.AppImage')
+    const r2 = await realUpdater(env.dir, env.port, '0.3.2')
+    const two = realFlow(r2, '0.3.2')
+    env.feed.publish('0.3.3')
+    await two.flow.check()
+    two.ui.readies[0].answer('restart')
+    await waitFor(() => r2.quits.length === 1, 'restart', 15_000)
+    assert.deepEqual(appImages(), ['AutoDev-0.3.1-x86_64.AppImage', 'AutoDev-0.3.3-x86_64.AppImage'], 'one real file + the original name')
+    assert.equal(installedVersion(at('AutoDev-0.3.1-x86_64.AppImage')), '0.3.3')
   } finally { await env.done() }
 })
