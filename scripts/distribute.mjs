@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pruneDownloads } from './prune-downloads.mjs';
 import { REQUIRED_ALIASES, devDownloadUrl, isServedDownload, refreshAliases } from './download-aliases.mjs';
+import { FEED_FILES, feedsLast } from './feed-files.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -62,8 +63,9 @@ const CREDENTIALS_FILE = process.env.AUTODEV_CREDENTIALS
 const PROD_URL = process.env.AUTODEV_PROD_URL || 'https://app.pixeloffice.org/download';
 const MIRROR_URL = process.env.AUTODEV_MIRROR_URL || 'https://autoaidev.com/releases';
 
-// The three auto-update feeds that travel with the artifacts.
-const YML_FEEDS = ['latest-linux.yml', 'latest.yml', 'latest-mac.yml'];
+// The three auto-update feeds that travel with the artifacts. They are always
+// sent in a second pass, after the files they name (scripts/feed-files.mjs).
+const YML_FEEDS = FEED_FILES;
 
 // Stable AutoAIDev-desktop-latest.* download-button aliases: the logic lives in
 // scripts/download-aliases.mjs (shared with publish.mjs, which reconciles the DEV
@@ -133,7 +135,12 @@ function filesToDistribute() {
 function distributeProd(files) {
   say(`\n• PROD → ${PROD_DOWNLOAD_DIR}`);
   fs.mkdirSync(PROD_DOWNLOAD_DIR, { recursive: true });
-  execFileSync('rsync', ['-a', '--itemize-changes', ...files, `${PROD_DOWNLOAD_DIR}/`], { stdio: 'inherit' });
+  // Installers + blockmaps first, the latest*.yml feeds last: a client must never
+  // read a feed that names a file that isn't there yet. (rsync writes each file to
+  // a temp name and renames it, so every file appears whole.)
+  for (const batch of feedsLast(files)) {
+    if (batch.length) execFileSync('rsync', ['-a', '--itemize-changes', ...batch, `${PROD_DOWNLOAD_DIR}/`], { stdio: 'inherit' });
+  }
   say(`• pruning PROD (keep newest ${KEEP_RELEASES}, mac zips preserved)`);
   pruneDownloads(PROD_DOWNLOAD_DIR, KEEP_RELEASES, say, { preserveMacZips: true });
   // Reconcile the stable AutoAIDev-desktop-latest.* aliases so the self-host
@@ -147,9 +154,12 @@ function distributeMirror(files, pw) {
   const sshOpt = `ssh -p ${PORT} -o StrictHostKeyChecking=no -o ConnectTimeout=20`;
   say(`\n• MIRROR → ${USER}@${HOST}:${REMOTE_RELEASES} (port ${PORT})`);
 
-  // rsync the current version's artifacts + feeds up.
-  execFileSync('sshpass', ['-e', 'rsync', '-az', '--itemize-changes', '-e', sshOpt,
-    ...files, `${USER}@${HOST}:${REMOTE_RELEASES}/`], { stdio: 'inherit', env });
+  // rsync the current version's artifacts up, then the feeds (same rule as PROD).
+  for (const batch of feedsLast(files)) {
+    if (!batch.length) continue;
+    execFileSync('sshpass', ['-e', 'rsync', '-az', '--itemize-changes', '-e', sshOpt,
+      ...batch, `${USER}@${HOST}:${REMOTE_RELEASES}/`], { stdio: 'inherit', env });
+  }
 
   // Repoint the stable aliases to the newest versioned files.
   say(`• refreshing stable aliases (${REMOTE_ALIAS_REFRESH} ${REMOTE_RELEASES})`);

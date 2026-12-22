@@ -18,9 +18,13 @@ export function testDir(prefix: string): string {
 }
 process.setMaxListeners(0)
 
-export async function importBundled<T = any>(entry: string): Promise<T> {
+/**
+ * `stubs` replaces whole modules with the given JS source (e.g. a test-controlled
+ * `electron` or `electron-updater`); the default `electron` stub is used otherwise.
+ */
+export async function importBundled<T = any>(entry: string, opts: { stubs?: Record<string, string> } = {}): Promise<T> {
   const dir = testDir('autodev-app-test-')
-  const stub = `
+  const defaultElectron = `
     const userData = ${JSON.stringify(dir)}
     export const app = { getPath: () => userData, getAppPath: () => userData, getVersion: () => '0.0.0-test', isPackaged: false, on() {}, whenReady: () => Promise.resolve() }
     export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => String(b) }
@@ -29,6 +33,9 @@ export async function importBundled<T = any>(entry: string): Promise<T> {
     export const ipcMain = { handle() {}, on() {} }
     export default { app, safeStorage, shell, BrowserWindow, ipcMain }
   `
+  const stubs: Record<string, string> = { electron: defaultElectron, ...(opts.stubs ?? {}) }
+  const escapeRe = (k: string): string => k.replace(/[.*+?^$()|[\]\\{}-]/g, '\\$&')
+  const stubFilter = new RegExp('^(' + Object.keys(stubs).map(escapeRe).join('|') + ')$')
   const out = await build({
     entryPoints: [resolve(ROOT, entry)],
     bundle: true,
@@ -46,10 +53,10 @@ export async function importBundled<T = any>(entry: string): Promise<T> {
     // React's CJS build calls require(); give the ESM bundle one.
     banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
     plugins: [{
-      name: 'electron-stub',
+      name: 'module-stubs',
       setup(b) {
-        b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }))
-        b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: stub, loader: 'js' }))
+        b.onResolve({ filter: stubFilter }, (a) => ({ path: a.path, namespace: 'stub' }))
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({ contents: stubs[a.path], loader: 'js' }))
       }
     }]
   })
