@@ -1,0 +1,78 @@
+/**
+ * Pure helpers for the Modern skin's agent sidebar — what one row says, how the
+ * list is ordered and filtered. No React, no window: unit-tested in
+ * test/skins.test.mts.
+ *
+ * Every string here comes from data the fleet store already has (AgentState). The
+ * sidebar never reads `lastOutput`: that field is only shipped for the one agent a
+ * view is watching, so using it would either show stale text or make main stream
+ * every agent's output.
+ */
+import {
+  type AgentState,
+  agentHeadline,
+  attentionSummary,
+  isAttention,
+  needsUserAttention,
+  rowMeta,
+  stateLabelForAgent,
+  stripTaskHash
+} from '@renderer/services/model'
+
+export type RowTone = 'default' | 'attention' | 'error'
+
+/** The one-line preview under an agent's name. */
+export function rowPreview(a: AgentState): { text: string; tone: RowTone } {
+  if (isAttention(a)) {
+    // The short reason the rail already uses ("waiting on you", "timed out"…);
+    // the full sentence stays in the tooltip (rowTitle).
+    const m = rowMeta(a, undefined, false)
+    return { text: m.text || stateLabelForAgent(a), tone: m.tone === 'red' ? 'error' : 'attention' }
+  }
+  if (a.activity === 'working' && a.currentTask) return { text: stripTaskHash(a.currentTask), tone: 'default' }
+  const { total, done, remaining } = a.tasks
+  if (total > 0 && remaining === 0) return { text: `All ${total} task${total === 1 ? '' : 's'} done`, tone: 'default' }
+  if (total > 0) return { text: `${done} of ${total} tasks done`, tone: 'default' }
+  return { text: a.running ? 'Waiting for a task' : 'No tasks yet', tone: 'default' }
+}
+
+/** The short label in the row's top-right corner: the agent's state, in the app's
+ *  one status vocabulary. Deliberately not a running timer — a number that ticks
+ *  in every working row is noise — and the fleet data has no last-activity time to
+ *  show instead. */
+export function rowStatus(a: AgentState): string {
+  return stateLabelForAgent(a)
+}
+
+export function rowTitle(a: AgentState): string {
+  return attentionSummary(a) ?? `${agentHeadline(a)} — ${stateLabelForAgent(a)}`
+}
+
+/** Order: agents that need you are pinned on top; everyone else keeps the fleet's
+ *  own order. Starting or finishing work never moves a row, so the list does not
+ *  shift under the cursor — only a "needs you" does, and that is the point of it. */
+export function orderRows(agents: readonly AgentState[]): AgentState[] {
+  const rank = (a: AgentState): number => (needsUserAttention(a) ? 0 : 1)
+  return agents
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i)
+    .map((x) => x.a)
+}
+
+/** Case-insensitive match on the name, folder, office and provider. */
+export function filterRows(agents: readonly AgentState[], query: string): AgentState[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return agents.slice()
+  return agents.filter((a) =>
+    [agentHeadline(a), a.name, a.path, a.officeSlug, a.provider].some((v) => (v || '').toLowerCase().includes(q))
+  )
+}
+
+/** Two-letter initials for the signed-in account ("avery.kim@x.com" → "AK"). */
+export function accountInitials(email: string): string {
+  const local = (email || '').split('@')[0]
+  const parts = local.split(/[._\-+\s]+/).filter(Boolean)
+  if (parts.length === 0) return ''
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[1][0]).toUpperCase()
+}

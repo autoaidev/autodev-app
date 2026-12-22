@@ -1,9 +1,9 @@
 /*
  * Shared rich-markdown stylesheet — the ONE token-based ruleset for every panel
  * that renders agent / assistant / A2A / system narration as sanitized markdown
- * (see useMarkdown.ts). ChatTab, the ActivityStream rows, OfficeRoom and the
- * Sessions TranscriptPane all use `.dv-md`; the compact office AgentStream ticker
- * uses `.dv-md-inline`. Tokens only (theme.css) — theme-aware in dark + light. No
+ * (see useMarkdown.ts). ChatTab, the ActivityStream rows, OfficeRoom, the office
+ * AgentStream timeline and the Sessions TranscriptPane all use `.dv-md`; the
+ * AgentStream's one-line compact preview uses `.dv-md-inline`. Tokens only (theme.css) — theme-aware in dark + light. No
  * hardcoded hex. The container owns base font-size / colour; these rules style the
  * markdown block/inline elements and inherit that colour unless a mark overrides it.
  */

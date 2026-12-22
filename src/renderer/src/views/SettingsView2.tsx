@@ -19,6 +19,7 @@ import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { useOfficeConnection } from '@renderer/services/officeService'
 import { useAgents } from '@renderer/services/agentStore'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
+import { useSkin, SKINS } from '@renderer/services/skin'
 import { TailPath } from '@renderer/components/TailPath'
 import { applyPathRemap } from '@renderer/services/pathRemap'
 import {
@@ -194,6 +195,8 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   const { advanced } = useAdvancedMode()
   // App-wide theme preference (System/Dark/Light) — mirrors the top-nav ThemeToggle.
   const { theme, setTheme } = useTheme()
+  // App-wide skin (Classic / Modern) — the whole look and layout; applied live.
+  const { skin, setSkin } = useSkin()
   const NAV = useMemo(() => NAV_ALL.filter((n) => advanced || !n.advancedOnly), [advanced])
 
   // Open on the General pane (Appearance first).
@@ -914,6 +917,46 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       }}
                     >
                       {lbl}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* Skin — Classic (the original look, default) or Modern (rounded,
+                chat-first, agents in a sidebar). Independent of light/dark above;
+                saved at once and applied without a restart. */}
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={S.rowLabel}>Skin</div>
+                <div style={S.rowDesc}>
+                  {SKINS.find((k) => k.id === skin)?.hint} Changes right away; works with both light and dark.
+                </div>
+              </div>
+              <div role="radiogroup" aria-label="Skin" style={{ flexShrink: 0, display: 'inline-flex', borderRadius: 'var(--r-button)', border: '1px solid var(--bd-field)', background: 'var(--bg-input)', overflow: 'hidden' }}>
+                {SKINS.map((opt) => {
+                  const on = skin === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      title={opt.hint}
+                      data-testid={`skin-${opt.id}`}
+                      onClick={() => setSkin(opt.id)}
+                      style={{
+                        padding: '6px 14px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        fontFamily: 'var(--font-sans)',
+                        fontSize: 'var(--fs-desc)',
+                        fontWeight: on ? 700 : 500,
+                        background: on ? 'var(--accent)' : 'transparent',
+                        color: on ? 'var(--tx-onaccent)' : 'var(--tx-3)'
+                      }}
+                    >
+                      {opt.label}
                     </button>
                   )
                 })}

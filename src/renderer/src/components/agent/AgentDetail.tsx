@@ -1,6 +1,6 @@
 import React from 'react'
 import { memoRow } from '@renderer/lib/stableMemo'
-import { SegmentedTabs, Button, StatusPill, StatusDot, Icon, AgentAvatar, ProviderChip } from '@renderer/ui'
+import { SegmentedTabs, Button, IconButton, StatusPill, StatusDot, Icon, AgentAvatar, ProviderChip } from '@renderer/ui'
 import {
   AgentState,
   agentIdHash,
@@ -8,7 +8,8 @@ import {
   stateLabelForAgent,
   attentionTitle,
   attentionSummary,
-  agentHeadline
+  agentHeadline,
+  dotStatus
 } from '@renderer/services/model'
 import { providerAuthFor } from '@renderer/lib/providers'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
@@ -24,6 +25,7 @@ import { useAttachments, withAttachmentRefs } from './useAttachments'
 import { DiskUsageInline } from '@renderer/components/DiskUsageButton'
 import { RemoteRunModal } from '@renderer/modals/RemoteRunModal'
 import { useRemoteRun } from '@renderer/services/remoteRuns'
+import { useSkin } from '@renderer/services/skin'
 
 /**
  * AgentDetail — the center column of the Agent-detail screen (2a). One surface
@@ -173,6 +175,12 @@ export interface AgentDetailProps {
   onOpenFolder: () => void
   onAddTask: (text: string) => void
   onMenu: (e: React.MouseEvent, agent: AgentState) => void
+  /** Modern skin: whether the right-hand workspace panel (the Inspector) is open,
+   *  and the header button that toggles it. Unused by Classic. */
+  panelOpen?: boolean
+  onTogglePanel?: () => void
+  /** Bump to open the "Run remotely" dialog from outside (the Modern ··· menu). */
+  remoteRunRequest?: number
 }
 
 function AgentDetailView({
@@ -186,8 +194,12 @@ function AgentDetailView({
   onRestart,
   onOpenFolder,
   onAddTask,
-  onMenu
+  onMenu,
+  panelOpen,
+  onTogglePanel,
+  remoteRunRequest = 0
 }: AgentDetailProps): React.JSX.Element {
+  const modern = useSkin().skin === 'modern'
   // Served outside the fleet list (an output-only change doesn't re-render the fleet).
   const lastOutput = useAgentLastOutput(agent.path)
   const { navigate } = useAppActions()
@@ -199,6 +211,12 @@ function AgentDetailView({
   const [remoteOpen, setRemoteOpen] = React.useState(false)
   const remoteRun = useRemoteRun(agent.path)
   React.useEffect(() => { setRemoteOpen(false) }, [agent.path])
+  const remoteSeen = React.useRef(remoteRunRequest)
+  React.useEffect(() => {
+    if (remoteRunRequest === remoteSeen.current) return
+    remoteSeen.current = remoteRunRequest
+    setRemoteOpen(true)
+  }, [remoteRunRequest])
   const [raw, setRaw] = React.useState(false)
   // In Basic there is no Terminal tab; fall back to Activity so a parent-owned
   // `tab==='terminal'` (e.g. set while Advanced) can never strand the body with no
@@ -303,168 +321,248 @@ function AgentDetailView({
     attach.clear()
   }
 
+  // The Pixel Office link note under the header (shared by both skins' headers).
+  const officeNote: React.ReactNode =
+    officeLinked &&
+      (officeStatus === 'reconnecting' ? (
+        // Non-blocking (R7): the local loop keeps running while the Pixel Office
+        // link is down, so this is a dim, dismissible note — not an orange error.
+        // Reconnect only matters for watching/steering with teammates.
+        officeNoticeDismissed === agent.path ? null : (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <StatusDot status="idle" size={5} />
+            <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
+              Pixel Office disconnected — local agent still runs
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate('office')}
+              title="Reconnect to watch and steer with teammates"
+              style={{ all: 'unset', cursor: 'pointer', color: 'var(--accent)', fontSize: 'var(--fs-tiny)' }}
+            >
+              Reconnect
+            </button>
+            <button
+              type="button"
+              onClick={() => setOfficeNoticeDismissed(agent.path)}
+              aria-label="Dismiss office notice"
+              title="Dismiss"
+              style={{ all: 'unset', cursor: 'pointer', color: 'var(--tx-ghost)', fontSize: 'var(--fs-tiny)', lineHeight: 1 }}
+            >
+              ✕
+            </button>
+          </span>
+        )
+      ) : !advanced ? (
+        // Basic: the calm connected / linked-offline states are already shown in
+        // the Inspector's Office row — don't print them twice here. (The
+        // actionable reconnecting notice above always stays.) Advanced restores.
+        null
+      ) : officeStatus === 'connected' ? (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <StatusDot status="running" size={5} />
+          <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--st-running)' }}>office connected</span>
+        </span>
+      ) : (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <StatusDot status="idle" size={5} />
+          <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>office linked · offline</span>
+        </span>
+      ))
+
   return (
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--grad-stage)' }}>
-      {/* header — the center pane's titled cap (agent name), on a lifted band with a
-          strong seam so the stage announces itself as the primary work surface */}
-      <div style={{ padding: 'calc(var(--pad-head-y) + 1px) var(--pad-x) calc(var(--pad-head-y) - 1px)', background: 'var(--bg-detail-cap)', borderBottom: '1px solid var(--bd-seam)', overflow: 'hidden' }}>
-        {/* min-width:0 lets the name column shrink+ellipsis; flexWrap lets the button
-            cluster drop to a second line on a narrow window rather than overflowing and
-            propagating a window-wide horizontal scrollbar. */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flexWrap: 'wrap' }}>
-          {/* identity avatar — same hue + provider ring this agent carries in the
-              rail and the Fleet table, so the header is recognizably the same object */}
-          <AgentAvatar name={agent.name} idKey={agent.path} provider={agent.provider} size={28} avatarUrl={agent.officeAvatarUrl} avatarColor={agent.officeColor} online={agent.online} title={agent.name} />
-          {/* Same human headline the rail + Fleet show ("Demo Agent"), so the selected
-              row and this header never disagree; the raw folder id stays in the tooltip. */}
-          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--fs-agent-name)', fontWeight: 700, color: 'var(--tx-hi)', letterSpacing: 'var(--ls-tight)' }} title={agent.name}>
-            {agentHeadline(agent)}
-          </span>
-          <HeaderStatusPill agent={agent} />
-          {/* hero metric — the ONE big number for this view: NNNN/NNNN done, mono +
-              tabular so the digits don't jitter as counters tick. Basic drops it (the
-              same count already lives in the Inspector's TODO.md section, so printing it
-              twice is redundant); Advanced restores the header hero. */}
-          {advanced && (
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'baseline',
-                gap: 6,
-                marginLeft: 4
-              }}
-              title="Tasks done / total"
-            >
-              <span
-                style={{
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: 'var(--fs-metric)',
-                  fontWeight: 'var(--fw-display)',
-                  lineHeight: 1,
-                  letterSpacing: 'var(--ls-display)',
-                  // Colored hero — the done-count is the ONE focal number for this
-                  // agent, in the semantic done-green so it wins the blur test.
-                  color: 'var(--st-done)',
-                  fontFeatureSettings: 'var(--fvn-tabular)'
-                }}
-              >
-                {count.done}<span style={{ color: 'var(--tx-dim)' }}>/{count.total}</span>
-              </span>
-              <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>done</span>
+      {modern ? (
+        // Modern skin: a chat-style header — who you are talking to, its state, the
+        // few actions that matter, and the toggle for the workspace panel. The path
+        // chip / disk usage / id live in that panel and the ··· menu instead.
+        <div className="md-head">
+          <AgentAvatar name={agent.name} idKey={agent.path} provider={agent.provider} size={36} ring={false} avatarUrl={agent.officeAvatarUrl} avatarColor={agent.officeColor} online={agent.online} showOffline dim={agent.online === false} title={agent.name} />
+          <div className="md-head__id">
+            <span className="md-head__name" title={agent.name}>{agentHeadline(agent)}</span>
+            <span className="md-head__sub">
+              <StatusDot status={dotStatus(agent)} live={agent.activity === 'working'} size={6} />
+              {attentionTitle(agent) ?? stateLabelForAgent(agent)}
+              <span aria-hidden>·</span>
+              <ProviderChip provider={agent.provider} compact />
             </span>
-          )}
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-            {/* ONE primary CTA per view — Start is the accent-gradient hero; every
-                other header action is demoted to ghost so the eye lands on Start.
-                Shared Start/Stop/Restart cluster (button variant) — same decision
-                + a11y as every other agent card. Stop works for an external loop
-                too: agentManager.stop() SIGINTs every loop pid for the workspace
-                (the Fleet row's Stop already did) — it used to be disabled here,
-                stranding the user on the detail screen with no way to stop it. */}
+          </div>
+          <div className="md-head__actions">
+            {/* One visible action — Start or Stop. Restart and Run remotely are in
+                the ··· menu; a remote run in flight (or its finished PR) shows here
+                so its state is never hidden. */}
             <AgentLifecycleControls
               variant="button"
+              hideRestart
               running={agent.running}
               name={agent.name}
               onStart={onStart}
               onStop={onStop}
               onRestart={onRestart}
             />
-            <Button size="sm" variant="ghost" onClick={onOpenFolder}>
-              <Icon name="folder" size={12} /> Open folder
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setRemoteOpen(true)}
-              title="Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login"
-            >
-              {remoteRun?.phase === 'running' ? (
-                <><StatusDot status="running" live size={7} /> Remote run…</>
-              ) : remoteRun?.phase === 'succeeded' ? (
-                <><Icon name="check" size={12} color="var(--st-done)" /> PR ready</>
-              ) : (
-                <><Icon name="office" size={12} /> Run remotely</>
-              )}
-            </Button>
+            {(remoteRun?.phase === 'running' || remoteRun?.phase === 'succeeded') && (
+              <Button size="sm" variant="ghost" onClick={() => setRemoteOpen(true)} title="Open the remote run">
+                {remoteRun.phase === 'running' ? (
+                  <><StatusDot status="running" live size={7} /> Remote run…</>
+                ) : (
+                  <><Icon name="check" size={12} color="var(--st-done)" /> PR ready</>
+                )}
+              </Button>
+            )}
             {officeWebUrl && (
+              <IconButton
+                label="Open in Pixel Office"
+                icon="external"
+                size={30}
+                iconSize={13}
+                onClick={() => void window.api.openExternal(officeWebUrl)}
+                style={{ background: 'transparent', borderColor: 'transparent' }}
+              />
+            )}
+            <IconButton
+              label="More actions"
+              icon="more"
+              size={30}
+              iconSize={14}
+              onClick={(e) => onMenu(e as unknown as React.MouseEvent, agent)}
+              style={{ background: 'transparent', borderColor: 'transparent' }}
+            />
+            {onTogglePanel && (
+              <IconButton
+                label={panelOpen ? 'Hide the workspace panel' : 'Show the workspace panel (tasks, session, setup)'}
+                icon="monitor"
+                size={30}
+                iconSize={15}
+                active={!!panelOpen}
+                onClick={onTogglePanel}
+                style={panelOpen ? undefined : { background: 'transparent', borderColor: 'transparent' }}
+              />
+            )}
+          </div>
+          {/* Only the actionable note (the office link dropped); the calm
+              connected / offline states are in the workspace panel's Office row. */}
+          {officeStatus === 'reconnecting' && officeNote && <div className="md-head__note">{officeNote}</div>}
+        </div>
+      ) : (
+        <>
+        {/* header — the center pane's titled cap (agent name), on a lifted band with a
+            strong seam so the stage announces itself as the primary work surface */}
+        <div style={{ padding: 'calc(var(--pad-head-y) + 1px) var(--pad-x) calc(var(--pad-head-y) - 1px)', background: 'var(--bg-detail-cap)', borderBottom: '1px solid var(--bd-seam)', overflow: 'hidden' }}>
+          {/* min-width:0 lets the name column shrink+ellipsis; flexWrap lets the button
+              cluster drop to a second line on a narrow window rather than overflowing and
+              propagating a window-wide horizontal scrollbar. */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flexWrap: 'wrap' }}>
+            {/* identity avatar — same hue + provider ring this agent carries in the
+                rail and the Fleet table, so the header is recognizably the same object */}
+            <AgentAvatar name={agent.name} idKey={agent.path} provider={agent.provider} size={28} avatarUrl={agent.officeAvatarUrl} avatarColor={agent.officeColor} online={agent.online} title={agent.name} />
+            {/* Same human headline the rail + Fleet show ("Demo Agent"), so the selected
+                row and this header never disagree; the raw folder id stays in the tooltip. */}
+            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--fs-agent-name)', fontWeight: 700, color: 'var(--tx-hi)', letterSpacing: 'var(--ls-tight)' }} title={agent.name}>
+              {agentHeadline(agent)}
+            </span>
+            <HeaderStatusPill agent={agent} />
+            {/* hero metric — the ONE big number for this view: NNNN/NNNN done, mono +
+                tabular so the digits don't jitter as counters tick. Basic drops it (the
+                same count already lives in the Inspector's TODO.md section, so printing it
+                twice is redundant); Advanced restores the header hero. */}
+            {advanced && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'baseline',
+                  gap: 6,
+                  marginLeft: 4
+                }}
+                title="Tasks done / total"
+              >
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 'var(--fs-metric)',
+                    fontWeight: 'var(--fw-display)',
+                    lineHeight: 1,
+                    letterSpacing: 'var(--ls-display)',
+                    // Colored hero — the done-count is the ONE focal number for this
+                    // agent, in the semantic done-green so it wins the blur test.
+                    color: 'var(--st-done)',
+                    fontFeatureSettings: 'var(--fvn-tabular)'
+                  }}
+                >
+                  {count.done}<span style={{ color: 'var(--tx-dim)' }}>/{count.total}</span>
+                </span>
+                <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>done</span>
+              </span>
+            )}
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+              {/* ONE primary CTA per view — Start is the accent-gradient hero; every
+                  other header action is demoted to ghost so the eye lands on Start.
+                  Shared Start/Stop/Restart cluster (button variant) — same decision
+                  + a11y as every other agent card. Stop works for an external loop
+                  too: agentManager.stop() SIGINTs every loop pid for the workspace
+                  (the Fleet row's Stop already did) — it used to be disabled here,
+                  stranding the user on the detail screen with no way to stop it. */}
+              <AgentLifecycleControls
+                variant="button"
+                running={agent.running}
+                name={agent.name}
+                onStart={onStart}
+                onStop={onStop}
+                onRestart={onRestart}
+              />
+              <Button size="sm" variant="ghost" onClick={onOpenFolder}>
+                <Icon name="folder" size={12} /> Open folder
+              </Button>
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => void window.api.openExternal(officeWebUrl)}
-                title="Open this office (and agent) in the Pixel Office web app"
+                onClick={() => setRemoteOpen(true)}
+                title="Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login"
               >
-                <Icon name="external" size={12} /> Open in Pixel Office
+                {remoteRun?.phase === 'running' ? (
+                  <><StatusDot status="running" live size={7} /> Remote run…</>
+                ) : remoteRun?.phase === 'succeeded' ? (
+                  <><Icon name="check" size={12} color="var(--st-done)" /> PR ready</>
+                ) : (
+                  <><Icon name="office" size={12} /> Run remotely</>
+                )}
               </Button>
+              {officeWebUrl && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void window.api.openExternal(officeWebUrl)}
+                  title="Open this office (and agent) in the Pixel Office web app"
+                >
+                  <Icon name="external" size={12} /> Open in Pixel Office
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={(e) => onMenu(e as unknown as React.MouseEvent, agent)} aria-label="More actions">
+                <Icon name="more" size={12} />
+              </Button>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, rowGap: 6, marginTop: 9, flexWrap: 'wrap', minWidth: 0 }}>
+            <PathChip agent={agent} onOpen={onOpenFolder} />
+            {/* On-demand folder size (keyed by path so switching agents resets it). */}
+            <DiskUsageInline
+              key={agent.path}
+              fetcher={(opts) => window.api.diskUsage(agent.path, opts)}
+              knownPath={agent.path}
+              hint="Measure how much disk space this agent’s folder uses"
+            />
+            <ProviderChip provider={agent.provider} />
+            {/* id-hash chip — an expert identifier for support/bug reports; Advanced only. */}
+            {advanced && (
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
+                {agentIdHash(agent.path)}
+              </span>
             )}
-            <Button size="sm" variant="ghost" onClick={(e) => onMenu(e as unknown as React.MouseEvent, agent)} aria-label="More actions">
-              <Icon name="more" size={12} />
-            </Button>
+            {officeNote}
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, rowGap: 6, marginTop: 9, flexWrap: 'wrap', minWidth: 0 }}>
-          <PathChip agent={agent} onOpen={onOpenFolder} />
-          {/* On-demand folder size (keyed by path so switching agents resets it). */}
-          <DiskUsageInline
-            key={agent.path}
-            fetcher={(opts) => window.api.diskUsage(agent.path, opts)}
-            knownPath={agent.path}
-            hint="Measure how much disk space this agent’s folder uses"
-          />
-          <ProviderChip provider={agent.provider} />
-          {/* id-hash chip — an expert identifier for support/bug reports; Advanced only. */}
-          {advanced && (
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
-              {agentIdHash(agent.path)}
-            </span>
-          )}
-          {officeLinked &&
-            (officeStatus === 'reconnecting' ? (
-              // Non-blocking (R7): the local loop keeps running while the Pixel Office
-              // link is down, so this is a dim, dismissible note — not an orange error.
-              // Reconnect only matters for watching/steering with teammates.
-              officeNoticeDismissed === agent.path ? null : (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <StatusDot status="idle" size={5} />
-                  <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
-                    Pixel Office disconnected — local agent still runs
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => navigate('office')}
-                    title="Reconnect to watch and steer with teammates"
-                    style={{ all: 'unset', cursor: 'pointer', color: 'var(--accent)', fontSize: 'var(--fs-tiny)' }}
-                  >
-                    Reconnect
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOfficeNoticeDismissed(agent.path)}
-                    aria-label="Dismiss office notice"
-                    title="Dismiss"
-                    style={{ all: 'unset', cursor: 'pointer', color: 'var(--tx-ghost)', fontSize: 'var(--fs-tiny)', lineHeight: 1 }}
-                  >
-                    ✕
-                  </button>
-                </span>
-              )
-            ) : !advanced ? (
-              // Basic: the calm connected / linked-offline states are already shown in
-              // the Inspector's Office row — don't print them twice here. (The
-              // actionable reconnecting notice above always stays.) Advanced restores.
-              null
-            ) : officeStatus === 'connected' ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <StatusDot status="running" size={5} />
-                <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--st-running)' }}>office connected</span>
-              </span>
-            ) : (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <StatusDot status="idle" size={5} />
-                <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>office linked · offline</span>
-              </span>
-            ))}
-        </div>
-      </div>
+
+        </>
+      )}
 
       {/* Attention banner (R5): when the run failed / needs the operator, say WHAT
           went wrong right in the main pane — with the actions to resolve it — instead
@@ -519,7 +617,7 @@ function AgentDetailView({
       )}
 
       {/* sub-tab bar */}
-      <div style={{ padding: '0 18px', borderBottom: '1px solid var(--bd-card)' }}>
+      <div className="ad-detail-tabs" style={{ padding: '0 18px', borderBottom: '1px solid var(--bd-card)' }}>
         <SegmentedTabs
           // Terminal is an expert surface — offered only in Advanced.
           tabs={[
@@ -569,9 +667,10 @@ function AgentDetailView({
           {/* Composer — appends "- [ ] text" to TODO.md (a queued task, not a live chat).
               An attach control saves files/photos into the workspace and references
               them in the task line so the agent can read them. */}
-          <div style={{ padding: '10px 18px', borderTop: '1px solid var(--bd-card)' }}>
+          <div className="ad-composer-dock" style={{ padding: '10px 18px', borderTop: '1px solid var(--bd-card)' }}>
             <AttachChips attach={attach} />
             <div
+              className="ad-composer"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -594,7 +693,7 @@ function AgentDetailView({
                     submit()
                   }
                 }}
-                placeholder="Add a task for this agent (or / for commands)"
+                placeholder={modern ? `Add a task for ${agentHeadline(agent)}` : 'Add a task for this agent (or / for commands)'}
                 title="Each task is appended to this agent's TODO.md; the loop works through them in order"
                 style={{
                   flex: 1,
@@ -607,9 +706,22 @@ function AgentDetailView({
                   fontSize: 'var(--fs-body)'
                 }}
               />
-              <span style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>
-                ⏎ add
-              </span>
+              {modern ? (
+                <button
+                  type="button"
+                  className="md-send"
+                  aria-label="Add the task"
+                  title="Add the task (Enter)"
+                  disabled={!draft.trim() && attach.items.length === 0}
+                  onClick={submit}
+                >
+                  <Icon name="arrow-up" size={15} />
+                </button>
+              ) : (
+                <span style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>
+                  ⏎ add
+                </span>
+              )}
             </div>
           </div>
         </div>

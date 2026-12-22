@@ -638,8 +638,8 @@ const api = {
   characterWorkspaceDir: (officeSlug: string, agentSlug: string, agentId: string): Promise<string | null> =>
     ipcRenderer.invoke('workspace:characterDir', officeSlug, agentSlug, agentId),
   // App preferences (non-secret; persisted in userData/app-settings.json)
-  getSettings: (): Promise<{ officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider?: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: 'system' | 'dark' | 'light'; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string }> => ipcRenderer.invoke('settings:get'),
-  setSettings: (patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: 'system' | 'dark' | 'light'; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean; claudeTelemetry?: boolean; opencodeTelemetry?: boolean; lastOffice?: string }): Promise<{ ok: true; officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider?: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: 'system' | 'dark' | 'light'; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string } | { error: string }> => ipcRenderer.invoke('settings:set', patch),
+  getSettings: (): Promise<{ officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider?: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: 'system' | 'dark' | 'light'; skin: 'classic' | 'modern'; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string }> => ipcRenderer.invoke('settings:get'),
+  setSettings: (patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: 'system' | 'dark' | 'light'; skin?: 'classic' | 'modern'; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean; claudeTelemetry?: boolean; opencodeTelemetry?: boolean; lastOffice?: string }): Promise<{ ok: true; officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider?: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: 'system' | 'dark' | 'light'; skin: 'classic' | 'modern'; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string } | { error: string }> => ipcRenderer.invoke('settings:set', patch),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   // Windows Explorer "Open as AutoDev agent" right-click integration. Status
   // reflects whether the entries are registered AND whether this build can register
@@ -701,6 +701,24 @@ try {
   if (Array.isArray(process.argv) && process.argv.includes(GPU_SOFT_ARG)) setGpuSoft(true)
 } catch { /* no argv in this context — keep full motion */ }
 ipcRenderer.on('gpu:soft', (_e, on: unknown) => setGpuSoft(on === true))
+
+// The saved skin (main: appSettings.getSkin) also arrives as an argv flag, and is
+// stamped on <html> here — before the page's first paint — so a Modern app never
+// shows a Classic frame first. services/skin.tsx reads the attribute back.
+const SKIN_ARG = '--autodev-skin=' // mirror of main/index.ts SKIN_ARG
+try {
+  const arg = Array.isArray(process.argv) ? process.argv.find((a) => typeof a === 'string' && a.startsWith(SKIN_ARG)) : undefined
+  const skin = arg && arg.slice(SKIN_ARG.length) === 'modern' ? 'modern' : arg ? 'classic' : ''
+  if (skin) {
+    const stamp = (): boolean => {
+      const el = document.documentElement
+      if (!el) return false
+      el.setAttribute('data-skin', skin)
+      return true
+    }
+    if (!stamp()) document.addEventListener('readystatechange', () => { stamp() }, { once: true })
+  }
+} catch { /* no argv in this context — the renderer falls back to its own read */ }
 
 contextBridge.exposeInMainWorld('api', api)
 export type Api = typeof api

@@ -9,6 +9,7 @@ import { useCliStatus } from '@renderer/services/cliStatus'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
 import { useAppActions } from '@renderer/services/appActions'
+import { useSkin } from '@renderer/services/skin'
 
 /**
  * AppShell — the window chrome shared by every full screen: the 34px title-bar
@@ -438,6 +439,11 @@ export interface AppShellProps {
   right?: React.ReactNode
   /** far-right highlighted nav item (Settings slot in 2h) */
   rightNav?: NavItemDef
+  /**
+   * Modern skin only: render no page header at all. For a screen whose content
+   * brings its own header (the agent conversation). Classic ignores it.
+   */
+  bare?: boolean
   className?: string
   style?: React.CSSProperties
   children?: React.ReactNode
@@ -456,10 +462,12 @@ export function AppShell({
   connectionLabel,
   right,
   rightNav,
+  bare = false,
   className,
   style,
   children
 }: AppShellProps): React.JSX.Element {
+  const modern = useSkin().skin === 'modern'
   // The top bar carries an identity: a subtle brand gradient + a bold 2px accent
   // bottom border (the one saturated line that anchors the chrome).
   const barBase: React.CSSProperties = {
@@ -475,6 +483,43 @@ export function AppShell({
   // The "N need you" tally routes through the typed app-actions bus (was a
   // 'redesign:focus-attention' window event); AgentsView subscribes to select.
   const { focusAttention, openHelp, navigate } = useAppActions()
+
+  // Modern skin: navigation, the needs-you tally, Help and the version live in the
+  // left sidebar (components/modern/ModernSidebar), so the chrome here shrinks to a
+  // slim page header — the screen's name plus whatever the screen put in the right
+  // cluster (Fleet's filter, a connection pill). Same children, same CLI banner.
+  if (modern) {
+    const title = [...nav, ...(rightNav ? [rightNav] : [])].find((n) => n.id === activeNav)?.label
+    return (
+      <div
+        className={className}
+        style={{ display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--bg-0)', ...style }}
+      >
+        {!bare && (
+          <div className="md-bar">
+            <div className="md-bar__title">{title}</div>
+            <div className="md-bar__right">
+              {search && (
+                <SearchInput
+                  value={searchValue}
+                  onChange={(e) => onSearchChange?.(e.target.value)}
+                  placeholder={searchPlaceholder ?? 'Filter…'}
+                  aria-label={searchPlaceholder ?? 'Filter'}
+                />
+              )}
+              {running != null && (
+                <RunPill running={running} onOpen={() => navigate('fleet')} />
+              )}
+              {connectionLabel && <ConnectionPill label={connectionLabel} />}
+              {right}
+            </div>
+          </div>
+        )}
+        <CliBanner missing={cli.missing} checking={cli.checking} onRecheck={cli.recheck} />
+        {children}
+      </div>
+    )
+  }
 
   return (
     <div

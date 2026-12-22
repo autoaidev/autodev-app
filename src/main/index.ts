@@ -18,6 +18,9 @@ import { killTree } from './killTree'
 import { registerRemoteRunIpc, disposeRemoteRuns } from './remoteRun'
 import type { McpCatalogServer, McpJsonEntry } from './agentManager'
 import * as appSettings from './appSettings'
+
+/** Renderer argv flag carrying the saved skin (mirrored in preload/index.ts). */
+const SKIN_ARG = '--autodev-skin='
 import { initAutoUpdate, checkForUpdatesManually } from './autoUpdate'
 import {
   installShellIntegration,
@@ -262,7 +265,9 @@ function createWindow(): void {
       contextIsolation: true,
       // Software compositing → the preload puts `gpu-soft` on <html> and the CSS
       // swaps the infinite status animations for static dots (see gpuMode.ts).
-      additionalArguments: gpuSoft ? [GPU_SOFT_ARG] : []
+      // The saved skin rides along the same way, so the preload can stamp it on
+      // <html> before the first paint (no Classic frame before a Modern app).
+      additionalArguments: [...(gpuSoft ? [GPU_SOFT_ARG] : []), `${SKIN_ARG}${appSettings.getSkin()}`]
     }
   })
 
@@ -1075,7 +1080,7 @@ ipcMain.handle('office:ping', (_e, baseUrl: string) => office.ping(baseUrl))
 // Read live by office.status(), so a changed base takes effect on the NEXT
 // connect from any login form without a process restart.
 ipcMain.handle('settings:get', () => appSettings.getSettings())
-ipcMain.handle('settings:set', (_e, patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: appSettings.DefaultMcpEntry[]; advancedMode?: boolean; theme?: 'system' | 'dark' | 'light'; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean; claudeTelemetry?: boolean; opencodeTelemetry?: boolean; lastOffice?: string }) => appSettings.updateSettings(patch ?? {}))
+ipcMain.handle('settings:set', (_e, patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: appSettings.DefaultMcpEntry[]; advancedMode?: boolean; theme?: 'system' | 'dark' | 'light'; skin?: 'classic' | 'modern'; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean; claudeTelemetry?: boolean; opencodeTelemetry?: boolean; lastOffice?: string }) => appSettings.updateSettings(patch ?? {}))
 // --- Windows shell integration ("Open as AutoDev agent" right-click) ---------
 // Status the Settings toggle / tray checkbox reflect on load: whether the entries
 // are registered AND whether this build can register them (Windows + packaged).

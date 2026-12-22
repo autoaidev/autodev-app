@@ -29,6 +29,7 @@ import { getGrokTraceUpload, getConfigFlag, setConfigFlag } from './grokTrace'
 import { configureWorkspaceRoots, mirrorCliWorkspaceRoots, DEFAULT_WORKSPACE_ROOT, samePath, getCustomWorkspaceRoot, getLegacyWorkspaceRoots as resolvedLegacyRoots, listOfficesIn } from './workspaceRoot'
 
 type ThemePref = 'system' | 'dark' | 'light'
+type SkinPref = 'classic' | 'modern'
 
 /**
  * A default MCP server that SEEDS new agents (mirrors `defaultModels`, but a list
@@ -53,7 +54,7 @@ export interface DefaultMcpEntry {
   kind?: 'builtin' | 'common' | 'creative' | 'custom'
 }
 
-interface AppSettings { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; workspaceRoot?: string; workspaceLegacyRoots?: string[]; workspaceRootsEverUsed?: string[]; remoteConsent?: Record<string, boolean>; lastOffice?: string }
+interface AppSettings { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; skin?: SkinPref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; workspaceRoot?: string; workspaceLegacyRoots?: string[]; workspaceRootsEverUsed?: string[]; remoteConsent?: Record<string, boolean>; lastOffice?: string }
 
 const FILE = join(app.getPath('userData'), 'app-settings.json')
 let cache: AppSettings | null = null
@@ -316,6 +317,18 @@ export function setTheme(theme: ThemePref): ThemePref {
   return getTheme()
 }
 
+/** The persisted skin — the app's whole look and layout (classic | modern).
+ *  Defaults 'classic', which is the app as it has always looked. */
+export function getSkin(): SkinPref {
+  return load().skin === 'modern' ? 'modern' : 'classic'
+}
+
+/** Persist the skin (a plain UI preference). Anything unknown reads as classic. */
+export function setSkin(skin: SkinPref): SkinPref {
+  persist({ ...load(), skin: skin === 'modern' ? 'modern' : 'classic' })
+  return getSkin()
+}
+
 /**
  * Whether native desktop notifications are enabled. Default FALSE (OFF): toasts
  * are opt-in via Settings. The app's autonomy signals (working state, events)
@@ -351,8 +364,8 @@ export function setShellIntegration(on: boolean): boolean {
 }
 
 /** Always-resolved settings for the renderer (never returns undefined fields). */
-export function getSettings(): { officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string } {
-  return { officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault(), grokTraceUpload: getGrokTraceUpload(), claudeTelemetry: getConfigFlag('claudeTelemetry'), opencodeTelemetry: getConfigFlag('opencodeTelemetry'), lastOffice: getLastOffice() }
+export function getSettings(): { officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; skin: SkinPref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string } {
+  return { officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), skin: getSkin(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault(), grokTraceUpload: getGrokTraceUpload(), claudeTelemetry: getConfigFlag('claudeTelemetry'), opencodeTelemetry: getConfigFlag('opencodeTelemetry'), lastOffice: getLastOffice() }
 }
 
 /**
@@ -400,8 +413,8 @@ export function setDefaultModels(patch: Record<string, string>): Record<string, 
  * from "left untouched"). Returns the fully-resolved settings.
  */
 export function updateSettings(
-  patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean; claudeTelemetry?: boolean; opencodeTelemetry?: boolean; lastOffice?: string }
-): { ok: true; officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string } | { error: string } {
+  patch: { officeBaseUrl?: string; defaultModels?: Record<string, string>; defaultProvider?: string; defaultMcp?: DefaultMcpEntry[]; advancedMode?: boolean; theme?: ThemePref; skin?: SkinPref; cozempicAutoInit?: boolean; desktopNotifications?: boolean; shellIntegration?: boolean; resetSessionEveryNTurns?: number; alwaysOpenSessions?: boolean; skillSyncByDefault?: boolean; mcpSyncByDefault?: boolean; grokTraceUpload?: boolean; claudeTelemetry?: boolean; opencodeTelemetry?: boolean; lastOffice?: string }
+): { ok: true; officeBaseUrl: string; defaultModels: Record<string, string>; defaultProvider: string; defaultMcp: DefaultMcpEntry[]; advancedMode: boolean; theme: ThemePref; skin: SkinPref; cozempicAutoInit: boolean; desktopNotifications: boolean; shellIntegration: boolean; resetSessionEveryNTurns: number; alwaysOpenSessions: boolean; skillSyncByDefault: boolean; mcpSyncByDefault: boolean; grokTraceUpload: boolean; claudeTelemetry: boolean; opencodeTelemetry: boolean; lastOffice: string } | { error: string } {
   if (patch && typeof patch === 'object') {
     if ('officeBaseUrl' in patch) {
       const r = setOfficeBaseUrl(patch.officeBaseUrl ?? '')
@@ -426,6 +439,9 @@ export function updateSettings(
     }
     if ('theme' in patch && patch.theme) {
       setTheme(patch.theme)
+    }
+    if ('skin' in patch && patch.skin) {
+      setSkin(patch.skin)
     }
     if ('cozempicAutoInit' in patch) {
       setCozempicAutoInit(patch.cozempicAutoInit === true)
@@ -457,7 +473,7 @@ export function updateSettings(
       setMcpSyncByDefault(patch.mcpSyncByDefault === true)
     }
   }
-  return { ok: true, officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault(), grokTraceUpload: getGrokTraceUpload(), claudeTelemetry: getConfigFlag('claudeTelemetry'), opencodeTelemetry: getConfigFlag('opencodeTelemetry'), lastOffice: getLastOffice() }
+  return { ok: true, officeBaseUrl: getOfficeBaseUrl(), defaultModels: getDefaultModels(), defaultProvider: getDefaultProvider(), defaultMcp: getDefaultMcp(), advancedMode: getAdvancedMode(), theme: getTheme(), skin: getSkin(), cozempicAutoInit: getCozempicAutoInit(), desktopNotifications: getDesktopNotifications(), shellIntegration: getShellIntegration(), resetSessionEveryNTurns: getResetSessionEveryNTurns(), alwaysOpenSessions: getAlwaysOpenSessions(), skillSyncByDefault: getSkillSyncByDefault(), mcpSyncByDefault: getMcpSyncByDefault(), grokTraceUpload: getGrokTraceUpload(), claudeTelemetry: getConfigFlag('claudeTelemetry'), opencodeTelemetry: getConfigFlag('opencodeTelemetry'), lastOffice: getLastOffice() }
 }
 
 // ── Workspace root (where office agent workspaces live) ─────────────────────

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Icon } from '@renderer/ui'
 import { useAppActions } from '@renderer/services/appActions'
 import { useOfficeMessages, useOfficeConnection, deriveOfficeLinkStatus, steer } from '@renderer/services/officeService'
@@ -10,6 +10,8 @@ import './ChatTab.css'
 import './markdown.css'
 import { formatHourMinute } from '@renderer/lib/dateFormat'
 import { LAYER_CHANGE_EVENT, isShown } from '@renderer/lib/visibility'
+import { useSkin } from '@renderer/services/skin'
+import { groupStarts, groupLabel } from '@renderer/components/modern/chatModel'
 
 /**
  * ChatTab (redesign screen 2f — the agent detail "Chat" sub-tab).
@@ -57,6 +59,9 @@ function initials(name: string): string {
 
 export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
   const { navigate } = useAppActions()
+  // Modern skin: the composer reads "Message <agent>" and sends with a round
+  // button; the bubbles are restyled in ui/skins/modern.css. Same behaviour.
+  const modern = useSkin().skin === 'modern'
   const [agent, setAgent] = useState<AgentLite | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -135,6 +140,11 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
   const { messages, loading, error, resolvedAgentId } = useOfficeMessages(officeSlug, ref, {
     active: onScreen
   })
+
+  // Modern: one centred time per group of messages instead of one per bubble.
+  const starts = useMemo(() => (modern ? groupStarts(messages) : null), [modern, messages])
+  const timeBreak = (m: ChatMessage): JSX.Element | null =>
+    starts?.has(m.id) ? <div className="md-chat-time">{groupLabel(m.at, Date.now(), formatHourMinute)}</div> : null
 
   const onScroll = (): void => {
     const el = feedRef.current
@@ -285,45 +295,51 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
         {messages.map((m: ChatMessage) => {
           if (m.role === 'system') {
             return (
-              <div key={m.id} className="dv-chat__marker">
-                <span>{m.text}</span>
-                <time>{fmtTime(m.at)}</time>
-              </div>
+              <Fragment key={m.id}>
+                {timeBreak(m)}
+                <div className="dv-chat__marker">
+                  <span>{m.text}</span>
+                  <time>{fmtTime(m.at)}</time>
+                </div>
+              </Fragment>
             )
           }
           const own = m.role === 'user'
           const avClass = own ? 'av-you' : m.role === 'a2a' ? 'av-a2a' : 'av-agent'
           const auClass = own ? 'au-you' : m.role === 'a2a' ? 'au-a2a' : ''
           return (
-            <div key={m.id} className={'dv-chat__row' + (own ? ' is-own' : '')}>
-              <div className={'dv-chat__avatar ' + avClass} aria-hidden="true">
-                {initials(m.author || (own ? 'You' : 'Agent'))}
-              </div>
-              <div className="dv-chat__bubble">
-                <div className="dv-chat__bmeta">
-                  <span className={'dv-chat__author ' + auClass}>{m.author}</span>
-                  <time>{fmtTime(m.at)}</time>
+            <Fragment key={m.id}>
+              {timeBreak(m)}
+              <div className={'dv-chat__row' + (own ? ' is-own' : '')}>
+                <div className={'dv-chat__avatar ' + avClass} aria-hidden="true">
+                  {initials(m.author || (own ? 'You' : 'Agent'))}
                 </div>
-                {own ? (
-                  // User-typed input stays LITERAL — never rendered as markdown
-                  // (matches pixel-office; also avoids treating a user's `#`/`*`
-                  // as formatting and keeps their exact text/whitespace).
-                  <div className="dv-chat__text">{m.text}</div>
-                ) : (
-                  // Agent / A2A narration is LLM-authored markdown → render it via
-                  // the SHARED `.dv-md` ruleset (markdown.css) as sanitized (DOMPurify)
-                  // rich HTML. Base font/colour are set inline (not via `.dv-chat__text`)
-                  // so `.dv-md`'s `white-space:normal` can't be beaten by CSS load order.
-                  // Streaming/partial text is just a shorter source string, so it
-                  // renders the same way each poll.
-                  <div
-                    className="dv-md"
-                    style={{ fontSize: 'var(--fs-meta)', lineHeight: 1.55, color: 'var(--tx-2)' }}
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }}
-                  />
-                )}
+                <div className="dv-chat__bubble">
+                  <div className="dv-chat__bmeta">
+                    <span className={'dv-chat__author ' + auClass}>{m.author}</span>
+                    <time>{fmtTime(m.at)}</time>
+                  </div>
+                  {own ? (
+                    // User-typed input stays LITERAL — never rendered as markdown
+                    // (matches pixel-office; also avoids treating a user's `#`/`*`
+                    // as formatting and keeps their exact text/whitespace).
+                    <div className="dv-chat__text">{m.text}</div>
+                  ) : (
+                    // Agent / A2A narration is LLM-authored markdown → render it via
+                    // the SHARED `.dv-md` ruleset (markdown.css) as sanitized (DOMPurify)
+                    // rich HTML. Base font/colour are set inline (not via `.dv-chat__text`)
+                    // so `.dv-md`'s `white-space:normal` can't be beaten by CSS load order.
+                    // Streaming/partial text is just a shorter source string, so it
+                    // renders the same way each poll.
+                    <div
+                      className="dv-md"
+                      style={{ fontSize: 'var(--fs-meta)', lineHeight: 1.55, color: 'var(--tx-2)' }}
+                      dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }}
+                    />
+                  )}
+                </div>
               </div>
-            </div>
+            </Fragment>
           )
         })}
       </div>
@@ -365,16 +381,33 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
           value={draft}
           aria-label="Message this office agent (steers it live)"
           placeholder={
-            agent?.online
+            modern
+              ? agent?.online
+                ? `Message ${agent?.name || 'the agent'}`
+                : `Message ${agent?.name || 'the agent'} — offline, delivered when it reconnects`
+              : agent?.online
               ? `Reply to ${agent?.name || 'the agent'}…  (Enter to send · Shift+Enter for newline)`
               : 'Agent is offline — your message will be queued and delivered when it reconnects'
           }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
         />
-        <Button variant="primary" disabled={sending || (!draft.trim() && attach.items.length === 0)} onClick={() => void send()}>
-          {sending ? 'Sending…' : 'Send'}
-        </Button>
+        {modern ? (
+          <button
+            type="button"
+            className="md-send"
+            aria-label={sending ? 'Sending' : 'Send message'}
+            title="Send (Enter)"
+            disabled={sending || (!draft.trim() && attach.items.length === 0)}
+            onClick={() => void send()}
+          >
+            <Icon name={sending ? 'spinner' : 'arrow-up'} size={15} className={sending ? 'ad-spin' : undefined} />
+          </button>
+        ) : (
+          <Button variant="primary" disabled={sending || (!draft.trim() && attach.items.length === 0)} onClick={() => void send()}>
+            {sending ? 'Sending…' : 'Send'}
+          </Button>
+        )}
       </div>
     </div>
   )

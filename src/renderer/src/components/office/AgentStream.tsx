@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Pill, Button, Icon, AgentAvatar } from '@renderer/ui'
 import { OfficeAgent, ChatMessage, hhmm } from './officeTypes'
-import { renderMarkdownInline } from '../agent/useMarkdown'
+import { renderMarkdown, renderMarkdownInline } from '../agent/useMarkdown'
 import '../agent/markdown.css'
 
 /**
@@ -201,18 +201,19 @@ export function AgentStream({
             >
               {hhmm(m.at)}
             </span>
-            <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-body)', color: bodyColor(m.role), lineHeight: 1.5, wordBreak: 'break-word' }}>
+            <div style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-body)', color: bodyColor(m.role), lineHeight: 1.5, wordBreak: 'break-word' }}>
               {m.author && m.role === 'a2a' && (
                 <span style={{ color: 'var(--role-violet)', fontWeight: 600, marginRight: 6 }}>{m.author}</span>
               )}
-              {/* Ticker stream — INLINE-only markdown (rich marks, no block layout).
-                  User's own text stays literal. */}
+              {/* Agent text is markdown: render it with the SAME block renderer as the
+                  Chat tab (shared `.dv-md` rules), so a list stays a list instead of
+                  one run-on "- a - b" line. User's own text stays literal. */}
               {m.role === 'user' ? (
                 m.text
               ) : (
-                <span className="dv-md-inline" dangerouslySetInnerHTML={{ __html: renderMarkdownInline(m.text) }} />
+                <div className="dv-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
               )}
-            </span>
+            </div>
           </div>
         ))}
       </div>
