@@ -77,6 +77,10 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
     })
   }, [])
   React.useEffect(() => { setSelectedAgentPath(selected) }, [selected])
+  const selectedRef = React.useRef(selected)
+  selectedRef.current = selected
+  // The Modern ··· menu's "Run remotely…" opens the dialog AgentDetail owns.
+  const [remoteRunRequest, setRemoteRunRequest] = React.useState(0)
   // Chat-first: the first agent Modern shows opens on its conversation when it has
   // one (an office character). Once — after that the tab is the user's choice.
   const modernTabbed = React.useRef(false)
@@ -149,6 +153,9 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
         : // prefer an exact office + slug hit, else fall back to slug/folder alone
           list.find((a) => a.officeSlug === d.officeSlug && bySlug(a)) ?? list.find(bySlug)
       if (match) {
+        // Modern: clicking the row that is already open is not a request to go
+        // anywhere — keep the tab the user is on (Terminal, say).
+        if (modernRef.current && match.path === selectedRef.current) return
         setSelected(match.path)
         // Modern opens an agent from its sidebar: land on the conversation when the
         // agent has one (an office character), else on its activity — never on the
@@ -380,6 +387,10 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
     { separator: true },
     { label: 'Stop loop', icon: 'stop', disabled: !a.running, onClick: () => void onAction('stop', a) },
     { label: 'Restart', icon: 'restart', onClick: () => void onAction('restart', a) },
+    // Modern keeps one action in the header (Start/Stop); this one moves here.
+    ...(modern
+      ? ([{ label: 'Run remotely…', icon: 'office', onClick: () => setRemoteRunRequest((n) => n + 1) }] as ContextMenuEntry[])
+      : []),
     // Watching the raw live session is an expert probe — Advanced only.
     ...(advanced
       ? ([{ label: 'Watch live session', icon: 'clock', onClick: () => void onAction('watch', a) }] as ContextMenuEntry[])
@@ -444,6 +455,7 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
               onAddTask={(text) => void addTask(displayAgent.path, text)}
               onMenu={openMenu}
               panelOpen={panelOpen}
+              remoteRunRequest={remoteRunRequest}
               onTogglePanel={togglePanel}
             />
           )}

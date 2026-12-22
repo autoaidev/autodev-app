@@ -45,6 +45,10 @@ export interface AgentAvatarProps {
   /** Whether the agent is connected/online to its office character. The real sprite
    *  is only shown when online (offline ⇒ monogram, even if avatarUrl is present). */
   online?: boolean
+  /** Show the real sprite for an OFFLINE character too (pair with `dim`). Default
+   *  false: offline ⇒ monogram. The Modern skin's sidebar turns it on, so a
+   *  character keeps its face when it goes offline. */
+  showOffline?: boolean
   style?: React.CSSProperties
   title?: string
 }
@@ -76,6 +80,7 @@ export function AgentAvatar({
   avatarUrl,
   avatarColor,
   online,
+  showOffline = false,
   style,
   title
 }: AgentAvatarProps): React.JSX.Element {
@@ -104,7 +109,7 @@ export function AgentAvatar({
   // the broken image re-shown. Setting state during render re-renders in place first.
   const [lastUrl, setLastUrl] = React.useState(avatarUrl)
   if (avatarUrl !== lastUrl) { setLastUrl(avatarUrl); setImgError(false) }
-  const showReal = !!avatarUrl && online !== false && !disconnected && !imgError
+  const showReal = !!avatarUrl && (showOffline || online !== false) && !disconnected && !imgError
   // Broken-image → monogram, race-proof. A data: URI can finish (or fail) decoding
   // BEFORE React attaches its synthetic onLoad/onError, so those events get missed.
   // Instead, in the ref callback (which runs the instant we hold the node) we (a)
@@ -195,7 +200,7 @@ export function AgentAvatar({
         ...shell,
         background: id.bg,
         color: id.fg,
-        fontFamily: 'var(--font-mono)',
+        fontFamily: 'var(--font-avatar)',
         fontSize,
         fontWeight: 700,
         letterSpacing: '.01em',

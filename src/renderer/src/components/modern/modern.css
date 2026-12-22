@@ -41,7 +41,8 @@
   color: var(--tx-dim);
   cursor: text;
 }
-.md-search:focus-within { border-color: var(--bd-field); }
+/* A real focus ring: the border shift alone is too faint on near-black. */
+.md-search:focus-within { border-color: var(--tx-3); box-shadow: 0 0 0 3px var(--accent-tint); }
 .md-search input {
   flex: 1;
   min-width: 0;
@@ -111,9 +112,9 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 13px;
   width: 100%;
-  padding: 10px 10px;
+  padding: 9px 10px;
   border: none;
   border-radius: var(--md-row-r, 14px);
   background: transparent;
@@ -133,10 +134,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--tx-hi);
-  letter-spacing: -.005em;
+  letter-spacing: -.01em;
 }
 .md-row__status {
   flex: none;
@@ -144,12 +145,15 @@
   color: var(--tx-dim);
   font-feature-settings: var(--fvn-tabular);
 }
+.md-row__status { display: inline-flex; align-items: center; gap: 6px; }
 .md-row__status.is-working { color: var(--st-running); }
+.md-row__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); flex: none; }
+.md-list__item { flex: none; display: flex; }
 .md-row__preview {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--tx-dim);
 }
 .md-row__preview.is-attention { color: var(--st-needsyou); }

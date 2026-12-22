@@ -5,6 +5,7 @@ import { AdvancedModeProvider } from '@renderer/services/advancedMode'
 import { ThemeProvider } from '@renderer/services/theme'
 import { SkinProvider, useSkin } from '@renderer/services/skin'
 import { ModernSidebar } from '@renderer/components/modern/ModernSidebar'
+import { layersFor } from '@renderer/components/modern/shellModel'
 import { AgentsView } from '@renderer/views/AgentsView'
 import { OfficeView } from '@renderer/views/OfficeView'
 import { SessionsView } from '@renderer/views/SessionsView'
@@ -89,7 +90,15 @@ function AppBody(): JSX.Element {
   const [nav, setNav] = useState<NavId>('office')
   // Lazy-mount + keep-alive: a view is added on first visit and never removed, so
   // a mounted PTY survives every later tab switch (we only toggle `display`).
-  const [opened, setOpened] = useState<Set<NavId>>(() => new Set<NavId>(['office']))
+  const [openedByVisit, setOpened] = useState<Set<NavId>>(() => new Set<NavId>(['office']))
+  // Modern's sidebar talks to the Agents view from every screen (open an agent, new
+  // agent, "N need you"), and those are broadcasts: with nobody mounted they are
+  // lost. So in Modern the Agents layer is mounted from the first render — hidden,
+  // not navigated to — and it then stays, like any visited view (layersFor).
+  const opened = layersFor(openedByVisit, modern)
+  useEffect(() => {
+    if (opened !== openedByVisit) setOpened(opened)
+  }, [opened, openedByVisit])
   // Fleet-wide counts for the shell's RunPill ("N running · M need you"), fed to
   // the AppShell we wrap the content views in. Sourced from the shared agent store
   // so every consumer sees one live tally (no per-view listAgents poll).

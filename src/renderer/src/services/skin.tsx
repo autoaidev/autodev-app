@@ -16,8 +16,9 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
  * each skin supplies both a dark and a light palette.
  *
  * Persisted in the same app-settings file as the theme (getSettings/setSettings).
- * The last value is also mirrored to localStorage so the right layout paints on the
- * first frame of the next launch, before the settings read resolves.
+ * First paint: main passes the saved skin to the preload, which stamps `data-skin`
+ * on <html> before the page renders; this provider starts from that attribute. A
+ * localStorage mirror is the fallback where no preload stamped it (dev tools, tests).
  */
 export type SkinId = 'classic' | 'modern'
 
@@ -30,7 +31,14 @@ const CACHE_KEY = 'autodev.skin'
 
 const normalise = (v: unknown): SkinId => (v === 'modern' ? 'modern' : 'classic')
 
-function cached(): SkinId {
+/** The skin to start with: what the preload stamped, else the last one we applied. */
+export function initialSkin(): SkinId {
+  try {
+    const stamped = document.documentElement.getAttribute('data-skin')
+    if (stamped === 'modern' || stamped === 'classic') return stamped
+  } catch {
+    /* no document */
+  }
   try {
     return normalise(window.localStorage.getItem(CACHE_KEY))
   } catch {
@@ -64,13 +72,13 @@ export function useSkin(): SkinState {
 
 export function SkinProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
   const [skin, setSkinState] = useState<SkinId>(() => {
-    const s = cached()
+    const s = initialSkin()
     apply(s)
     return s
   })
   const [loaded, setLoaded] = useState(false)
 
-  // The settings file is authoritative; the localStorage mirror only avoids a flash.
+  // The settings file is authoritative; this read only confirms the first paint.
   useEffect(() => {
     let live = true
     void window.api

@@ -15,11 +15,18 @@
     </script>
   </head>
   <body style="margin:0;background:#0f1216">
+    <!-- The preload stamps data-skin on <html> before this paints. The Modern skin
+         has no top bar, so its skeleton is a plain near-black frame. -->
+    <style>
+      html[data-skin='modern'] body, html[data-skin='modern'] #boot { background: #121213 !important; }
+      html[data-skin='modern'] #boot-bar { display: none !important; }
+      html[data-skin='modern'] #boot-msg { height: 100vh !important; }
+    </style>
     <!-- Zero-JS first-paint skeleton: a branded nav silhouette React paints over
          on mount, so cold start never flashes a blank white frame. -->
     <div id="root">
-      <div style="height:100vh;background:#0f1216;font-family:'Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif">
-        <div style="display:flex;align-items:center;gap:8px;height:46px;padding:0 14px;background:#14171c;border-bottom:1px solid #22262e">
+      <div id="boot" style="height:100vh;background:#0f1216;font-family:'Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif">
+        <div id="boot-bar" style="display:flex;align-items:center;gap:8px;height:46px;padding:0 14px;background:#14171c;border-bottom:1px solid #22262e">
           <div style="width:16px;height:16px;border-radius:4px;background:#4a9eff"></div>
           <div style="font-size:13px;font-weight:700;color:#e4e8ee;letter-spacing:-.01em">AutoDev</div>
           <div style="margin-left:12px;display:flex;gap:6px">
@@ -29,7 +36,7 @@
             <div style="width:58px;height:14px;border-radius:5px;background:#16191f"></div>
           </div>
         </div>
-        <div style="display:flex;align-items:center;justify-content:center;height:calc(100vh - 46px);color:#7d848f;font-size:12px">
+        <div id="boot-msg" style="display:flex;align-items:center;justify-content:center;height:calc(100vh - 46px);color:#7d848f;font-size:12px">
           Loading your agents…
         </div>
       </div>

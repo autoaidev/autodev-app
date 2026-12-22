@@ -179,6 +179,8 @@ export interface AgentDetailProps {
    *  and the header button that toggles it. Unused by Classic. */
   panelOpen?: boolean
   onTogglePanel?: () => void
+  /** Bump to open the "Run remotely" dialog from outside (the Modern ··· menu). */
+  remoteRunRequest?: number
 }
 
 function AgentDetailView({
@@ -194,7 +196,8 @@ function AgentDetailView({
   onAddTask,
   onMenu,
   panelOpen,
-  onTogglePanel
+  onTogglePanel,
+  remoteRunRequest = 0
 }: AgentDetailProps): React.JSX.Element {
   const modern = useSkin().skin === 'modern'
   // Served outside the fleet list (an output-only change doesn't re-render the fleet).
@@ -208,6 +211,12 @@ function AgentDetailView({
   const [remoteOpen, setRemoteOpen] = React.useState(false)
   const remoteRun = useRemoteRun(agent.path)
   React.useEffect(() => { setRemoteOpen(false) }, [agent.path])
+  const remoteSeen = React.useRef(remoteRunRequest)
+  React.useEffect(() => {
+    if (remoteRunRequest === remoteSeen.current) return
+    remoteSeen.current = remoteRunRequest
+    setRemoteOpen(true)
+  }, [remoteRunRequest])
   const [raw, setRaw] = React.useState(false)
   // In Basic there is no Terminal tab; fall back to Activity so a parent-owned
   // `tab==='terminal'` (e.g. set while Advanced) can never strand the body with no
@@ -368,7 +377,7 @@ function AgentDetailView({
         // few actions that matter, and the toggle for the workspace panel. The path
         // chip / disk usage / id live in that panel and the ··· menu instead.
         <div className="md-head">
-          <AgentAvatar name={agent.name} idKey={agent.path} provider={agent.provider} size={34} ring={false} avatarUrl={agent.officeAvatarUrl} avatarColor={agent.officeColor} online={agent.online} title={agent.name} />
+          <AgentAvatar name={agent.name} idKey={agent.path} provider={agent.provider} size={36} ring={false} avatarUrl={agent.officeAvatarUrl} avatarColor={agent.officeColor} online={agent.online} showOffline dim={agent.online === false} title={agent.name} />
           <div className="md-head__id">
             <span className="md-head__name" title={agent.name}>{agentHeadline(agent)}</span>
             <span className="md-head__sub">
@@ -379,28 +388,27 @@ function AgentDetailView({
             </span>
           </div>
           <div className="md-head__actions">
+            {/* One visible action — Start or Stop. Restart and Run remotely are in
+                the ··· menu; a remote run in flight (or its finished PR) shows here
+                so its state is never hidden. */}
             <AgentLifecycleControls
               variant="button"
+              hideRestart
               running={agent.running}
               name={agent.name}
               onStart={onStart}
               onStop={onStop}
               onRestart={onRestart}
             />
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setRemoteOpen(true)}
-              title="Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login"
-            >
-              {remoteRun?.phase === 'running' ? (
-                <><StatusDot status="running" live size={7} /> Remote run…</>
-              ) : remoteRun?.phase === 'succeeded' ? (
-                <><Icon name="check" size={12} color="var(--st-done)" /> PR ready</>
-              ) : (
-                <><Icon name="office" size={12} /> Run remotely</>
-              )}
-            </Button>
+            {(remoteRun?.phase === 'running' || remoteRun?.phase === 'succeeded') && (
+              <Button size="sm" variant="ghost" onClick={() => setRemoteOpen(true)} title="Open the remote run">
+                {remoteRun.phase === 'running' ? (
+                  <><StatusDot status="running" live size={7} /> Remote run…</>
+                ) : (
+                  <><Icon name="check" size={12} color="var(--st-done)" /> PR ready</>
+                )}
+              </Button>
+            )}
             {officeWebUrl && (
               <IconButton
                 label="Open in Pixel Office"

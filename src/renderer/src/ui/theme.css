@@ -346,6 +346,8 @@
   /* Agent avatar tile corner. A token of its own so a skin can round the avatars
    * (Modern: circles) without touching every other chip-radius control. */
   --r-avatar: var(--r-chip);
+  /* The face of an avatar's fallback initials — likewise a token of its own. */
+  --font-avatar: var(--font-mono);
 
   /* ----- spacing / gaps — round-2 decisive increase so the UI breathes. ----- */
   --gap-tight: 8px;

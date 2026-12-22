@@ -42,6 +42,8 @@ export interface AgentLifecycleControlsProps {
   iconSize?: number
   /** Hide Start when stopped (office cards drive Start through their own Connect CTA). */
   hideStart?: boolean
+  /** button variant only — leave Restart out (the caller offers it in a menu). */
+  hideRestart?: boolean
   /** Extra node rendered after the cluster (e.g. an "Open console" link). */
   after?: React.ReactNode
   style?: React.CSSProperties
@@ -59,6 +61,7 @@ export function AgentLifecycleControls({
   size = 22,
   iconSize = 11,
   hideStart = false,
+  hideRestart = false,
   after,
   style
 }: AgentLifecycleControlsProps): React.JSX.Element {
@@ -86,7 +89,7 @@ export function AgentLifecycleControls({
         {/* Restart beside a stopped agent's Start reads as two ways to do one thing
             ("which do I press?"). On the labeled header, offer it only while running;
             a crashed/needs-you agent gets Retry from its attention banner instead. */}
-        {running && (
+        {running && !hideRestart && (
           <Button size="sm" variant="ghost" onClick={guard(onRestart)} disabled={busy}>
             <Icon name="restart" size={11} /> Restart
           </Button>

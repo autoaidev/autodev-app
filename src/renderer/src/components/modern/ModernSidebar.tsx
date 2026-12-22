@@ -2,11 +2,11 @@ import React from 'react'
 import { AgentAvatar, Icon, type IconName } from '@renderer/ui'
 import { ProviderOutagePill } from '@renderer/ui/ProviderOutagePill'
 import { AppVersionLabel } from '@renderer/ui/AppShell'
-import { useAgents, useAgentsLoaded, useAgentElapsed, useFleetCounts } from '@renderer/services/agentStore'
+import { useAgents, useAgentsLoaded, useFleetCounts } from '@renderer/services/agentStore'
 import { useSelectedAgentPath, requestNewAgent } from '@renderer/services/agentSelection'
 import { useAppActions } from '@renderer/services/appActions'
 import { useOfficeConnection } from '@renderer/services/officeService'
-import { type AgentState, agentHeadline, formatElapsed } from '@renderer/services/model'
+import { type AgentState, agentHeadline } from '@renderer/services/model'
 import { MAIN_NAV, SETTINGS_NAV, type NavId } from '@renderer/nav'
 import { accountInitials, filterRows, orderRows, rowPreview, rowStatus, rowTitle } from './sidebarModel'
 import './modern.css'
@@ -38,7 +38,6 @@ const Row = React.memo(function Row({
   selected: boolean
   onOpen: (path: string) => void
 }): React.JSX.Element {
-  const elapsedMs = useAgentElapsed(agent.path)
   const preview = rowPreview(agent)
   const working = agent.activity === 'working'
   return (
@@ -53,18 +52,22 @@ const Row = React.memo(function Row({
         name={agent.name}
         idKey={agent.path}
         provider={agent.provider}
-        size={40}
+        size={44}
         ring={false}
         avatarUrl={agent.officeAvatarUrl}
         avatarColor={agent.officeColor}
         online={agent.online}
-        dim={!agent.running}
+        // An offline character keeps its face, dimmed, instead of falling back to
+        // initials — the list stays recognisable whoever is connected.
+        showOffline
+        dim={!agent.running || agent.online === false}
       />
       <span className="md-row__body">
         <span className="md-row__top">
           <span className="md-row__name">{agentHeadline(agent)}</span>
           <span className={'md-row__status' + (working ? ' is-working' : '')}>
-            {rowStatus(agent, elapsedMs != null ? formatElapsed(elapsedMs) : null)}
+            {working && <span className="md-row__dot" aria-hidden />}
+            {rowStatus(agent)}
           </span>
         </span>
         <span className={'md-row__preview is-' + preview.tone}>{preview.text}</span>
@@ -133,7 +136,9 @@ export function ModernSidebar({
 
       <div className="md-list" role="list">
         {rows.map((a) => (
-          <Row key={a.path} agent={a} selected={activeNav === 'agents' && a.path === selectedPath} onOpen={open} />
+          <div key={a.path} role="listitem" className="md-list__item">
+            <Row agent={a} selected={activeNav === 'agents' && a.path === selectedPath} onOpen={open} />
+          </div>
         ))}
         {loaded && agents.length === 0 && (
           <div className="md-list__empty">

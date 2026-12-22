@@ -1,7 +1,7 @@
 /**
  * Pure helpers for the Modern skin's agent sidebar — what one row says, how the
  * list is ordered and filtered. No React, no window: unit-tested in
- * test/modernSidebar.test.mts.
+ * test/skins.test.mts.
  *
  * Every string here comes from data the fleet store already has (AgentState). The
  * sidebar never reads `lastOutput`: that field is only shipped for the one agent a
@@ -36,10 +36,11 @@ export function rowPreview(a: AgentState): { text: string; tone: RowTone } {
   return { text: a.running ? 'Waiting for a task' : 'No tasks yet', tone: 'default' }
 }
 
-/** The short label in the row's top-right corner: the agent's state, or how long
- *  it has been on its current task when it is working. */
-export function rowStatus(a: AgentState, elapsed: string | null): string {
-  if (a.activity === 'working' && elapsed) return elapsed
+/** The short label in the row's top-right corner: the agent's state, in the app's
+ *  one status vocabulary. Deliberately not a running timer — a number that ticks
+ *  in every working row is noise — and the fleet data has no last-activity time to
+ *  show instead. */
+export function rowStatus(a: AgentState): string {
   return stateLabelForAgent(a)
 }
 
@@ -47,11 +48,11 @@ export function rowTitle(a: AgentState): string {
   return attentionSummary(a) ?? `${agentHeadline(a)} — ${stateLabelForAgent(a)}`
 }
 
-/** Order: agents that need you, then an office's leader, then working, then the
- *  rest — each group keeps the fleet's own order (stable sort). */
+/** Order: agents that need you are pinned on top; everyone else keeps the fleet's
+ *  own order. Starting or finishing work never moves a row, so the list does not
+ *  shift under the cursor — only a "needs you" does, and that is the point of it. */
 export function orderRows(agents: readonly AgentState[]): AgentState[] {
-  const rank = (a: AgentState): number =>
-    needsUserAttention(a) ? 0 : a.isLeader ? 1 : a.activity === 'working' ? 2 : a.running ? 3 : 4
+  const rank = (a: AgentState): number => (needsUserAttention(a) ? 0 : 1)
   return agents
     .map((a, i) => ({ a, i }))
     .sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i)

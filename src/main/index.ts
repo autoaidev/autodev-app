@@ -18,6 +18,9 @@ import { killTree } from './killTree'
 import { registerRemoteRunIpc, disposeRemoteRuns } from './remoteRun'
 import type { McpCatalogServer, McpJsonEntry } from './agentManager'
 import * as appSettings from './appSettings'
+
+/** Renderer argv flag carrying the saved skin (mirrored in preload/index.ts). */
+const SKIN_ARG = '--autodev-skin='
 import { initAutoUpdate, checkForUpdatesManually } from './autoUpdate'
 import {
   installShellIntegration,
@@ -262,7 +265,9 @@ function createWindow(): void {
       contextIsolation: true,
       // Software compositing → the preload puts `gpu-soft` on <html> and the CSS
       // swaps the infinite status animations for static dots (see gpuMode.ts).
-      additionalArguments: gpuSoft ? [GPU_SOFT_ARG] : []
+      // The saved skin rides along the same way, so the preload can stamp it on
+      // <html> before the first paint (no Classic frame before a Modern app).
+      additionalArguments: [...(gpuSoft ? [GPU_SOFT_ARG] : []), `${SKIN_ARG}${appSettings.getSkin()}`]
     }
   })
 
