@@ -89,7 +89,7 @@ export default function OfficeSelector({
       {/* ── LOCAL offices — independent of the pixel-office connection ── */}
       {hasLocal && (
         <div style={{ marginBottom: connected ? 12 : 0 }}>
-          <label style={fieldLabel} htmlFor={localId}>Spawn into an existing local office</label>
+          <label style={fieldLabel} htmlFor={localId}>Where the team goes</label>
           <select
             id={localId}
             value={localValue}
@@ -97,7 +97,7 @@ export default function OfficeSelector({
             style={inp}
             disabled={disabled}
           >
-            <option value="">＋ New folder (choose below)</option>
+            <option value="">＋ A new folder (you choose it in the next step)</option>
             {localOffices.map((o) => (
               <option key={o.path} value={o.path}>
                 {o.label} — {o.count} agent{o.count === 1 ? '' : 's'}
@@ -105,7 +105,7 @@ export default function OfficeSelector({
             ))}
           </select>
           <p style={{ margin: '6px 0 0', fontSize: 'var(--fs-meta)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
-            Pick a folder that already holds a team to spawn the new agents alongside it — no pixel office required.
+            Or pick a folder that already holds a team, to add the new agents next to it.
           </p>
         </div>
       )}
@@ -116,12 +116,12 @@ export default function OfficeSelector({
           <label htmlFor={checkId} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 'var(--fs-body)', color: 'var(--tx-1)' }}>
             <input id={checkId} type="checkbox" checked={useOffice} onChange={(e) => onToggle(e.target.checked)}
               style={{ width: 'auto', margin: 0 }} disabled={disabled} />
-            Connect to pixel office
+            Also put this team in a Pixel Office
           </label>
           {useOffice ? (
             showNoOffices ? (
               <p style={{ margin: '8px 0 0', fontSize: 'var(--fs-meta)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
-                {noOfficesNote ?? 'No offices yet — create one in the Office view first.'}
+                {noOfficesNote ?? 'No offices yet — create one on the Office tab first.'}
               </p>
             ) : (
               <div style={{ marginTop: 10 }}>

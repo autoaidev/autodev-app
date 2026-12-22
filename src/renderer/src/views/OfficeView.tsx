@@ -873,15 +873,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const handleAuthExpiry = useCallback((): void => { void officeService.refresh() }, [])
 
   // ── connect ──
-  const connect = useCallback(async () => {
-    const r = await officeService.connect(base, email, password)
+  const connect = useCallback(async (server?: string) => {
+    const r = await officeService.connect(server || base, email, password)
     if (!('error' in r)) setPassword('')
   }, [base, email, password])
   const [browserBusy, setBrowserBusy] = useState(false)
-  const connectBrowser = useCallback(async () => {
+  const connectBrowser = useCallback(async (server?: string) => {
     setBrowserBusy(true)
     try {
-      await officeService.connectOAuth(base.trim() || 'https://app.pixeloffice.org')
+      await officeService.connectOAuth(server || base.trim() || 'https://app.pixeloffice.org')
     } finally {
       setBrowserBusy(false)
     }
@@ -1510,21 +1510,28 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       <>
       {navigator()}
       <SignInForm
-        title="Connect to a Pixel Office"
-        description="A Pixel Office is an optional shared team server — a room of remote agents you and your teammates can watch and steer together. Sign in to list and operate them. You can also run local agents on this machine without one."
+        title="Sign in to Pixel Office"
+        description="See your offices and their agents here, watch them work and message them from any computer. It is optional: agents also run on this computer without an account."
         base={base}
         email={email}
         password={password}
         onBase={setBase}
         onEmail={setEmail}
         onPassword={setPassword}
-        onSubmit={() => void connect()}
-        onBrowserConnect={() => void connectBrowser()}
+        onSubmit={(server) => void connect(server)}
+        onBrowserConnect={(server) => void connectBrowser(server)}
         onBrowserCancel={cancelBrowser}
         browserBusy={browserBusy}
         loading={office.loading}
         error={office.authError}
         basePlaceholder={office.baseUrlPlaceholder && office.baseUrlPlaceholder !== 'https://…' ? office.baseUrlPlaceholder : undefined}
+        footer={
+          // The way out for someone who only wants agents on this computer: the
+          // description says it is optional, so the next step has to be a button.
+          <Button variant="ghost" block onClick={() => actions.navigate('agents')}>
+            Not now — use agents on this computer only →
+          </Button>
+        }
       />
       </>
     )

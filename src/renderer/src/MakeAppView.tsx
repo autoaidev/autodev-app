@@ -4,8 +4,10 @@ import FileBrowserCheckbox from './FileBrowserCheckbox'
 import { SignInForm } from './components/office/SignInForm'
 import { useOfficeSelection, useLocalOffices, NEW_OFFICE } from './composables/useOfficeSelection'
 import { InfoTip, Button, Pill, Icon, LeaderBadge } from '@renderer/ui'
+import * as officeService from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { useCliStatus } from '@renderer/services/cliStatus'
+import { useSkin } from '@renderer/services/skin'
 import { useAgents, useAgentsLoaded } from '@renderer/services/agentStore'
 import { FreeSpaceText, ChangeFolderLink } from './components/office/OfficeTargetLine'
 import { samePath, joinPath, spaceWarning, spaceLevel, spaceColor, isWorkspaceFolderError, localizeHint, type OfficeTarget, type DiskSpace } from '@renderer/lib/workspace'
@@ -84,8 +86,10 @@ function deriveName(desc: string): string {
 export default function MakeAppView({ initialFolder }: { initialFolder?: string } = {}): JSX.Element {
   // Shared pixel-office selection state (connection probe, office list, checkbox,
   // selected office) — same composable the Create dialog uses.
+  // Modern's page header already says "Make app"; the screen's own title would say it twice.
+  const modern = useSkin().skin === 'modern'
   const officeSel = useOfficeSelection({ defaultUseOffice: true, defaultSelection: NEW_OFFICE })
-  const { connected, offices, loadOffices, useOffice, selectedOfficeId, setSelectedOfficeId } = officeSel
+  const { connected, probed, offices, loadOffices, useOffice, selectedOfficeId, setSelectedOfficeId } = officeSel
   // Local offices (folders already housing a team) + the raw fleet — both sourced
   // from the local agentStore, so they exist with or without a pixel-office session.
   const localOffices = useLocalOffices()
@@ -173,12 +177,15 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // it to a single flip. A requested sign-in is left alone.
   const [autoLocaled, setAutoLocaled] = useState(false)
   useEffect(() => {
+    // Wait for the connection answer: before it, `connected` is false for a
+    // signed-in user too, and this flip unticked "Use a Pixel Office" for good.
+    if (!probed) return
     if (!autoLocaled && !connected && hasLocalAgents && !signInRequested) {
       setLocalOnly(true)
       officeSel.setUseOffice(false)
       setAutoLocaled(true)
     }
-  }, [autoLocaled, connected, hasLocalAgents, officeSel, signInRequested])
+  }, [autoLocaled, probed, connected, hasLocalAgents, officeSel, signInRequested])
   // Office generation only happens when actually connected AND opted-in; in
   // local-only mode this is false so `make` takes the local default-roster path.
   const officeMode = connected && useOffice
@@ -349,24 +356,26 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     })()
   }, [])
 
-  const connect = useCallback(async () => {
+  // Sign in through the shared office store, so the Office tab and the sidebar learn
+  // about it at once (a private officeLogin here left them on their sign-in form).
+  const connect = useCallback(async (server?: string) => {
     setBusy(true); setErr('')
-    const r = (await window.api.officeLogin(base, email, password)) as { ok?: boolean; error?: string }
+    const r = await officeService.connect(server || base, email, password)
     setBusy(false)
-    if (r?.error) { setErr(r.error); return }
-    setPassword(''); officeSel.setConnected(true)
+    if ('error' in r) { setErr(r.error); return }
+    setPassword(''); officeSel.setConnected(true); officeSel.setUseOffice(true); setLocalOnly(false); setSignInRequested(false)
     const st = (await window.api.officeStatus()) as { base: string }
     if (st.base) setBase(st.base)
   }, [base, email, password, officeSel])
   const [browserBusy, setBrowserBusy] = useState(false)
   const [oauthNotice, setOauthNotice] = useState('')
-  const connectBrowser = useCallback(async () => {
+  const connectBrowser = useCallback(async (server?: string) => {
     setBrowserBusy(true); setErr(''); setOauthNotice('')
     try {
-      const r = (await window.api.officeOAuth(base.trim() || 'https://app.pixeloffice.org')) as { ok?: boolean; error?: string; notice?: string }
-      if (r?.error) { setErr(r.error); return }
-      if (r?.notice) setOauthNotice(r.notice)
-      setPassword(''); officeSel.setConnected(true)
+      const r = await officeService.connectOAuth(server || base.trim() || 'https://app.pixeloffice.org')
+      if ('error' in r) { setErr(r.error); return }
+      if (r.notice) setOauthNotice(r.notice)
+      setPassword(''); officeSel.setConnected(true); officeSel.setUseOffice(true); setLocalOnly(false); setSignInRequested(false)
       const st = (await window.api.officeStatus()) as { base: string; notice?: string }
       if (st.base) setBase(st.base)
       if (st.notice) setOauthNotice(st.notice)
@@ -404,10 +413,11 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     finally { setLeaderBusy(false) }
   }, [applyEnsure])
 
+  const descRef = useRef<HTMLTextAreaElement>(null)
   const make = useCallback(async () => {
     // With a template chosen, the free-text box is optional (adjustments); without
     // one it's the required purpose.
-    if (blankMode && !desc.trim()) { setErr('Describe what you want to build first.'); return }
+    if (blankMode && !desc.trim()) { setErr('Describe what you want to build first — a sentence is enough.'); descRef.current?.focus(); return }
     setCreating(true); setErr(''); setOffice(null); setEdits(null); setSpawnMsg(''); setSpawnedOk(false); setLeaderResult(null)
     try {
       // Local-only path (checkbox unchecked OR not signed in): no office, no AI
@@ -601,21 +611,21 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     // Total failure: NOT green, and don't claim agents are in the sidebar.
     if (ok === 0) {
       setSpawnTone('error')
-      setSpawnMsg(`Couldn’t spawn any of the ${edits.length} agent${edits.length === 1 ? '' : 's'} into ${cleanFolder}. ${fails[0] ? `First error — ${fails[0]}.` : ''} Nothing was added to your sidebar.`.trim())
+      setSpawnMsg(`Couldn’t create any of the ${edits.length} agent${edits.length === 1 ? '' : 's'} into ${cleanFolder}. ${fails[0] ? `First error — ${fails[0]}.` : ''} Nothing was added to your sidebar.`.trim())
       return
     }
     // Partial failure: amber, name the count + first reason.
     if (ok < edits.length) {
       const failedN = edits.length - ok
       setSpawnTone('partial')
-      setSpawnMsg(`Spawned ${ok}/${edits.length}${connectedNote}${run ? `, started ${started}` : ''} into ${cleanFolder}. ${failedN} failed${fails[0] ? ` — e.g. ${fails[0]}` : ''}. The rest are in your sidebar${run ? ' and running' : ' — Start them there'}.`)
+      setSpawnMsg(`Created ${ok} of ${edits.length}${connectedNote}${run ? `, started ${started}` : ''} in ${cleanFolder}. ${failedN} failed${fails[0] ? ` — e.g. ${fails[0]}` : ''}. The rest are on the Agents tab${run ? ' and running' : ' — start them there'}.`)
       return
     }
     // Full success.
     setSpawnTone('ok')
     setSpawnMsg(run
-      ? `Spawned ${ok}/${edits.length}${connectedNote}, started ${started} agent${started === 1 ? '' : 's'} into ${cleanFolder}. ${where} They’re running in your sidebar.`
-      : `Spawned ${ok}/${edits.length}${connectedNote} agent${edits.length === 1 ? '' : 's'} into ${cleanFolder}. ${where} They’re in your sidebar — Start them there.`)
+      ? `Created ${ok} of ${edits.length}${connectedNote} and started ${started} agent${started === 1 ? '' : 's'} in ${cleanFolder}. ${where} They are running now.`
+      : `Created ${ok} of ${edits.length}${connectedNote} agent${edits.length === 1 ? '' : 's'} in ${cleanFolder}. ${where} Start them from the Agents tab.`)
   }, [edits, folder, office, shareMode, fileBrowser, cliMissing, intoOfficeTarget])
 
   // After a shared-folder wire, register that ONE folder as a single startable
@@ -679,27 +689,26 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     return (
       <SignInForm
         title="Make app"
-        description="Sign in to generate an AI team and shared offices — or continue with local agents only."
+        description="Sign in and AutoDev plans a team for your idea and puts it in a shared office. Or skip this and set agents up on this computer yourself."
         base={base}
         email={email}
         password={password}
         onBase={setBase}
         onEmail={setEmail}
         onPassword={setPassword}
-        onSubmit={() => void connect()}
-        onBrowserConnect={() => void connectBrowser()}
+        onSubmit={(server) => void connect(server)}
+        onBrowserConnect={(server) => void connectBrowser(server)}
         onBrowserCancel={cancelBrowser}
         browserBusy={browserBusy}
         loading={busy}
         error={err}
-        width={340}
         footer={
           <Button
-            variant="secondary"
+            variant="ghost"
             block
             onClick={() => { setSignInRequested(false); setLocalOnly(true); officeSel.setUseOffice(false); setErr('') }}
           >
-            Continue without an office (local agents only) →
+            Not now — use agents on this computer only →
           </Button>
         }
       />
@@ -743,14 +752,16 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
           (right: office target · existing-project shortcut) that stacks under the funnel
           on a narrow window (flex-wrap) — R2b. */}
       <div style={{ width: '100%', maxWidth: 1040, padding: 'var(--pad-page-y) var(--pad-page-x)' }}>
-        <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-page-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>
-          <Icon name="sparkle" size={17} color="var(--accent)" />Make app
-        </h2>
+        {!modern && (
+          <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-page-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>
+            <Icon name="sparkle" size={17} color="var(--accent)" />Make app
+          </h2>
+        )}
         {oauthNotice && (
           <div role="status" style={{ margin: '0 0 10px', fontSize: 'var(--fs-desc)', color: 'var(--tx-2)', lineHeight: 1.45 }}>{oauthNotice}</div>
         )}
         <p style={{ margin: '0 0 14px', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>
-          Describe your app, generate a team, tweak each agent&rsquo;s name and model, then spawn them locally or open the office.
+          Describe what you want. AutoDev proposes a team of agents, you adjust it, then they start working.
         </p>
 
         {/* Step indicator — this is a genuine 3-stage wizard; show where you are. */}
@@ -785,16 +796,10 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
             disabled={creating}
           />
         )}
-        {officeMode && !edits && templatesTried && templates && templates.length === 0 && (
-          <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-faint)', margin: '0 0 12px' }}>
-            No office templates available — just describe your app below.
-          </div>
-        )}
-
         <label style={labelStyle}>
           {templateSelected ? 'Adjustments — add, remove, or retune roles' : 'What do you want to build?'}
         </label>
-        <textarea className="makeapp-input" value={desc} onChange={(e) => setDesc(e.target.value)}
+        <textarea ref={descRef} className="makeapp-input" value={desc} onChange={(e) => { setDesc(e.target.value); if (err) setErr('') }}
           placeholder={templateSelected
             ? `Optional: tweak the “${activeTemplate?.name ?? 'template'}” team — e.g. “add a DBA, drop the designer, make the lead security-focused”`
             : 'e.g. A recipe app that suggests meals from ingredients I have at home'}
@@ -802,7 +807,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
 
         <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end' }}>
           <div>
-            <label style={{ ...labelStyle, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 4 }}>
               Team size
               <InfoTip label="Team size" width={230} side="left">
                 How many agents to generate. Each becomes its own workspace (or office character) — more agents means more parallel work but more setup and cost. 1–12.
@@ -813,8 +818,8 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
               style={{ ...inp, width: 90, marginBottom: 0 }} disabled={creating} />
           </div>
           <div style={{ flex: 1 }}>
-            <label style={{ ...labelStyle, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              Default provider (editable per agent)
+            <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: 4 }}>
+              Runs on (you can change it per agent)
               <InfoTip label="Provider" width={260} side="left">
                 Which engine each agent runs on — Claude, Copilot, OpenCode or Grok — and how: <strong>interactive</strong> (a live terminal), <strong>headless/CLI</strong> (a background loop), or <strong>SDK</strong>. You can change it per agent below.
               </InfoTip>
@@ -849,7 +854,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
         )}
 
         {!edits && (
-          <Button variant="primary" block style={{ marginTop: 12 }} disabled={creating || (blankMode && !desc.trim())} onClick={make}>
+          <Button variant="cta" block style={{ marginTop: 12 }} disabled={creating} onClick={make}>
             {creating ? (officeMode && selectedOfficeId === NEW_OFFICE ? 'Creating office…' : 'Assembling team…') : <><Icon name="sparkle" size={12} /> Generate team</>}
           </Button>
         )}
@@ -926,8 +931,8 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
 
                 <label style={labelStyle}>
                   {shareMode
-                    ? 'Spawn locally — folder (all agents share ONE .mcp.json here)'
-                    : 'Spawn locally — folder (one workspace per agent is created here)'}
+                    ? 'Folder for the team (all agents share one .mcp.json here)'
+                    : 'Folder for the team (each agent gets its own sub-folder)'}
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <input className="makeapp-input" value={folder} onChange={(e) => { setFolder(e.target.value); setWired(false) }} placeholder="/path/to/folder" style={{ ...inp, margin: 0, flex: 1 }} disabled={spawning} />
@@ -978,13 +983,13 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                 {localOffices.length > 0 && (
                   <select
                     className="makeapp-input"
-                    aria-label="Spawn into an existing local office folder"
+                    aria-label="Use a folder that already holds a team"
                     value={localOffices.some((o) => o.path === folder) ? folder : ''}
                     onChange={(e) => { if (e.target.value) pickLocalOffice(e.target.value) }}
                     style={{ ...inp, marginTop: 8, marginBottom: 0 }}
                     disabled={spawning}
                   >
-                    <option value="">Or pick an existing local office…</option>
+                    <option value="">Or use a folder that already holds a team…</option>
                     {localOffices.map((o) => (
                       <option key={o.path} value={o.path}>{o.label} — {o.count} agent{o.count === 1 ? '' : 's'}</option>
                     ))}
@@ -1019,24 +1024,30 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                   </div>
                   <FileBrowserCheckbox checked={fileBrowser} onChange={setFileBrowser} disabled={spawning} id="makeapp-file-browser" />
                 </div>
-                {/* Default (non-run) spawn is the secondary action; Spawn & Run is the
-                    emphasised primary. Both are gated on the CLI being present. */}
-                <Button variant={shareMode ? 'primary' : 'secondary'} block style={{ marginTop: 10 }} disabled={spawning || !folder || cliMissing} onClick={() => spawnLocal(false)}>
+                {/* One click with the sensible default first: create the agents AND start
+                    them (per-agent mode). "Create only" is the quieter second choice.
+                    Shared mode has no per-agent loops, so wiring is its one action.
+                    All gated on the CLI being present. */}
+                {!shareMode && (
+                  <Button variant="cta" block style={{ marginTop: 12 }}
+                    disabled={spawning || !folder || cliMissing} onClick={() => spawnLocal(true)}
+                    title="Create each agent's folder and start it right away">
+                    <Icon name="play" size={11} /> {spawning ? 'Creating and starting…' : `Create and start ${edits.length} agent${edits.length === 1 ? '' : 's'}`}
+                  </Button>
+                )}
+                <Button variant={shareMode ? 'primary' : 'secondary'} block style={{ marginTop: shareMode ? 12 : 8 }} disabled={spawning || !folder || cliMissing} onClick={() => spawnLocal(false)}
+                  title={shareMode ? undefined : 'Create the folders now and start the agents later from the Agents tab'}>
                   {spawning
-                    ? (shareMode ? 'Wiring…' : 'Spawning…')
+                    ? (shareMode ? 'Wiring…' : 'Creating…')
                     : shareMode
                       ? <><Icon name="terminal" size={12} /> Wire {edits.length} agent{edits.length === 1 ? '' : 's'} into shared .mcp.json</>
-                      : <><Icon name="sparkle" size={12} /> Spawn {edits.length} agent{edits.length === 1 ? '' : 's'} into folder</>}
+                      : <>Create {edits.length} agent{edits.length === 1 ? '' : 's'} without starting</>}
                 </Button>
-                {/* Per-agent mode only: spawn AND start every loop in one click so
-                    the user doesn't have to Start each agent in the sidebar. Shared
-                    mode has no per-agent loops, so it's not offered there. */}
-                {!shareMode && (
-                  <Button variant="primary" block style={{ marginTop: 8 }}
-                    disabled={spawning || !folder || cliMissing} onClick={() => spawnLocal(true)}
-                    title="Spawn each workspace and immediately start its loop">
-                    <Icon name="play" size={11} /> {spawning ? 'Spawning & starting…' : `Spawn & Run ${edits.length} agent${edits.length === 1 ? '' : 's'}`}
-                  </Button>
+                {/* Why the buttons are off, at the buttons. */}
+                {!spawning && (!folder || cliMissing) && (
+                  <div style={{ marginTop: 8, fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.45 }}>
+                    {cliMissing ? 'Install the AutoDev CLI first (see the banner at the top of the window).' : 'Choose a folder for the team above first.'}
+                  </div>
                 )}
                 {/* After a shared wire: register the folder as ONE sidebar workspace
                     (single loop, driving all agents via the shared .mcp.json). */}
@@ -1091,7 +1102,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
               allowNewOffice
               newOfficeLabel="＋ New office (from description)"
               idPrefix="makeapp"
-              uncheckedNote="Agents will be created as local workspaces only — not attached to any pixel office. A generic default team is used since AI team-generation is office-backed."
+              uncheckedNote="The team stays on this computer only. AutoDev uses a standard team, because planning a team from your description needs a Pixel Office."
               localOffices={localOffices}
               selectedLocalOffice={folder}
               onSelectLocalOffice={pickLocalOffice}
@@ -1101,8 +1112,8 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                 back into the office flow so the choice is never a trap. */}
             {!connected && (
               <div style={{ padding: '10px 12px', background: 'var(--bg-panel)', border: '1px solid var(--bd-card)', borderRadius: 'var(--r-card)', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
-                <strong style={{ color: 'var(--tx-2)' }}>Local agents only.</strong> Not connected to a Pixel Office — a generic default team is used (AI team-generation is office-backed).{' '}
-                <a href="#" onClick={(e) => { e.preventDefault(); setSignInRequested(true); setLocalOnly(false) }} style={{ color: 'var(--accent)' }}>Sign in to a Pixel Office</a> for an AI-generated team and shared offices.
+                <strong style={{ color: 'var(--tx-2)' }}>This computer only.</strong> You are not signed in to a Pixel Office, so AutoDev uses a standard team instead of planning one from your description.{' '}
+                <a href="#" onClick={(e) => { e.preventDefault(); setSignInRequested(true); setLocalOnly(false) }} style={{ color: 'var(--accent)' }}>Sign in to Pixel Office</a> to get a planned team and a shared office.
               </div>
             )}
 
@@ -1278,8 +1289,8 @@ function ProviderAuthNote({ providers }: { providers: string[] }): JSX.Element |
  */
 const STEP_META = [
   { label: 'Describe', hint: 'what to build' },
-  { label: 'Team', hint: 'edit & tweak' },
-  { label: 'Spawn', hint: 'run locally' }
+  { label: 'Team', hint: 'review & adjust' },
+  { label: 'Start', hint: 'on this computer' }
 ]
 const NODE = 28
 
