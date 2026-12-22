@@ -16,6 +16,7 @@ import { summarize, type McpServerStatus } from '@renderer/components/mcp/mcpSta
 import { useDefaultMcp, saveDefaultMcp, CORE_BUILTIN_MCP, CORE_BUILTIN_IDS, type DefaultMcpEntry } from '@renderer/lib/mcp'
 import { leaderFirst, isLeaderRow } from '@renderer/lib/leader'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
+import { useAppActions } from '@renderer/services/appActions'
 import { useOfficeConnection } from '@renderer/services/officeService'
 import { useAgents } from '@renderer/services/agentStore'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
@@ -196,6 +197,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // App-wide Advanced flag — gates the MCP section + the Providers detail below.
   // Permanently ON since 0.3.63 (services/advancedMode).
   const { advanced } = useAdvancedMode()
+  const appActions = useAppActions()
   // App-wide theme preference (System/Dark/Light) — mirrors the top-nav ThemeToggle.
   const { theme, setTheme } = useTheme()
   // App-wide skin (Classic / Modern) — the whole look and layout; applied live.
@@ -1752,11 +1754,20 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   {connLabel}
                 </span>
               </div>
+              {/* "not signed in" used to be the end of the line: say where to sign in. */}
+              {status && !status.connected && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', margin: '0 0 12px' }}>
+                  <span style={{ ...S.rowDesc, flex: '1 1 240px', minWidth: 0, marginTop: 0 }}>
+                    You are not signed in. Signing in is optional; it shows your offices and lets you message agents from any computer.
+                  </span>
+                  <Button variant="primary" size="sm" onClick={() => appActions.navigate('office')}>Sign in</Button>
+                </div>
+              )}
 
               <label htmlFor="sv2-office-url" style={{ ...S.fieldLabel, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                SERVER URL
-                <InfoTip label="Server URL" width={250}>
-                  The address of your Pixel Office server, e.g. <code>https://app.pixeloffice.org</code>. https only — http is allowed for localhost. Test it below before you sign in on the Office tab.
+                SERVER ADDRESS
+                <InfoTip label="Server address" width={250}>
+                  Where your Pixel Office lives. <code>https://app.pixeloffice.org</code> is the public one; change it only if your team gave you another address or you host your own. https only — http is allowed for localhost.
                 </InfoTip>
               </label>
               <input
@@ -1855,8 +1866,8 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
               )}
 
               <div style={S.helpText}>
-                https only — http allowed for localhost. Applies on your next connect;
-                a currently signed-in session is unaffected until you reconnect.
+                Used the next time you sign in. If you are signed in now, nothing changes
+                until you sign in again.
               </div>
             </div>
           </Section>
@@ -1866,7 +1877,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             id="cloud-agents"
             innerRef={setRef('cloud-agents')}
             title="Remote & ephemeral agents"
-            subtitle="Whether remote and ephemeral cloud agents can run on your account. Saved on your Pixel Office account, and enforced for this app, the CLI, and team leaders."
+            subtitle="Agents that run on a cloud computer instead of this one. Choose whether your account may start them."
           >
             <CloudAgentsSection active={visible} />
           </Section>

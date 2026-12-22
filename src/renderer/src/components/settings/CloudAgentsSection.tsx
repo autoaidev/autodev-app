@@ -61,67 +61,70 @@ export function CloudAgentsSection({ active = true }: { active?: boolean }): JSX
     if ('error' in r) setError(r.error)
   }
 
-  const showStatus = !!(account || signedOut || unsupported)
-  const showSwitches = !unsupported
+  const remote = account?.remote ?? (unsupported ? availableKind() : signedOut ? signedOutKind('remote') : null)
+  const ephemeral = account?.ephemeral ?? (unsupported ? availableKind() : signedOut ? signedOutKind('ephemeral') : null)
+  const credit = account?.credit ?? null
 
   return (
     <div ref={sectionRef} style={card}>
-      {view.state === 'loading' && !account && <div style={desc}>Checking your Pixel Office account…</div>}
+      {view.state === 'loading' && !account && <div style={{ ...desc, marginTop: 0, marginBottom: 12 }}>Checking your Pixel Office account…</div>}
 
       {view.state === 'error' && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div role="alert" style={{ ...desc, color: 'var(--st-error-bright)', flex: '1 1 200px' }}>{view.message}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+          <div role="alert" style={{ ...desc, marginTop: 0, color: 'var(--st-error-bright)', flex: '1 1 200px' }}>
+            Couldn’t read these settings from your Pixel Office: {view.message}
+          </div>
           <Button variant="secondary" size="sm" onClick={() => void loadCloudAgents(key)}>Retry</Button>
         </div>
       )}
 
       {unsupported && (
-        <div style={desc}>{UNSUPPORTED_SETTINGS_NOTE}</div>
+        <div style={{ ...desc, marginTop: 0, marginBottom: 12 }}>{UNSUPPORTED_SETTINGS_NOTE} Both kinds can be used; each office decides.</div>
       )}
 
       {signedOut && (
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 4 }}>
-          <div style={{ flex: '1 1 220px', ...desc, marginTop: 0 }}>
-            Sign in to choose whether remote and ephemeral agents can run on your account.
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+          <div style={{ flex: '1 1 220px', fontSize: 12.5, color: 'var(--tx-2)', lineHeight: 1.45 }}>
+            These run on your Pixel Office account. Sign in to use them and to change the switches below.
           </div>
           <Button variant="primary" size="sm" onClick={() => actions.navigate('office')}>Sign in</Button>
         </div>
       )}
 
-      {showStatus && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: signedOut || unsupported ? 12 : 0, marginBottom: showSwitches ? 10 : 0 }}>
-          <KindStatus label="Remote agents" kind={account?.remote ?? (unsupported ? availableKind() : signedOutKind('remote'))} />
-          <KindStatus label="Ephemeral agents" kind={account?.ephemeral ?? (unsupported ? availableKind() : signedOutKind('ephemeral'))} />
-          {creditLine && (
-            <div style={{ fontSize: 12.5, color: 'var(--tx-2)', lineHeight: 1.45 }}>{creditLine}</div>
-          )}
+      {/* Included cloud time: a labelled meter, so "how much is left" is one glance. */}
+      {credit && creditLine && <CreditMeter used={credit.used_minutes} included={credit.included_minutes} line={creditLine} />}
+
+      {/* One row per kind: what it is, whether you can use it (and why not), its switch. */}
+      <KindRow
+        label="Remote agents"
+        what="Stay up between tasks on their own cloud computer."
+        kind={remote}
+        showSwitch={!unsupported}
+        neutral={neutral}
+        disabled={switchesDisabled}
+        busy={busy === 'remote'}
+        signedOut={signedOut}
+        first={!(credit && creditLine)}
+        onToggle={() => void toggle('remote')}
+      />
+      <KindRow
+        label="Ephemeral agents"
+        what="Run one task on a cloud computer, then are deleted."
+        kind={ephemeral}
+        showSwitch={!unsupported}
+        neutral={neutral}
+        disabled={switchesDisabled}
+        busy={busy === 'ephemeral'}
+        signedOut={signedOut}
+        onToggle={() => void toggle('ephemeral')}
+      />
+      {/* The answer to a click, right under the switches. */}
+      {error && <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 12, marginTop: 8, lineHeight: 1.45 }}>Not saved: {error}</div>}
+      {account && (
+        <div style={{ ...desc, marginTop: 12 }}>
+          The switches are saved on your Pixel Office account. Off stops this app, the command line and team leaders from starting new ones.
         </div>
       )}
-
-      {showSwitches && (
-        <>
-          <SwitchRow
-            label="Allow remote agents"
-            desc="Remote agents stay up between tasks on their own cloud VM. Saved on your account — off stops this app, the CLI, and team leaders from starting new ones."
-            on={account ? account.remote.enabled : false}
-            neutral={neutral}
-            disabled={switchesDisabled}
-            busy={busy === 'remote'}
-            onToggle={() => void toggle('remote')}
-          />
-          <SwitchRow
-            label="Allow ephemeral agents"
-            desc="Ephemeral agents run one task on a cloud VM and are deleted when that work is done. Same account preference as remote agents."
-            on={account ? account.ephemeral.enabled : false}
-            neutral={neutral}
-            disabled={switchesDisabled}
-            busy={busy === 'ephemeral'}
-            onToggle={() => void toggle('ephemeral')}
-            last
-          />
-        </>
-      )}
-      {error && <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 11, marginTop: 8 }}>{error}</div>}
     </div>
   )
 }
@@ -136,71 +139,108 @@ function availableKind(): CloudAgentKind {
   return { available: true, enabled: true, reason: null }
 }
 
-function KindStatus({ label, kind }: { label: string; kind: CloudAgentKind }): JSX.Element {
+/** Included cloud time as a bar plus the same sentence the pickers show. */
+function CreditMeter({ used, included, line }: { used: number; included: number; line: string }): JSX.Element {
+  const left = included > 0 ? Math.max(0, Math.min(1, (included - used) / included)) : 0
+  const low = left <= 0.1
   return (
-    <div>
-      <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--tx-1)' }}>{label}</div>
-      <div style={{ fontSize: 11.5, marginTop: 2, color: kind.available ? 'var(--st-running)' : 'var(--tx-3)', lineHeight: 1.45 }}>
-        {kind.available ? 'Available' : 'Not available'}
-        {!kind.available && kind.reason ? ` — ${kind.reason}` : ''}
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <span style={rowLabel}>Included cloud time</span>
+        <span style={{ fontSize: 12.5, color: low ? 'var(--st-needsyou)' : 'var(--tx-2)', fontVariantNumeric: 'tabular-nums' }}>{line}</span>
       </div>
+      <div
+        role="progressbar"
+        aria-label="Included cloud time left"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(left * 100)}
+        style={{ marginTop: 8, height: 6, borderRadius: 'var(--r-pill)', background: 'var(--bg-input)', border: '1px solid var(--bd-1)', overflow: 'hidden' }}
+      >
+        <div style={{ width: `${left * 100}%`, height: '100%', background: low ? 'var(--st-needsyou)' : 'var(--accent)', transition: 'width .25s ease-out' }} />
+      </div>
+      {left === 0 && (
+        <div style={{ ...desc, color: 'var(--st-needsyou)' }}>
+          This month’s included time is used up. Agents on this computer are not affected.
+        </div>
+      )}
     </div>
   )
 }
 
-function SwitchRow(props: {
+function KindRow(props: {
   label: string
-  desc: string
-  on: boolean
+  what: string
+  /** null while the first answer is loading or after an error. */
+  kind: CloudAgentKind | null
+  showSwitch: boolean
   /** Loading or error: don't claim the switch is Off before the server answers. */
   neutral?: boolean
   disabled: boolean
   busy: boolean
-  last?: boolean
+  signedOut: boolean
+  first?: boolean
   onToggle: () => void
 }): JSX.Element {
-  const active = props.on && !props.disabled && !props.neutral
-  const knobLeft = props.neutral ? 9 : props.on ? 17 : 1
+  const { kind } = props
+  const on = kind ? kind.enabled : false
+  const active = on && !props.disabled && !props.neutral
+  const knobLeft = props.neutral ? 9 : on ? 17 : 1
+  // Why it can't be used, in words. The server's reason wins; the two cases the
+  // app can explain itself (switched off here, signed out) get a next step.
+  let status: React.ReactNode = null
+  if (kind) {
+    if (kind.available) status = <span style={{ color: 'var(--st-running)' }}>✓ Ready to use</span>
+    // Signed out: the line above the rows already says it once, with the button.
+    else if (props.signedOut) status = null
+    else if (!kind.enabled) status = <span style={{ color: 'var(--tx-3)' }}>Off — turn the switch on to use them</span>
+    else status = <span style={{ color: 'var(--st-needsyou)' }}>Can’t be used right now{kind.reason ? ` — ${kind.reason}` : ''}</span>
+  }
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 18, padding: '12px 0', borderTop: '1px solid var(--bd-2)', borderBottom: props.last ? 'none' : undefined }}>
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, padding: '12px 0', borderTop: props.first ? 'none' : '1px solid var(--bd-2)' }}>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--tx-1)' }}>{props.label}</div>
-        <div style={desc}>{props.desc}</div>
+        <div style={rowLabel}>{props.label}</div>
+        <div style={desc}>{props.what}</div>
+        {status && <div style={{ fontSize: 11.5, marginTop: 4, lineHeight: 1.45 }}>{status}</div>}
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={props.neutral ? false : props.on}
-        aria-label={props.label}
-        disabled={props.disabled}
-        onClick={props.onToggle}
-        style={{
-          display: 'inline-flex', alignItems: 'center', gap: 9, flexShrink: 0,
-          background: 'transparent', border: 'none', padding: 0,
-          cursor: props.disabled ? 'default' : 'pointer', opacity: props.disabled ? 0.55 : 1
-        }}
-      >
-        <span style={{ fontSize: 11.5, color: active ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
-          {props.busy ? 'Saving…' : props.neutral ? '…' : props.on ? 'On' : 'Off'}
-        </span>
-        <span
-          aria-hidden
+      {props.showSwitch && (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={props.neutral ? false : on}
+          aria-label={`Allow ${props.label.toLowerCase()}`}
+          disabled={props.disabled}
+          title={props.signedOut ? 'Sign in to change this' : undefined}
+          onClick={props.onToggle}
           style={{
-            position: 'relative', width: 34, height: 18, borderRadius: 'var(--r-pill)',
-            background: active ? 'var(--accent)' : 'var(--bg-input)',
-            border: `1px solid ${active ? 'var(--accent)' : 'var(--bd-1)'}`
+            display: 'inline-flex', alignItems: 'center', gap: 9, flexShrink: 0,
+            background: 'transparent', border: 'none', padding: 0,
+            cursor: props.disabled ? 'default' : 'pointer', opacity: props.disabled ? 0.55 : 1
           }}
         >
-          <span style={{
-            position: 'absolute', top: 1, left: knobLeft, width: 14, height: 14,
-            borderRadius: '50%', background: active ? 'var(--tx-onaccent)' : 'var(--tx-4)', transition: 'left .12s ease'
-          }} />
-        </span>
-      </button>
+          <span style={{ fontSize: 11.5, color: active ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+            {props.busy ? 'Saving…' : props.neutral ? '…' : on ? 'On' : 'Off'}
+          </span>
+          <span
+            aria-hidden
+            style={{
+              position: 'relative', width: 34, height: 18, borderRadius: 'var(--r-pill)',
+              background: active ? 'var(--accent)' : 'var(--bg-input)',
+              border: `1px solid ${active ? 'var(--accent)' : 'var(--bd-1)'}`
+            }}
+          >
+            <span style={{
+              position: 'absolute', top: 1, left: knobLeft, width: 14, height: 14,
+              borderRadius: '50%', background: active ? 'var(--tx-onaccent)' : 'var(--tx-4)', transition: 'left .2s ease-out'
+            }} />
+          </span>
+        </button>
+      )}
     </div>
   )
 }
 
+const rowLabel: React.CSSProperties = { fontSize: 12.5, fontWeight: 600, color: 'var(--tx-1)' }
 const card: React.CSSProperties = {
   background: 'var(--bg-panel)',
   border: '1px solid var(--bd-nav)',
