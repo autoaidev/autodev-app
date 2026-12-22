@@ -73,6 +73,12 @@ export interface AgentRef {
   path?: string
   officeSlug?: string
   agentSlug?: string
+  /** The office character's id. With an office, the subscriber resolves the folder
+   *  through the office-aware match (localMatch.resolveOpen) — never by bare slug —
+   *  and locks that folder's composers to this character. */
+  agentId?: string
+  /** The character's current name, for the messages that lock shows. */
+  agentName?: string
 }
 
 /** Typed methods exposed by useAppActions(). See file header for semantics. */
@@ -142,6 +148,11 @@ export function AppActionsProvider(
   // Subscriber registries for the broadcast intents. Sets so a view can register
   // once and unregister cleanly, mirroring add/removeEventListener.
   const openAgentSubs = useRef(new Set<(ref: AgentRef) => void>())
+  // An openAgent fired while nobody listens (the Agents view mounts on its first
+  // visit — which this very call triggers). Held, and handed to the first
+  // subscriber, so "Open agent" opens THAT agent instead of whichever one the
+  // freshly mounted view selects by default.
+  const pendingOpen = useRef<AgentRef | null>(null)
   const stopAllSubs = useRef(new Set<() => void>())
   const focusAttentionSubs = useRef(new Set<() => void>())
 
@@ -152,6 +163,7 @@ export function AppActionsProvider(
   const openAgent = useCallback((ref: AgentRef) => {
     // App brings the Agents tab forward; subscribers (AgentsView) resolve+select.
     handlers.current.onOpenAgentTab?.(ref)
+    if (openAgentSubs.current.size === 0) pendingOpen.current = ref
     openAgentSubs.current.forEach((fn) => fn(ref))
   }, [])
 
@@ -181,6 +193,17 @@ export function AppActionsProvider(
 
   const subscribeOpenAgent = useCallback((fn: (ref: AgentRef) => void) => {
     openAgentSubs.current.add(fn)
+    const held = pendingOpen.current
+    if (held) {
+      pendingOpen.current = null
+      // After the subscriber's own mount effects (its default selection) have run.
+      // (A subscriber that is gone by then — StrictMode's mount/unmount/mount — hands
+      // it back for the next one.)
+      setTimeout(() => {
+        if (openAgentSubs.current.has(fn)) fn(held)
+        else pendingOpen.current ??= held
+      }, 0)
+    }
     return () => {
       openAgentSubs.current.delete(fn)
     }

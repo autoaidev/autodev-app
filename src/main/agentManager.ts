@@ -24,7 +24,7 @@ import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknow
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
-import { buildPresenceIndex, lookupPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
+import { buildPresenceIndex, lookupPresence, matchPresence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 
 /** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
 type ProcScanResult = { at: number; extCandidates: ExtCandidate[]; loops: DiscoveredLoop[] }
@@ -366,6 +366,9 @@ export interface DiscoveredLoop {
    *  office presence by slug — undefined until the office is connected/polled, which
    *  is fine: a slug match alone already marks the character LOCAL. */
   officeAgentId?: string
+  /** The office the loop's character belongs to, from office presence; undefined
+   *  when presence could not place it (not connected yet, or no such character). */
+  officeSlug?: string
   /** The uid that OWNS the loop process (`stat('/proc/<pid>').uid`, with a
    *  `/proc/<pid>/status` `Uid:` fallback). Undefined only when the owner was
    *  unreadable — the renderer then treats the loop as current-account. */
@@ -988,6 +991,10 @@ export class AgentManager extends EventEmitter {
         path: abs,
         officeAgentSlug: slug || undefined,
         officeAgentId: presence?.agentId,
+        // The loop's office, when presence placed it (its id, or its slug under the
+        // folder's parent as the office). Unknown otherwise — the renderer then
+        // matches it by slug only if no other office has a character of that slug.
+        officeSlug: presence?.officeSlug,
         ...owner
       })
     }
@@ -1113,11 +1120,16 @@ export class AgentManager extends EventEmitter {
   }
 
   private _officePresence(wsUrl?: string, agentId?: string, path?: string): PresenceEntry | undefined {
+    return this._officePresenceMatch(wsUrl, agentId, path)?.entry
+  }
+
+  /** _officePresence plus how it matched (see matchPresence: a 'bare' match is not identity). */
+  private _officePresenceMatch(wsUrl?: string, agentId?: string, path?: string): ReturnType<typeof matchPresence> {
     // Unique agent id first, then the endpoint slug scoped to the office — an
     // app-spawned workspace lives at `<root>/<officeSlug>/<agentSlug>`, so its parent
     // folder is the office hint (a wrong hint just misses) — then a bare slug only
     // when no two offices share it.
-    return lookupPresence(this._officeOnline, {
+    return matchPresence(this._officeOnline, {
       agentId,
       slug: this._endpointSlug(wsUrl),
       officeSlug: path ? basename(dirname(path)) : undefined
@@ -1188,7 +1200,8 @@ export class AgentManager extends EventEmitter {
     // locally — an mcp-operate bridge or a loop on a remote VM.
     const externalPid = ownProc ? null : this._externalPid(path)
     const localRunning = ownProc || externalPid !== null
-    const presence = this._officePresence(settings.wsUrl, settings.agentId, path)
+    const presenceMatch = this._officePresenceMatch(settings.wsUrl, settings.agentId, path)
+    const presence = presenceMatch?.entry
     const officeOnline = !!presence?.online
     const running = localRunning || officeOnline
     // Running, but NOT by a child of ours: an external CLI loop owns the cwd, or
@@ -1321,7 +1334,9 @@ export class AgentManager extends EventEmitter {
       // undefined when offline), so an offline agent falls back to the monogram.
       officeAvatarUrl: presence?.avatarUrl,
       officeColor: presence?.color,
-      officeAgentName: presence?.name,
+      // The NAME only from a real identity match (id, or slug inside the folder's own
+      // office) — never from a bare-slug fallback, which may be another office's character.
+      officeAgentName: presenceMatch && presenceMatch.by !== 'bare' ? presence?.name : undefined,
       // The bound office character is its office's team leader (from the same presence poll).
       isLeader: presence?.isLeader === true || undefined,
       authMessage,

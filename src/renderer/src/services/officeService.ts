@@ -747,6 +747,17 @@ export async function reconnect(): Promise<void> {
   await disconnect()
 }
 
+/**
+ * Re-read the office list quietly (no `loading`, last good list kept on a transient
+ * error) — what one tick of the list poll does, on demand. For a caller that has a
+ * better signal than a timer: the Modern sidebar calls it when main announces that
+ * its own presence sweep found a change, and so adds no poller.
+ */
+export function syncList(): Promise<void> {
+  if (!state.connected || !isWindowActive()) return Promise.resolve()
+  return poll()
+}
+
 /** Manual refresh (the rail's Refresh button). */
 export function refresh(): Promise<void> {
   return loadAgents(true)

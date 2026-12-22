@@ -35,6 +35,15 @@ export function spawnPending<T extends SpawnCandidate>(agents: readonly T[], isS
   return agents.filter((a) => bulkStartable(a) && !isStartedHere(a))
 }
 
+/**
+ * The label of the office's start action in the detail header AND in the Modern
+ * sidebar menu — one wording for one action: "Connect all" when everything is left
+ * to start, "Connect N more" when some already run, "Connect N" otherwise.
+ */
+export function connectLabel(toStart: number, total: number, online: number): string {
+  return toStart < total ? `Connect ${toStart} ${online > 0 ? 'more' : ''}`.trim() : 'Connect all'
+}
+
 /** The spawn button label: "Spawn office" when nothing runs yet, else "Spawn N more". */
 export function spawnLabel(toStart: number, total: number): string {
   return toStart < total ? `Spawn ${toStart} more` : 'Spawn office'

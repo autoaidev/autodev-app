@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, IconButton, Icon, Modal, Splitter, MenuButton, usePersistedSize, type ContextMenuEntry } from '@renderer/ui'
+import { Button, IconButton, Icon, Modal, Splitter, MenuButton, ErrorBoundary, usePersistedSize, type ContextMenuEntry } from '@renderer/ui'
 import { useSkin, initialSkin } from '@renderer/services/skin'
 import { useSidebar, onNewOfficeRequest } from '@renderer/services/sidebarSlot'
-import { OfficeNavigator, type NavRowView } from '../components/modern/OfficeNavigator'
-import { looseAgents, liveLabel } from '../components/modern/navModel'
+import { OfficeNavigator, rowKey, type NavRowView, type NavState } from '../components/modern/OfficeNavigator'
+import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel'
 import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
@@ -12,8 +12,8 @@ import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
 import { CharacterActionBar, type CharacterHandlers } from '../components/office/CharacterActions'
-import { findLocal, indexLocal, type LocalIndex, type LocalRef } from '../components/office/localMatch'
-import { parseViewMode, characterStatus, VIEW_MODES, type OfficeViewMode } from '../components/office/agentTableModel'
+import { findLocal, indexLocal, rosterOptions, type LocalIndex, type LocalRef, type MatchOptions } from '../components/office/localMatch'
+import { parseViewMode, VIEW_MODES, type OfficeViewMode } from '../components/office/agentTableModel'
 import { characterFolders } from '../components/office/characterFolderCache'
 import { CharacterSettingsModal } from '../components/office/CharacterSettingsModal'
 import { AddCharacterModal } from '../components/office/AddCharacterModal'
@@ -49,7 +49,7 @@ import * as officeService from '../services/officeService'
 import * as localLoopsService from '../services/localLoopsService'
 import * as termRegistry from '../services/termRegistry'
 import { setNote as setOfficeNote, useHostedNotes, isAutoStarting } from '../services/hostedOffice'
-import { spawnPending, startedHere, spawnOutcome, runHereAnywayBlock, runHereAnywayConfirm } from '../components/office/spawnCount'
+import { spawnPending, startedHere, spawnOutcome, connectLabel, runHereAnywayBlock, runHereAnywayConfirm } from '../components/office/spawnCount'
 import { onPathRemap } from '../services/pathRemap'
 import { useAgents, useAgentsLoaded } from '@renderer/services/agentStore'
 import { useAppActions } from '../services/appActions'
@@ -89,6 +89,8 @@ const EMPTY_AGENTS: OfficeAgent[] = []
 /** Shallow equality for the per-agent latest-event label map. */
 /** One tracked local workspace, as the Office view needs it (see rebuildLocal). */
 type LocalEntry = LocalRef & { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
+
+const NO_OFFICES: OfficeGroup[] = []
 
 function sameStringMap(a: Map<string, string>, b: Map<string, string>): boolean {
   if (a === b) return true
@@ -216,6 +218,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const modern = useSkin().skin === 'modern'
   const modernRef = useRef(modern)
   modernRef.current = modern
+  const navRowsRef = useRef<Map<string, NavRowView>>(new Map())
   const sidebar = useSidebar()
   const [officeDetailsOpen, setOfficeDetailsOpen] = useState(false)
   // Modern keeps its own Events choice: the panel is optional there and starts closed.
@@ -356,7 +359,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // The local entry for an office character. Office-aware (see localMatch): a slug
   // is only unique inside its office, so this never hands a character the folder —
   // and the chat recipient — of a same-named character in another office.
-  const localOf = useCallback((a: OfficeAgent): LocalEntry | undefined => findLocal(localByKey, a), [localByKey])
+  // A folder (or loop) whose OWN office is unknown matches by slug only when no
+  // other office has a character of that slug (rosterOptions over every office).
+  // Until the list has loaded the roster is empty, so nothing matches by slug alone.
+  const rosterOpts = useMemo<MatchOptions>(() => rosterOptions(office.agents), [office.agents])
+  const localOf = useCallback((a: OfficeAgent): LocalEntry | undefined => findLocal(localByKey, a, rosterOpts), [localByKey, rosterOpts])
   // Same-host loop keys (Part A): office-agent slugs/ids of autodev loops RUNNING ON
   // THIS MACHINE that the app never spawned/added (a terminal `autodev office`, an
   // app office-spawn, a loop under another user, or an operated row dropped on
@@ -374,6 +381,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // is blurred/hidden or the Office tab is backgrounded), replacing OfficeView's old
   // always-on 4s discoverLocalLoops interval. Keyed by office-agent slug AND id.
   const localLoopOwners = localLoopsService.useLocalLoops()
+  // The same-host loop that runs an office character, office-aware like localOf.
+  const loopOf = useCallback((a: OfficeAgent) => findLocal(localLoopOwners, a, rosterOpts), [localLoopOwners, rosterOpts])
   // Office slugs (lower-cased) with an on-disk workspace under ~/.autodev-app/offices
   // on THIS machine — the "genuinely materialized here" signal. Offices are
   // account-wide, so without this an OFFLINE account office with no local footprint
@@ -471,11 +480,26 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // officeService (the office-list poll, ticks while connected AND visible) and
   // localLoopsService (the /proc + fs footprint poll, ticks while active AND visible).
   useEffect(() => {
-    // Modern lists the offices in the app sidebar on every screen, so the list
-    // stays fresh while that sidebar shows — not only while the Office tab does.
-    officeService.setVisible(visible || modern)
-    localLoopsService.setVisible(visible || modern)
-  }, [visible, modern])
+    officeService.setVisible(visible)
+    localLoopsService.setVisible(visible)
+  }, [visible])
+  // Modern lists the offices in the app sidebar on every screen. That needs no
+  // poller of its own: main already sweeps office presence on its focus-aware timer
+  // and announces a change (`agents:changed`). While the Office tab is NOT showing we
+  // re-read the list on that signal only — it comes from the sweep main just did —
+  // and at most once per 8s. The /proc loop scan stays an Office-tab-only cost: the
+  // sidebar rows do not use it.
+  useEffect(() => {
+    if (!modern || visible) return
+    let last = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const run = (): void => { timer = null; last = Date.now(); void officeService.syncList() }
+    const off = window.api.onAgentsChanged(() => {
+      if (timer) return
+      timer = setTimeout(run, Math.max(0, 8000 - (Date.now() - last)))
+    })
+    return () => { off?.(); if (timer) clearTimeout(timer) }
+  }, [modern, visible])
 
   // Seed the login form's Server URL / Email from the resolved connection ONCE (so a
   // known-but-not-connected session pre-fills the form). Never clobbers user typing.
@@ -697,8 +721,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // office`, app office-spawn, or under another user). Keyed by the SAME office
     // slug/id the card is matched on, so an untracked-but-local character flips from
     // "on another PC" to a normal, operable local character.
-    return localLoopOwners.has(a.slug?.toLowerCase() ?? '') || localLoopOwners.has(String(a.id).toLowerCase())
-  }, [localByKey, localLoopOwners])
+    return !!loopOf(a)
+  }, [localByKey, loopOf])
   const liveElsewhere = useCallback(
     (a: OfficeAgent): boolean => !!a.online && !isLocalAgent(a),
     [isLocalAgent]
@@ -710,10 +734,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const e = localOf(a)
     return startedHere({
       localActivity: e?.path ? e.activity : undefined,
-      sameHostLoop: localLoopOwners.has(a.slug?.toLowerCase() ?? '') || localLoopOwners.has(String(a.id).toLowerCase()),
+      sameHostLoop: !!loopOf(a),
       autoStarting: isAutoStarting(a.id)
     })
-  }, [localByKey, localLoopOwners])
+  }, [localByKey, loopOf])
 
   // ── office-rail GROUPING ──────────────────────────────────────────────────
   // Local offices ALWAYS sit on top, regardless of the activity Sort — a remote
@@ -740,8 +764,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const officeSections = useMemo(() => {
     const isTrackedLocal = (a: OfficeAgent): boolean =>
       !!(a.ownSession || localOf(a)?.path)
-    const loopOwnerFor = (a: OfficeAgent): LocalLoopOwner | undefined =>
-      localLoopOwners.get(a.slug?.toLowerCase() ?? '') ?? localLoopOwners.get(String(a.id).toLowerCase())
+    const loopOwnerFor = (a: OfficeAgent): LocalLoopOwner | undefined => loopOf(a)
 
     const local: OfficeGroup[] = []
     const foreignByUser = new Map<string, OfficeGroup[]>()
@@ -792,7 +815,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       ...foreignSections,
       { key: 'elsewhere', label: 'Running elsewhere', offices: elsewhere, collapsible: true }
     ]
-  }, [sortedOffices, localByKey, localLoopOwners, localOfficeSlugs])
+  }, [sortedOffices, localByKey, loopOf, localOfficeSlugs])
 
   // Keep the selection valid (rules: officePick.ts).
   const machineScanned = localLoopsService.useScanned()
@@ -1198,8 +1221,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Open a character in the Agents tab (2a): App brings the tab forward and
   // AgentsView resolves the office identity → local workspace and selects it.
   const openAgentTab = useCallback((a: OfficeAgent) => {
-    actions.openAgent({ officeSlug: a.officeSlug, agentSlug: a.slug })
-  }, [actions])
+    // The folder this view already matched to the character (office-aware), so the
+    // Agents view opens exactly it; the character's identity goes along so that
+    // view locks its composers to this character.
+    actions.openAgent({ path: localOf(a)?.path, officeSlug: a.officeSlug, agentSlug: a.slug, agentId: a.id, agentName: a.name })
+  }, [actions, localOf])
 
   const openBrowser = useCallback((forSlug?: unknown) => {
     // Deep-link straight to the selected office's map (D2) instead of the server
@@ -1332,27 +1358,38 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── Modern: the sidebar's office navigator (see the Modern note above) ──
   const eventsOn = modern ? modernEvents : showEvents
-  const navOffices = officeSections.flatMap((sec) => sec.offices)
-  const navRowView = (a: OfficeAgent): NavRowView => {
+  // Everything below is memoised: the navigator is a memo (memoRow) and must not
+  // re-render on every OfficeView render — only when what it shows changed.
+  const navOffices = useMemo(() => officeSections.flatMap((sec) => sec.offices), [officeSections])
+  const navRowView = useCallback((a: OfficeAgent): NavRowView => {
     const w = workingFor(a)
-    const st = characterStatus({ online: a.online, needsYou: false, needsAuth: w.needsAuth, working: w.working, waitingFor: w.wait?.label })
-    const tone = st.variant === 'warn' ? 'attention' : st.key === 'working' ? 'working' : st.key === 'offline' ? 'offline' : 'idle'
-    const preview = w.needsAuth
-      ? 'Sign-in needed'
-      : w.wait
-        ? waitDetail(w.wait)
-        : w.working && w.text
-          ? w.text
-          : a.role || ''
-    return { status: st.label, tone, preview }
-  }
+    return rowViewOf({ online: a.online, needsAuth: w.needsAuth, working: w.working, waitingFor: w.wait?.label, text: w.text, role: a.role })
+  }, [workingFor])
+  const navRows = useMemo(() => {
+    const m = new Map<string, NavRowView>()
+    if (!modern) return m
+    for (const g of navOffices) for (const a of g.agents) m.set(rowKey(g.slug, a.id), navRowView(a))
+    // Same content as last time → the same Map, so the navigator does not re-render.
+    const prev = navRowsRef.current
+    if (prev.size === m.size) {
+      let same = true
+      for (const [k, v] of m) {
+        const p = prev.get(k)
+        if (!p || p.status !== v.status || p.tone !== v.tone || p.preview !== v.preview || p.pin !== v.pin) { same = false; break }
+      }
+      if (same) return prev
+    }
+    navRowsRef.current = m
+    return m
+  }, [modern, navOffices, navRowView])
   const officeMenuFor = (g: OfficeGroup): ContextMenuEntry[] => {
     const other = otherAccountOf.get(g.slug)
+    const toStart = spawnPending(g.agents, isStartedHere).length
     const can = officeActions({
       running: g.onlineCount > 0 || spawnedOffices.has(g.slug),
       liveElsewhere: g.agents.some((a) => a.online && !a.cloud) && !g.agents.some(isLocalAgent),
       otherAccount: other,
-      toStart: spawnPending(g.agents, isStartedHere).length,
+      toStart,
       online: g.onlineCount,
       localTotal: g.agents.filter((a) => !a.cloud).length,
       // The sidebar always offers the map; the Classic card hides it in Basic.
@@ -1360,22 +1397,25 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       canRunAnyway: true
     })
     const items: ContextMenuEntry[] = [{ label: 'Open office', icon: 'office', onClick: () => openOfficeFromNav(g) }]
-    if (can.spawn) items.push({ label: spawningOffice === g.slug ? 'Spawning…' : can.spawnLabel, icon: 'play', disabled: spawningOffice === g.slug, onClick: () => void spawnOffice(g) })
+    // The header's words for the same actions: Connect all / Connect N more, Stop all.
+    if (can.spawn) items.push({ label: spawningOffice === g.slug ? 'Connecting…' : connectLabel(toStart, g.agents.length, g.onlineCount), icon: 'play', disabled: spawningOffice === g.slug, onClick: () => void spawnOffice(g) })
     if (can.runAnyway) items.push({ label: 'Run it here anyway…', icon: 'play', disabled: spawningOffice === g.slug, onClick: () => void spawnOffice(g, { anyway: true }) })
-    if (can.stop) items.push({ label: stoppingOffice === g.slug ? 'Stopping…' : 'Stop office', icon: 'stop', disabled: stoppingOffice === g.slug, onClick: () => void stopOffice(g) })
+    if (can.stop) items.push({ label: stoppingOffice === g.slug ? 'Stopping…' : 'Stop all', icon: 'stop', disabled: stoppingOffice === g.slug, onClick: () => void stopOffice(g) })
     if (can.openMap) items.push({ label: 'Open map in browser', icon: 'external', onClick: () => openBrowser(g.slug) })
     items.push({ separator: true })
     items.push({ label: 'Add character…', icon: 'plus', onClick: () => { openOfficeFromNav(g); setShowAddChar(true) } })
     if (advanced) items.push({ label: removingOffice === g.slug ? 'Removing…' : 'Remove office…', icon: 'trash', danger: true, disabled: removingOffice === g.slug, onClick: () => void removeOffice(g) })
     return items
   }
-  const officeNoteFor = (g: OfficeGroup): string => {
-    if (spawningOffice === g.slug) return 'Starting…'
-    if (stoppingOffice === g.slug) return 'Stopping…'
-    const other = otherAccountOf.get(g.slug)
-    if (other) return `${other}’s office`
-    return ''
-  }
+  const navNotes = useMemo(() => {
+    const out: Record<string, string> = {}
+    for (const g of navOffices) {
+      const other = otherAccountOf.get(g.slug)
+      const note = spawningOffice === g.slug ? 'Starting…' : stoppingOffice === g.slug ? 'Stopping…' : other ? `${other}’s office` : ''
+      if (note) out[g.slug] = note
+    }
+    return out
+  }, [navOffices, otherAccountOf, spawningOffice, stoppingOffice])
   const openOfficeFromNav = (g: OfficeGroup): void => {
     selectOffice(g.slug)
     actions.navigate('office')
@@ -1388,27 +1428,46 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     selectCharacter(a)
     actions.navigate('office')
   }
-  const claimedPaths = new Set<string>()
-  for (const a of office.agents) { const pth = localOf(a)?.path; if (pth) claimedPaths.add(pth) }
-  const navHasNotices = !!boxErr || (office.loading && !office.loaded) || (office.loaded && grouped.length === 0)
+  // Where the office list stands. Until it has loaded nobody can be called "in no
+  // office", so the navigator shows a loading state instead of every local agent.
+  const navState: NavState = !office.ready
+    ? 'loading'
+    : !office.connected
+      ? 'signedOut'
+      : office.loaded
+        ? 'ready'
+        : office.listError || actionErr
+          ? 'error'
+          : 'loading'
+  const navLoose = useMemo(() => {
+    if (!modern) return agents
+    const claimed = new Set<string>()
+    if (office.connected && office.loaded) for (const a of office.agents) { const pth = localOf(a)?.path; if (pth) claimed.add(pth) }
+    return looseAgents(agents, claimed)
+  }, [modern, agents, office.connected, office.loaded, office.agents, localOf])
+  const navHasNotices = !!boxErr || (office.loaded && grouped.length === 0)
   const navigator = (notices?: React.ReactNode): React.ReactNode =>
     modern && sidebar.el
       ? createPortal(
-          <OfficeNavigator
-            offices={office.connected ? navOffices : []}
-            selectedSlug={selectedGroup?.slug ?? ''}
-            focusedId={focusedChar?.id ?? ''}
-            rowView={navRowView}
-            officeMenu={officeMenuFor}
-            officeNote={officeNoteFor}
-            onSelectOffice={openOfficeFromNav}
-            onSelectCharacter={openCharacterFromNav}
-            loose={looseAgents(agents, office.connected ? claimedPaths : new Set())}
-            onOpenLoose={(path) => actions.openAgent({ path })}
-            connected={office.connected}
-            onConnect={() => actions.navigate('office')}
-            notices={notices}
-          />,
+          // Its own boundary: a throw in the navigator shows a card in the sidebar
+          // instead of taking the whole Office view (and its terminals) down.
+          <ErrorBoundary label="The office list">
+            <OfficeNavigator
+              offices={office.connected ? navOffices : NO_OFFICES}
+              selectedSlug={selectedGroup?.slug ?? ''}
+              focusedId={focusedChar?.id ?? ''}
+              rows={navRows}
+              officeMenu={officeMenuFor}
+              notes={navNotes}
+              onSelectOffice={openOfficeFromNav}
+              onSelectCharacter={openCharacterFromNav}
+              loose={navLoose}
+              onOpenLoose={(path: string) => actions.openAgent({ path })}
+              state={navState}
+              onConnect={() => actions.navigate('office')}
+              notices={notices}
+            />
+          </ErrorBoundary>,
           sidebar.el
         )
       : null
@@ -1944,7 +2003,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               )}
               {startable > 0 && !otherAccountOf.has(selectedGroup.slug) && (
                 <Button variant="primary" size="sm" disabled={spawningOffice === selectedGroup.slug} onClick={() => spawnOffice(selectedGroup)}>
-                  {spawningOffice === selectedGroup.slug ? 'Connecting…' : (startable < total ? `Connect ${startable} ${online > 0 ? 'more' : ''}`.trim() : 'Connect all')}
+                  {spawningOffice === selectedGroup.slug ? 'Connecting…' : connectLabel(startable, total, online)}
                 </Button>
               )}
               {/* Icon-only so the header row stays on one line even with many buttons.

@@ -3,6 +3,8 @@
  * test/officeNav.test.mts): which offices are sections, which are open, what a
  * search keeps, and which local agents belong to no office.
  */
+import { characterStatus } from '../office/agentTableModel'
+
 export interface NavCharacter {
   id: string
   name: string
@@ -78,4 +80,38 @@ export function liveLabel(live: number, total: number): string {
   if (live === 0) return 'none live'
   if (live >= total) return `${total} live`
   return `${live} of ${total} live`
+}
+
+export type NavTone = 'working' | 'attention' | 'waiting' | 'idle' | 'offline'
+
+/**
+ * What one character's sidebar row says, from the same verdict the cards and the
+ * table use (characterStatus).
+ *
+ * `pin` puts the row in the "Needs you" block. Only what the USER can unblock is
+ * pinned: a sign-in or a question. A provider outage is amber on the cards too, but
+ * it recovers by itself — during one, every character on that provider in every
+ * office would otherwise be pinned — so it gets the quiet 'waiting' tone and no pin.
+ */
+export function rowViewOf(c: {
+  online: boolean
+  needsAuth: boolean
+  working: boolean
+  /** Provider label while it waits out an outage ("Grok"). */
+  waitingFor?: string
+  /** What it is working on. */
+  text?: string
+  role?: string
+}): { status: string; tone: NavTone; preview: string; pin: boolean } {
+  const st = characterStatus({ online: c.online, needsYou: false, needsAuth: c.needsAuth, working: c.working, waitingFor: c.waitingFor })
+  const pin = st.key === 'sign-in' || st.key === 'needs-you'
+  const tone: NavTone = pin ? 'attention' : st.key === 'waiting' ? 'waiting' : st.key === 'working' ? 'working' : st.key === 'offline' ? 'offline' : 'idle'
+  const preview = pin && c.needsAuth
+    ? 'Sign-in needed'
+    : st.key === 'waiting'
+      ? 'Continues by itself when the provider is back'
+      : c.working && c.text
+        ? c.text
+        : c.role || ''
+  return { status: st.label, tone, preview, pin }
 }

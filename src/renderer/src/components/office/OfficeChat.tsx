@@ -390,7 +390,7 @@ export function OfficeChat({
               <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
                 {/* Named and pinned to THIS character: the placeholder shows its
                     current office name, and a message goes to it or to nobody. */}
-                <ChatTab key={localPath} agentPath={localPath} displayName={selected.name} expectAgentId={selected.id} />
+                <ChatTab key={localPath} agentPath={localPath} displayName={selected.name} expectAgentId={selected.id} expectOfficeSlug={selected.officeSlug} />
               </div>
             ) : (
               <div

@@ -52,14 +52,15 @@ export function groupLabel(at: string | number | undefined, now: number, hourMin
 }
 
 /**
- * Is this message long enough to start folded ("Show more")? A pasted task prompt
- * or a report can be thousands of characters; unfolded it pushes the rest of the
- * conversation off the screen. Short messages are never folded.
+ * Could this message need folding? Only a cheap PRE-FILTER: the real decision is
+ * measured in the pane (ChatTab's Foldable shows "Show more" only when the laid-out
+ * text is actually cut off). This just keeps ordinary short bubbles free of any
+ * measuring: under 300 characters and under 7 lines can never exceed the fold height.
  */
-export function isLongMessage(text: string | null | undefined, maxChars = 900, maxLines = 14): boolean {
+export function mayNeedFold(text: string | null | undefined, minChars = 300, minLines = 7): boolean {
   if (!text) return false
-  if (text.length > maxChars) return true
+  if (text.length >= minChars) return true
   let lines = 1
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10 && ++lines > maxLines) return true
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10 && ++lines >= minLines) return true
   return false
 }

@@ -5,9 +5,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { importBundled } from './_bundle.mts'
-import { buildSections, defaultOpen, looseAgents, liveLabel } from '../src/renderer/src/components/modern/navModel.ts'
-import { isLongMessage } from '../src/renderer/src/components/modern/chatModel.ts'
-import { buildPresenceIndex, lookupPresence } from '../src/main/officePresenceIndex.ts'
+import { mayNeedFold } from '../src/renderer/src/components/modern/chatModel.ts'
+import { buildPresenceIndex, lookupPresence, matchPresence } from '../src/main/officePresenceIndex.ts'
+
+const nav = await importBundled('src/renderer/src/components/modern/navModel.ts')
+const { buildSections, defaultOpen, looseAgents, liveLabel, rowViewOf } = nav
 
 const read = (rel: string): string => readFileSync(new URL('../' + rel, import.meta.url), 'utf8')
 
@@ -17,19 +19,20 @@ const offices = [
   { slug: 'marketing', name: 'Marketing site', onlineCount: 0, agents: [ch('m1', 'Creative Director'), ch('m2', 'Frontend Dev')] },
   { slug: 'docs', name: 'Docs portal', onlineCount: 0, agents: [] }
 ]
+type Sec = { slug: string; open: boolean; live: number; total: number; rows: Array<{ id: string }> }
 const slugs = (s: Array<{ slug: string }>): string[] => s.map((x) => x.slug)
 
 test('navigator: every office is a section; live and selected ones start open', () => {
   const s = buildSections(offices, { selectedSlug: 'docs', saved: {}, query: '' })
   assert.deepEqual(slugs(s), ['acme', 'marketing', 'docs'], 'the given order is kept')
-  assert.deepEqual(s.map((x) => x.open), [true, false, true], 'live office, quiet office, selected office')
-  assert.deepEqual(s.map((x) => [x.live, x.total]), [[2, 3], [0, 2], [0, 0]])
+  assert.deepEqual(s.map((x: Sec) => x.open), [true, false, true], 'live office, quiet office, selected office')
+  assert.deepEqual(s.map((x: Sec) => [x.live, x.total]), [[2, 3], [0, 2], [0, 0]])
   assert.equal(defaultOpen({ slug: 'x', onlineCount: 0 }, 'y'), false)
 })
 
 test('navigator: the user\'s fold choice wins over the default, both ways', () => {
   const s = buildSections(offices, { selectedSlug: '', saved: { acme: false, marketing: true }, query: '' })
-  assert.deepEqual(s.map((x) => x.open), [false, true, false])
+  assert.deepEqual(s.map((x: Sec) => x.open), [false, true, false])
 })
 
 test('navigator search: office name keeps its whole team; else only matching characters', () => {
@@ -39,10 +42,10 @@ test('navigator search: office name keeps its whole team; else only matching cha
   assert.equal(byOffice[0].open, true, 'a match is shown open even if the user folded it')
 
   const byName = buildSections(offices, { selectedSlug: '', saved: {}, query: 'frontend' })
-  assert.deepEqual(byName.map((x) => [x.slug, x.rows.map((r) => r.id)]), [['acme', ['a3']], ['marketing', ['m2']]], 'same name, both offices, each under its own')
-  assert.deepEqual(byName.map((x) => x.total), [3, 2], 'the count stays the office\'s, not the match count')
+  assert.deepEqual(byName.map((x: Sec) => [x.slug, x.rows.map((r) => r.id)]), [['acme', ['a3']], ['marketing', ['m2']]], 'same name, both offices, each under its own')
+  assert.deepEqual(byName.map((x: Sec) => x.total), [3, 2], 'the count stays the office\'s, not the match count')
 
-  assert.deepEqual(buildSections(offices, { selectedSlug: '', saved: {}, query: 'tech lead' })[0].rows.map((r) => r.id), ['a1'], 'role')
+  assert.deepEqual(buildSections(offices, { selectedSlug: '', saved: {}, query: 'tech lead' })[0].rows.map((r: { id: string }) => r.id), ['a1'], 'role')
   assert.deepEqual(buildSections(offices, { selectedSlug: '', saved: {}, query: 'nobody' }), [])
   assert.deepEqual(slugs(buildSections(offices, { selectedSlug: '', saved: {}, query: 'docs' })), ['docs'], 'an empty office is found by name')
 })
@@ -81,14 +84,42 @@ test('office actions: one rule for the Classic card buttons and the Modern menu'
   assert.doesNotMatch(card, /!liveElsewhere && !otherAccount/)
 })
 
-test('long messages fold; ordinary ones never do', () => {
-  assert.equal(isLongMessage('ignore it, but log a warning'), false)
-  assert.equal(isLongMessage(''), false)
-  assert.equal(isLongMessage(undefined), false)
-  assert.equal(isLongMessage('x'.repeat(900)), false)
-  assert.equal(isLongMessage('x'.repeat(901)), true)
-  assert.equal(isLongMessage(Array(14).fill('line').join('\n')), false, '14 lines')
-  assert.equal(isLongMessage(Array(15).fill('line').join('\n')), true, '15 lines')
+test('"Needs you" pins only what the user can unblock, never a provider outage', () => {
+  const base = { online: true, needsAuth: false, working: false }
+  const signIn = rowViewOf({ ...base, needsAuth: true })
+  assert.deepEqual([signIn.pin, signIn.tone, signIn.status, signIn.preview], [true, 'attention', 'Needs you', 'Sign-in needed'])
+  // Grok is down: amber on the cards, but it recovers by itself — not pinned.
+  const outage = rowViewOf({ ...base, working: true, waitingFor: 'Grok', text: 'Build the table' })
+  assert.deepEqual([outage.pin, outage.tone, outage.status], [false, 'waiting', 'Waiting for Grok'])
+  assert.match(outage.preview, /by itself/)
+  // A sign-in during an outage is still the user's to fix.
+  assert.equal(rowViewOf({ ...base, needsAuth: true, waitingFor: 'Grok' }).pin, true)
+  for (const c of [{ ...base, working: true, text: 'Build the table' }, base, { ...base, online: false }]) assert.equal(rowViewOf(c).pin, false)
+  assert.deepEqual([rowViewOf({ ...base, working: true, text: 'Build the table' }).preview, rowViewOf({ ...base, role: 'Tech lead' }).preview, rowViewOf({ ...base, online: false }).status], ['Build the table', 'Tech lead', 'Offline'])
+})
+
+test('one wording for the start action in the header and the sidebar menu', async () => {
+  const m = await importBundled('src/renderer/src/components/office/spawnCount.ts')
+  assert.equal(m.connectLabel(5, 5, 0), 'Connect all')
+  assert.equal(m.connectLabel(1, 5, 4), 'Connect 1 more')
+  assert.equal(m.connectLabel(3, 5, 0), 'Connect 3')
+  const view = read('src/renderer/src/views/OfficeView.tsx')
+  assert.equal((view.match(/connectLabel\(/g) ?? []).length, 2, 'the header button and the sidebar menu item')
+  assert.doesNotMatch(view, /label: [^\n]*can\.spawnLabel/, 'the menu does not use the card\'s "Spawn" wording')
+})
+
+test('folding is measured in the pane; the text length is only a pre-filter', () => {
+  assert.equal(mayNeedFold('ignore it, but log a warning'), false)
+  assert.equal(mayNeedFold(''), false)
+  assert.equal(mayNeedFold(undefined), false)
+  assert.equal(mayNeedFold('x'.repeat(299)), false)
+  assert.equal(mayNeedFold('x'.repeat(300)), true)
+  assert.equal(mayNeedFold(Array(6).fill('line').join('\n')), false, '6 lines')
+  assert.equal(mayNeedFold(Array(7).fill('line').join('\n')), true, '7 lines')
+  // "Show more" itself depends on a measurement, not on the length.
+  const tab = read('src/renderer/src/components/agent/ChatTab.tsx')
+  assert.match(tab, /setCut\(el\.scrollHeight > el\.clientHeight \+ 2\)/)
+  assert.match(tab, /\{\(cut \|\| open\) && \(/)
 })
 
 test('a renamed character is shown by its current office name', async () => {
@@ -104,18 +135,45 @@ test('a renamed character is shown by its current office name', async () => {
   assert.equal(model.agentEqual({ ...a, officeAgentName: 'A' }, { ...a, officeAgentName: 'B' }), false, 'a rename re-renders the row')
 })
 
-test('the chat composer names the shown character and sends to it or to nobody', () => {
+test('presence: a bare-slug fallback is not identity (no name from another office\'s character)', () => {
+  // Only Marketing has a "frontend-dev" now; a folder from a deleted office "old"
+  // carries the same slug. The bare key still answers "is that slug online"…
+  const idx = buildPresenceIndex([{ slug: 'frontend-dev', id: 'm2', online: true, officeSlug: 'marketing', name: 'Marketing FE' }])
+  const hit = matchPresence(idx, { slug: 'frontend-dev', officeSlug: 'old' })
+  assert.deepEqual([hit?.by, hit?.entry.agentId], ['bare', 'm2'])
+  // …and says HOW it matched, so main does not take the character's name from it.
+  assert.equal(matchPresence(idx, { slug: 'frontend-dev', officeSlug: 'marketing' })?.by, 'office')
+  assert.equal(matchPresence(idx, { agentId: 'm2' })?.by, 'id')
+  assert.equal(matchPresence(idx, { slug: 'nobody' }), undefined)
+  const main = read('src/main/agentManager.ts')
+  assert.match(main, /officeAgentName: presenceMatch && presenceMatch\.by !== 'bare' \? presence\?\.name : undefined/)
+})
+
+test('every composer is wired to the one recipient decision (chatRoute — behaviour in localMatch.test)', () => {
+  // No DOM renderer in this repo, so the render-and-send behaviour is covered by the
+  // chatRoute / resolveOpen cases in localMatch.test.mts; this only pins the wiring.
   const chat = read('src/renderer/src/components/office/OfficeChat.tsx')
-  assert.match(chat, /<ChatTab key=\{localPath\} agentPath=\{localPath\} displayName=\{selected\.name\} expectAgentId=\{selected\.id\} \/>/)
+  assert.match(chat, /displayName=\{selected\.name\} expectAgentId=\{selected\.id\} expectOfficeSlug=\{selected\.officeSlug\}/)
   const tab = read('src/renderer/src/components/agent/ChatTab.tsx')
-  // The guard sits before the steer call.
-  const guard = tab.indexOf('if (expectAgentId && String(targetId) !== String(expectAgentId))')
+  assert.match(tab, /useOfficeMessages\(route\?\.ok \? route\.officeSlug : '', route\?\.ok \? route\.ref : ''/, 'the stream is the route\'s, not the folder\'s slug')
+  const guard = tab.indexOf('if (!route?.ok) return')
   const send = tab.indexOf('await steer(targetId, text)')
-  assert.ok(guard > 0 && send > guard, 'the recipient check runs before steer()')
-  // And the Office view resolves a character's folder through the office-aware match only.
+  assert.ok(guard > 0 && send > guard, 'no route, no steer')
+  assert.match(tab.slice(guard, send), /const targetId = route\.target/)
+  // Agents view: opened as an office character → both composers carry the lock.
+  const detail = read('src/renderer/src/components/agent/AgentDetail.tsx')
+  assert.match(detail, /expectAgentId=\{openedAs\?\.agentId\}/)
+  assert.match(detail, /if \(notThatCharacter\) return/)
+  assert.match(detail, /disabled=\{notThatCharacter\}/)
+  const agents = read('src/renderer/src/views/AgentsView.tsx')
+  assert.match(agents, /resolveOpen\(list, d, rosterOptions\(roster\)\)/)
+  assert.doesNotMatch(agents, /list\.find\(bySlug\)/, 'no slug-only fallback')
+  // Office view: folders, loops and "Open agent" all go through the office-aware match.
   const view = read('src/renderer/src/views/OfficeView.tsx')
-  assert.doesNotMatch(view, /localByKey\.get\(/)
-  assert.match(view, /findLocal\(localByKey, a\)/)
+  assert.doesNotMatch(view, /localByKey\.get\(|localLoopOwners\.(has|get)\(/)
+  assert.match(view, /findLocal\(localByKey, a, rosterOpts\)/)
+  assert.match(view, /findLocal\(localLoopOwners, a, rosterOpts\)/)
+  assert.match(view, /actions\.openAgent\(\{ path: localOf\(a\)\?\.path, officeSlug: a\.officeSlug, agentSlug: a\.slug, agentId: a\.id/)
 })
 
 test('slash-command chips are gone (none of the four had a handler)', () => {
@@ -137,6 +195,7 @@ test('Classic keeps its office rail; Modern renders the navigator into the sideb
   const view = read('src/renderer/src/views/OfficeView.tsx')
   assert.match(view, /\{!modern && <div\n/, 'the rail is Classic-only')
   assert.match(view, /modern && sidebar\.el\s*\?\s*createPortal\(/)
+  assert.match(view, /<ErrorBoundary label="The office list">/, 'a navigator crash stays in the sidebar')
   assert.match(view, /hideList=\{modern\}/)
   assert.match(view, /renderActions=\{modern \? /)
 })

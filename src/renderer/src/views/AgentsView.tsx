@@ -18,6 +18,8 @@ import { onPathRemap } from '@renderer/services/pathRemap'
 import { remapPath } from '@renderer/lib/workspace'
 import { useSkin } from '@renderer/services/skin'
 import { setSelectedAgentPath, onNewAgentRequest } from '@renderer/services/agentSelection'
+import * as officeService from '@renderer/services/officeService'
+import { resolveOpen, rosterOptions } from '@renderer/components/office/localMatch'
 
 /**
  * AgentsView — screen 2a. Three columns: the AgentRail (262), the AgentDetail
@@ -58,6 +60,8 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
     })
   }), [])
   const [detailTab, setDetailTab] = React.useState<DetailTab>('activity')
+  // The office character a folder was opened as (Office → "Open agent"), if any.
+  const [openedAs, setOpenedAs] = React.useState<{ path: string; officeSlug?: string; agentId: string; name?: string } | null>(null)
 
   // ── Modern skin ────────────────────────────────────────────────────────────
   // The agent list moves to the app-level sidebar (components/modern), so this
@@ -143,18 +147,15 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
       // Read the latest fleet imperatively from the store so the match is a pure
       // lookup and the selection/tab/toast side-effects fire exactly once.
       const list = getAgents()
-      // office is a SOFT filter: an identity (officeAgentSlug) or folder
-      // (path ends with /agentSlug) match may stand alone, so a bound-but-
-      // offline agent whose officeSlug isn't populated locally still resolves.
-      // …but never across offices: a slug is unique only inside its office, so an
-      // agent KNOWN to belong to another office is not a match for this ref.
-      const bySlug = (a: AgentState): boolean =>
-        !!d.agentSlug && (a.officeAgentSlug === d.agentSlug || a.path.endsWith('/' + d.agentSlug)) &&
-        !(d.officeSlug && a.officeSlug && a.officeSlug !== d.officeSlug)
-      const match = d.path
-        ? list.find((a) => a.path === d.path)
-        : // prefer an exact office + slug hit, else fall back to slug/folder alone
-          list.find((a) => a.officeSlug === d.officeSlug && bySlug(a)) ?? list.find(bySlug)
+      // A path is exact. An office character resolves through the office-aware match
+      // (localMatch.resolveOpen): asking for one office's "frontend-dev" can never
+      // open another office's folder, and a folder whose office is unknown counts
+      // only when no other office has a character of that name.
+      const roster = officeService.getOffices().flatMap((g) => g.agents)
+      const match = resolveOpen(list, d, rosterOptions(roster))
+      // Opened AS an office character: remember who, so this folder's composers
+      // refuse to act if the folder turns out to be another character's.
+      setOpenedAs(match && d.agentId ? { path: match.path, officeSlug: d.officeSlug, agentId: d.agentId, name: d.agentName } : null)
       if (match) {
         // Modern: clicking the row that is already open is not a request to go
         // anywhere — keep the tab the user is on (Terminal, say).
@@ -165,7 +166,7 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
         // "not connected to an office" empty state.
         const hasChat = !!(match.officeAgentId || match.officeAgentSlug)
         setDetailTab(modernRef.current && !hasChat ? 'activity' : 'chat')
-      } else if (d.path) {
+      } else if (d.path && !d.agentId) {
         // A concrete workspace path that isn't in the fleet yet — e.g. it was just
         // registered (Sessions' "Open as agent") and the store's reload is still in
         // flight. Select it optimistically; displayAgent resolves once the poll
@@ -459,6 +460,7 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
               onMenu={openMenu}
               panelOpen={panelOpen}
               remoteRunRequest={remoteRunRequest}
+              openedAs={openedAs && openedAs.path === displayAgent.path ? openedAs : undefined}
               onTogglePanel={togglePanel}
             />
           )}

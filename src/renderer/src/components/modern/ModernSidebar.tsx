@@ -2,12 +2,15 @@ import React from 'react'
 import { Icon, MenuButton, type IconName, type ContextMenuEntry } from '@renderer/ui'
 import { ProviderOutagePill } from '@renderer/ui/ProviderOutagePill'
 import { AppVersionLabel } from '@renderer/ui/AppShell'
-import { requestNewAgent } from '@renderer/services/agentSelection'
 import { requestNewOffice, setSidebarNav, setSidebarQuery, setSidebarSlot, useSidebar } from '@renderer/services/sidebarSlot'
 import { useAppActions } from '@renderer/services/appActions'
 import { useOfficeConnection } from '@renderer/services/officeService'
 import { MAIN_NAV, SETTINGS_NAV, type NavId } from '@renderer/nav'
-import { accountInitials } from './sidebarModel'
+import { useAgents } from '@renderer/services/agentStore'
+import { requestNewAgent, useSelectedAgentPath } from '@renderer/services/agentSelection'
+import { agentHeadline } from '@renderer/services/model'
+import { NavRow } from './OfficeNavigator'
+import { accountInitials, filterRows, rowPreview, rowStatus } from './sidebarModel'
 import './modern.css'
 
 /**
@@ -39,7 +42,15 @@ export function ModernSidebar({
 }): React.JSX.Element {
   const { openHelp } = useAppActions()
   const conn = useOfficeConnection()
-  const { query } = useSidebar()
+  const { query, filled } = useSidebar()
+  // The navigator normally arrives within a frame. Only when it stays away (the
+  // Office view crashed and shows its error card) does the plain list step in.
+  const [waited, setWaited] = React.useState(false)
+  React.useEffect(() => {
+    if (filled) { setWaited(false); return }
+    const id = window.setTimeout(() => setWaited(true), 1200)
+    return () => window.clearTimeout(id)
+  }, [filled])
 
   // Tell the navigator which screen is showing (it decides which row is current).
   React.useEffect(() => {
@@ -99,7 +110,8 @@ export function ModernSidebar({
       </div>
 
       {/* The Office view renders the navigator into this element (a portal). */}
-      <div className="md-list" ref={setSidebarSlot} />
+      <div className="md-list" ref={setSidebarSlot} style={filled || !waited ? undefined : { display: 'none' }} />
+      {!filled && waited && <FallbackList activeNav={activeNav} />}
 
       <nav className="md-nav" aria-label="Screens">
         {DESTINATIONS.map((n) => (
@@ -146,6 +158,59 @@ export function ModernSidebar({
         </button>
       </div>
     </aside>
+  )
+}
+
+/**
+ * The sidebar's own list, shown only while the Office view's navigator is not there
+ * (it, or the Office view that renders it, hit an error): the local agents, straight from the shared fleet store,
+ * so the agents stay reachable. No office grouping — that data lives in the view
+ * that is down.
+ */
+function FallbackList({ activeNav }: { activeNav: NavId }): React.JSX.Element {
+  const agents = useAgents()
+  const { query } = useSidebar()
+  const selectedPath = useSelectedAgentPath()
+  const { openAgent } = useAppActions()
+  const open = React.useCallback((path: string) => openAgent({ path }), [openAgent])
+  const rows = filterRows(agents, query)
+  return (
+    <div className="md-list">
+      <div className="md-nav2">
+        <div className="md-hint" role="status">
+          <div className="md-hint__title">Offices can’t be shown</div>
+          The list by office hit an error and is unavailable right now. Your agents on this computer are below.
+        </div>
+        <section className="md-sec" aria-label="Agents on this computer">
+          <div className="md-sec__head">
+            <div className="md-sec__name is-static">
+              <span className="md-sec__title">On this computer</span>
+              <span className="md-sec__live">{rows.length} {rows.length === 1 ? 'agent' : 'agents'}</span>
+            </div>
+          </div>
+          <div role="list" className="md-sec__rows">
+            {rows.map((a) => (
+              <div key={a.path} role="listitem" className="md-list__item">
+                <NavRow
+                  pickKey={a.path}
+                  onPick={open}
+                  name={agentHeadline(a)}
+                  idKey={a.path}
+                  provider={a.provider}
+                  avatarUrl={a.officeAvatarUrl}
+                  avatarColor={a.officeColor}
+                  dim={!a.running}
+                  status={rowStatus(a)}
+                  tone={a.activity === 'working' ? 'working' : a.running ? 'idle' : 'offline'}
+                  preview={rowPreview(a).text}
+                  selected={activeNav === 'agents' && a.path === selectedPath}
+                />
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
   )
 }
 

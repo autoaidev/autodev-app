@@ -186,6 +186,17 @@
 }
 .md-sec__count { margin-left: auto; font-weight: 400; font-feature-settings: var(--fvn-tabular); }
 
+/* loading the office list */
+.md-loading { display: flex; flex-direction: column; gap: 12px; padding: 8px 12px; }
+.md-loading__bar { height: 36px; border-radius: 12px; background: var(--surface-stage-2); animation: md-pulse 1.2s ease-in-out infinite; }
+.md-loading__bar:nth-child(2) { width: 82%; animation-delay: .15s; }
+.md-loading__bar:nth-child(3) { width: 64%; animation-delay: .3s; }
+.md-loading__text { font-size: 13px; color: var(--tx-dim); }
+@keyframes md-pulse {
+  0%, 100% { opacity: .55; }
+  50% { opacity: 1; }
+}
+
 /* a hint card (not signed in) */
 .md-hint {
   margin: 0 4px;
@@ -259,6 +270,7 @@
 }
 .md-row__status.is-working { color: var(--st-running); }
 .md-row__status.is-attention { color: var(--st-needsyou); }
+.md-row__status.is-waiting { color: var(--tx-3); }
 .md-row__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-running); flex: none; }
 .md-row__preview {
   overflow: hidden;

@@ -18,15 +18,17 @@ interface State {
   el: HTMLElement | null
   query: string
   activeNav: string
+  /** The Office view's navigator is mounted in the slot right now. */
+  filled: boolean
 }
 
-let state: State = { el: null, query: '', activeNav: '' }
+let state: State = { el: null, query: '', activeNav: '', filled: false }
 const subs = new Set<() => void>()
 const newOfficeSubs = new Set<() => void>()
 
 function set(patch: Partial<State>): void {
   const next = { ...state, ...patch }
-  if (next.el === state.el && next.query === state.query && next.activeNav === state.activeNav) return
+  if (next.el === state.el && next.query === state.query && next.activeNav === state.activeNav && next.filled === state.filled) return
   state = next
   subs.forEach((f) => f())
 }
@@ -41,8 +43,11 @@ const subscribe = (cb: () => void): (() => void) => {
 export const setSidebarSlot = (el: HTMLElement | null): void => set({ el })
 export const setSidebarQuery = (query: string): void => set({ query })
 export const setSidebarNav = (activeNav: string): void => set({ activeNav })
+/** Set by the navigator on mount / unmount. While false the sidebar shows its own
+ *  plain list of local agents, so an Office-view crash never leaves it empty. */
+export const setSidebarFilled = (filled: boolean): void => set({ filled })
 
-/** { el, query, activeNav } — re-renders when any of them changes. */
+/** { el, query, activeNav, filled } — re-renders when any of them changes. */
 export function useSidebar(): State {
   return useSyncExternalStore(subscribe, () => state)
 }

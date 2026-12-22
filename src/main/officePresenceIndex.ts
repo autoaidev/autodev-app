@@ -64,16 +64,32 @@ export function lookupPresence(
   idx: ReadonlyMap<string, PresenceEntry>,
   ref: { agentId?: string | number | null; slug?: string | null; officeSlug?: string | null }
 ): PresenceEntry | undefined {
+  return matchPresence(idx, ref)?.entry
+}
+
+/**
+ * lookupPresence, plus HOW it matched. `'bare'` is the weakest: the folder gave no
+ * id and its office hint missed, and the slug merely happens to be used by one
+ * character across the offices right now. That is good enough for "is something
+ * with this slug online", but not for identity — callers must not take the
+ * character's NAME (or office) from a bare match: the folder may belong to a deleted
+ * office, and the one remaining character of that slug is somebody else.
+ */
+export function matchPresence(
+  idx: ReadonlyMap<string, PresenceEntry>,
+  ref: { agentId?: string | number | null; slug?: string | null; officeSlug?: string | null }
+): { entry: PresenceEntry; by: 'id' | 'office' | 'bare' } | undefined {
   if (idx.size === 0) return undefined
   if (ref.agentId !== undefined && ref.agentId !== null && ref.agentId !== '') {
     const byId = idx.get(`id:${k(ref.agentId)}`)
-    if (byId) return byId
+    if (byId) return { entry: byId, by: 'id' }
   }
   const slug = k(ref.slug)
   if (!slug) return undefined
   if (ref.officeSlug) {
     const scoped = idx.get(`${k(ref.officeSlug)}/${slug}`)
-    if (scoped) return scoped
+    if (scoped) return { entry: scoped, by: 'office' }
   }
-  return idx.get(slug)
+  const bare = idx.get(slug)
+  return bare ? { entry: bare, by: 'bare' } : undefined
 }

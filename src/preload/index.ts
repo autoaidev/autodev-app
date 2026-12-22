@@ -322,6 +322,8 @@ const api = {
       path: string
       officeAgentSlug?: string
       officeAgentId?: string
+      // The loop's office when presence placed it (undefined = unknown).
+      officeSlug?: string
       // Owner of the loop process (Linux uid), its display name, and whether it runs
       // under a DIFFERENT account than this app — drives the "other account" section.
       ownerUid?: number

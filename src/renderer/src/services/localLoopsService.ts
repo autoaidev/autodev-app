@@ -24,6 +24,10 @@
  */
 import { useSyncExternalStore } from 'react'
 import type { LocalLoopOwner } from '../components/office/officeTypes'
+import { indexLocal, type LocalIndex, type LocalRef } from '../components/office/localMatch'
+
+/** One same-host loop: who owns its process, and which office character it is. */
+export type LocalLoop = LocalLoopOwner & LocalRef
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 
 /* ------------------------------------------------------------------ config -- */
@@ -39,6 +43,7 @@ type DiscoveredLoop = {
   path: string
   officeAgentSlug?: string
   officeAgentId?: string
+  officeSlug?: string
   ownerUid?: number
   ownerUser?: string
   foreign?: boolean
@@ -52,10 +57,10 @@ const api = (): Api => (window as unknown as { api: Api }).api
 
 /* ------------------------------------------------------------- module state -- */
 
-const EMPTY_LOOPS: Map<string, LocalLoopOwner> = new Map()
+const EMPTY_LOOPS: LocalIndex<LocalLoop> = new Map()
 const EMPTY_SLUGS: Set<string> = new Set()
 
-let loops: Map<string, LocalLoopOwner> = EMPTY_LOOPS // stable ref — replaced only on change
+let loops: LocalIndex<LocalLoop> = EMPTY_LOOPS // stable ref — replaced only on change
 let slugs: Set<string> = EMPTY_SLUGS
 
 const loopListeners = new Set<() => void>()
@@ -78,28 +83,36 @@ function isActive(): boolean {
   return isWindowActive() && visible
 }
 
-/** Build the slug/id → owner map from the raw loop list (mirrors OfficeView's old
- *  refreshLoops folding, including the foreign-defaults-to-current-account rule). */
-function foldLoops(list: DiscoveredLoop[]): Map<string, LocalLoopOwner> {
-  const m = new Map<string, LocalLoopOwner>()
+/** Index the raw loop list by slug and id (localMatch.indexLocal). Each entry keeps
+ *  the loop's office when main could place it, so a lookup is office-aware: a loop
+ *  for one office's "frontend-dev" is not every office's "frontend-dev". The owner
+ *  fields follow the old foreign-defaults-to-current-account rule. */
+function foldLoops(list: DiscoveredLoop[]): LocalIndex<LocalLoop> {
+  const out: LocalLoop[] = []
   for (const l of list) {
-    const owner: LocalLoopOwner = {
-      ownerUid: l?.ownerUid,
-      ownerUser: l?.ownerUser,
-      foreign: l?.foreign === true
-    }
-    if (l?.officeAgentSlug) m.set(l.officeAgentSlug.toLowerCase(), owner)
-    if (l?.officeAgentId) m.set(String(l.officeAgentId).toLowerCase(), owner)
+    if (!l?.officeAgentSlug && !l?.officeAgentId) continue
+    out.push({
+      ownerUid: l.ownerUid,
+      ownerUser: l.ownerUser,
+      foreign: l.foreign === true,
+      officeSlug: l.officeSlug,
+      officeAgentSlug: l.officeAgentSlug,
+      officeAgentId: l.officeAgentId == null ? undefined : String(l.officeAgentId)
+    })
   }
-  return m
+  return indexLocal(out)
 }
 
-function ownerEqual(a: LocalLoopOwner, b: LocalLoopOwner): boolean {
-  return a.foreign === b.foreign && a.ownerUid === b.ownerUid && a.ownerUser === b.ownerUser
+function loopEqual(a: LocalLoop, b: LocalLoop): boolean {
+  return a.foreign === b.foreign && a.ownerUid === b.ownerUid && a.ownerUser === b.ownerUser &&
+    a.officeSlug === b.officeSlug && a.officeAgentSlug === b.officeAgentSlug && a.officeAgentId === b.officeAgentId
 }
-function loopsEqual(a: Map<string, LocalLoopOwner>, b: Map<string, LocalLoopOwner>): boolean {
+function loopsEqual(a: LocalIndex<LocalLoop>, b: LocalIndex<LocalLoop>): boolean {
   if (a.size !== b.size) return false
-  for (const [k, v] of a) { const w = b.get(k); if (!w || !ownerEqual(v, w)) return false }
+  for (const [k, v] of a) {
+    const w = b.get(k)
+    if (!w || w.length !== v.length || !v.every((x, i) => loopEqual(x, w[i]))) return false
+  }
   return true
 }
 function slugsEqual(a: Set<string>, b: Set<string>): boolean {
@@ -108,7 +121,7 @@ function slugsEqual(a: Set<string>, b: Set<string>): boolean {
   return true
 }
 
-function commitLoops(next: Map<string, LocalLoopOwner>): void {
+function commitLoops(next: LocalIndex<LocalLoop>): void {
   if (loopsEqual(loops, next)) return // stable ref → no re-render
   loops = next
   loopListeners.forEach((cb) => cb())
@@ -211,11 +224,12 @@ function subscribeSlugs(cb: () => void): () => void {
 }
 
 /**
- * useLocalLoops() → Map<slug|id (lowercased) → LocalLoopOwner>
+ * useLocalLoops() → LocalIndex<LocalLoop> (slug|id → the loops that carry it;
+ * look one up with localMatch.findLocal, which is office-aware)
  * Same-host autodev loops this app didn't spawn. Stable ref while unchanged, so a
  * poll that returns identical data triggers zero re-renders.
  */
-export function useLocalLoops(): Map<string, LocalLoopOwner> {
+export function useLocalLoops(): LocalIndex<LocalLoop> {
   return useSyncExternalStore(subscribeLoops, () => loops)
 }
 
