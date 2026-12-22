@@ -8,6 +8,7 @@ import '../sessions/sessions.css'
 import './office.css'
 import { existingSession, sinceLabel } from './ownSession'
 import { ConnectionOffer } from './ConnectionControl'
+import { McpDoctorNote } from '../mcp/McpDoctorNote'
 import { WakeBar } from './WakeControl'
 import { taskHelp } from './connectionCopy'
 import { characterStatus } from './agentTableModel'
@@ -102,6 +103,8 @@ export function SessionPane({ agent, folder, active, onSend, onConnect, connecti
       )}
 
       <ConnectionOffer agent={agent} />
+      {/* Its office entry runs `npx -y autodev-cli@latest`: say so here when that won't start. */}
+      {agent.ownSession?.setUp && <McpDoctorNote dir={agent.ownSession.folder} style={{ margin: 0, padding: '8px 14px', borderBottom: '1px solid var(--bd-2)' }} />}
       <WakeBar agent={agent} />
 
       {session ? (

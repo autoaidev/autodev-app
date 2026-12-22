@@ -80,6 +80,9 @@ The window has four top-nav surfaces: **Agents** (🖥, default), **Spawn agents
 - **Spawn agents** — the describe-→-team funnel: create an office, generate a team from
   a prompt, optionally into a shared `.mcp.json` folder, then **Spawn & Run**.
 - **Per-agent MCP config** — read/write the agent's MCP file from the Config tab.
+- **MCP setup check** — runs the bundled CLI's `autodev mcp doctor` for a folder (see
+  *Good to know*) and shows what would stop its MCP servers from starting, with a
+  one-click **Repair**.
 - **Create / add / export / import** agents (portable backup ZIPs), **open folder**,
   **Export trace (TraceX)**, and a banner when the bundled CLI can't be found.
 
@@ -205,6 +208,26 @@ stays in the loop for the irreversible steps. (`--skip-build` reuses the existin
   agent needs auth, crashes, stalls, is rate-limited, or finishes.
 - **No system Node needed.** Without a Node ≥ 22 on PATH (or `AUTODEV_NODE`) the CLI
   runs on Electron's own Node 24. See *CLI resolution* above.
+- **The MCP setup check.** Office connections in your own folders run
+  `npx -y autodev-cli@latest mcp-operate <folder> --no-worker`. If npx's own copy of
+  autodev-cli is a partial install (an interrupted first start), npx silently runs
+  whichever `autodev` is on PATH instead — an old global install then fails with
+  `unknown option '--no-worker'`. The app asks the bundled CLI (`autodev mcp doctor
+  --json`) in a child process when you pick a folder for a character, in the
+  character's folder settings, and next to its own session. That check only reads
+  files (`--no-version-probe`: the npx cache, PATH, Claude Code's logs) and starts
+  nothing from the folder. A problem shows there with the reason and, when the fix is
+  deleting that broken npx copy, a **Repair** button (`--repair`, which touches nothing
+  else and leaves a copy npx may still be writing alone). Character settings → MCP
+  servers → **Check MCP setup** runs the full check, which also runs AutoDev's own CLI
+  with `--version`; third-party MCP servers are never started. The answer is kept until
+  the app rewrites the folder's office entries or you check again — nothing polls. The
+  app owns the timeout and kills the CLI's whole process tree (its probes too) on
+  timeout and on quit. Claude Code gives MCP servers 30 s to start; on a busy machine
+  raise it once in `~/.claude/settings.json` with `"env": {"MCP_TIMEOUT": "120000"}`
+  (Claude Code ignores it in a project's `.claude/settings*.json`). It needs a bundled
+  CLI that has `mcp doctor` (newer than 1.10.20); with an older one the check stays
+  silent.
 - **A fresh clone can't package yet.** `vendor/` and `out/` are gitignored, so run
   `npm run bundle:cli && npm run build` (or just `npm run pack` / `npm run dist`, which
   do both) before packaging.

@@ -10,7 +10,8 @@ import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
-import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim } from './cli'
+import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner } from './cli'
+import { runMcpDoctor, reapMcpDoctors } from './mcpDoctor'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
@@ -890,6 +891,10 @@ ipcMain.handle('agent:mcpTools', (_e, path: string, name: string) => manager.mcp
 // server to every provider (syncProjectMcpServers) instead of just poking
 // .mcp.json the way writeMcp would.
 ipcMain.handle('mcp:detect', (_e, path: string) => manager.mcpDetect(path))
+// Will a folder's AutoDev / npx MCP entries start? The CLI's `mcp doctor` (mcpDoctor.ts).
+ipcMain.handle('mcp:doctor', (_e, dir: string, opts?: { full?: boolean; repair?: boolean; force?: boolean }) =>
+  runMcpDoctor(String(dir ?? ''), { full: opts?.full === true, repair: opts?.repair === true, force: opts?.force === true }, { cliJs: resolveCliJs, runner: nodeRunner, killTree })
+)
 ipcMain.handle('mcp:enableApp', (_e, opts: { path: string; app: string; gimpClient?: string }) =>
   manager.mcpEnableApp(opts)
 )
@@ -2141,4 +2146,4 @@ app.whenReady().then(() => {
 // Only truly quit when no agents are running (else the window-close guard has
 // hidden us to the tray and the loops keep going).
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' && manager.runningCount() === 0) app.quit() })
-app.on('before-quit', () => { quitting = true; clearInterval(ownSessionTimer); ownSessionReporter.stop(); manager.disposeAll(); sessions.closeAll(); ptys.killAll(); disposeRemoteRuns() })
+app.on('before-quit', () => { quitting = true; clearInterval(ownSessionTimer); ownSessionReporter.stop(); manager.disposeAll(); sessions.closeAll(); ptys.killAll(); disposeRemoteRuns(); reapMcpDoctors() })

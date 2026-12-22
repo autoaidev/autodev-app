@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconButton, Icon, ProviderChip } from '@renderer/ui'
 import { WAKE_COPY } from './wakeCopy'
+import { McpDoctorNote } from '../mcp/McpDoctorNote'
 import { providerFamilyOf, type ProviderFamily } from '@renderer/services/identity'
 
 /** An agent already running on this machine (shape from the preload API). */
@@ -377,6 +378,8 @@ export function CharacterFolderPicker({
                 </span>
               </span>
             )}
+            {/* Will the MCP servers here start (a broken npx copy of AutoDev, an old global one)? Silent when fine. */}
+            <McpDoctorNote dir={check.path} style={{ marginTop: 0 }} />
             <label style={{ ...note, display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--tx-3)', cursor: disabled || check.mcpTracked ? 'default' : 'pointer' }}>
               <input type="checkbox" checked={connectSessions && !check.mcpTracked} disabled={disabled || check.mcpTracked} onChange={(e) => onConnectSessions(e.target.checked)} style={{ marginTop: 2 }} />
               <span>

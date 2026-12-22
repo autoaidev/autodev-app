@@ -6,6 +6,7 @@ import { ModelSelect } from '@renderer/components/ModelSelect'
 import { McpEditorModal } from '@renderer/modals/McpEditorModal'
 import * as officeService from '@renderer/services/officeService'
 import { ConnectionSection } from './ConnectionControl'
+import { McpDoctorNote } from '../mcp/McpDoctorNote'
 import { WakeSection } from './WakeControl'
 import { wakeOffered } from './wakeCopy'
 import { CharacterFolderPicker, shortPath, type FolderChoice } from './CharacterFolderPicker'
@@ -332,6 +333,8 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
           {folderInfo?.warnings?.map((w) => (
             <div key={w} role="alert" style={{ fontSize: 'var(--fs-meta)', color: 'var(--st-warn-ink)', marginTop: 4 }}>{w}</div>
           ))}
+          {/* Its own folder: will the MCP servers there start? Silent when fine. */}
+          {folderInfo?.attached && folderInfo.exists && <McpDoctorNote dir={folderInfo.path} />}
         </>) : (<>
           <CharacterFolderPicker
             open={open && folderEdit}
@@ -385,6 +388,8 @@ export function CharacterSettingsModal({ agent, open, onClose, onFolderSaved }: 
         <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 6 }}>
           Tools this character can call — scoped to its own workspace; applies on its next task.
         </div>
+        {/* On demand: the CLI's MCP doctor for the folder it works in. */}
+        <McpDoctorNote dir={folderInfo ? (folderInfo.path || folderInfo.defaultPath) : null} onDemand style={{ marginTop: 10 }} />
       </div>
 
       {/* Reused per-agent MCP editor, scoped to the resolved workspace path. */}

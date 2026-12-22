@@ -23,6 +23,7 @@ import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type Rep
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
 import { refuse, retryTurnOff, turnOff, turnOn, wakeDecision, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
 import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { forgetMcpDoctor } from './mcpDoctor'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection, keylessOfficeEntry, officeLauncher, migrateOfficeEntries } from './mcpJsonEdit'
 import { cliKnowsWake, tryOfficeBridge } from './cliShim'
 import { connectionState, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
@@ -327,7 +328,7 @@ function officeMcpServer(key: string, url: string, fileBrowser = false): Record<
 export function migrateFolderEntries(dir: string): void {
   try {
     const r = migrateOfficeEntries(dir)
-    if (r.migrated.length) dbg('office entries →', 'autodev-cli@latest', 'in', dir, r.migrated.join(', '))
+    if (r.migrated.length) { dbg('office entries →', 'autodev-cli@latest', 'in', dir, r.migrated.join(', ')); forgetMcpDoctor(dir) }
     for (const e of r.errors) dbg('office entry migration:', e)
   } catch (e) { dbg('office entry migration failed:', String((e as Error)?.message ?? e)) }
 }
@@ -2550,6 +2551,7 @@ export class PixelOfficeClient {
       })
       if (!r.ok) { dbg('ensureAttachedOfficeConnection:', r.error); return { error: r.error } }
       const added = r.status === 'added' || r.status === 'updated'
+      if (added) forgetMcpDoctor(dir) // the MCP check must look at the new entry
       try {
         if (r.status !== 'local-only') recordCharacterConnection(officeSlug, agentId, { mcpServer: r.server, mcpAdded: added, mcpTrustAdded: false, keyHash: keyHash(key) })
         else recordCharacterConnection(officeSlug, agentId, { mcpServer: r.removedOurs ? null : (ours?.mcpServer ?? null), mcpAdded: !!ours?.mcpAdded && !r.removedOurs, keyHash: keyHash(key) })
@@ -2634,6 +2636,7 @@ export class PixelOfficeClient {
     const before = connectionState(dir, c.key, c.entry.mcpServer).kind
     const r = await (to === 'http' ? switchToHttp(d) : switchToOperate(d))
     if (!('ok' in r)) return r
+    forgetMcpDoctor(dir)
     // Another type of connection: what was allowed for the old one doesn't carry over, and
     // a copy in Claude's local scope would go on replacing the new entry.
     let wakeOff = false

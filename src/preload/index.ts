@@ -251,6 +251,11 @@ export interface DetectedAgent {
   blocked: string | null
   usedBy: string | null
 }
+/** The CLI's MCP doctor for one folder, as the UI shows it (main/mcpDoctor.ts DoctorSummary). */
+export interface McpDoctorProblem { status: 'warn' | 'error'; server?: string; reason: string; fix?: string; command?: string; repairable?: boolean }
+export type McpDoctorSummary =
+  | { ok: true; status: 'ok' | 'warn' | 'error'; problems: McpDoctorProblem[]; repairable: boolean; checked: number; checkedAt: number; repaired?: number }
+  | { ok: false; unavailable?: boolean; error: string }
 export type CharacterFolderCheck =
   | {
       ok: true; path: string; isGitRepo: boolean; hasAutodev: boolean; mcpTracked: boolean
@@ -370,6 +375,12 @@ const api = {
   // (`autodev mcp detect`), so enabling reaches every provider — never writeMcp.
   mcpDetect: (path: string): Promise<{ apps: McpDetectApp[] } | { error: string }> =>
     ipcRenderer.invoke('mcp:detect', path),
+  // Will this folder's AutoDev / npx MCP entries start? The CLI's `mcp doctor`, run in a
+  // child with a timeout and cached a minute per folder (main/mcpDoctor.ts). `repair`
+  // deletes only incomplete autodev-cli installs in the npx cache; `full` also times
+  // each npx server's start.
+  mcpDoctor: (dir: string, opts?: { full?: boolean; repair?: boolean; force?: boolean }): Promise<McpDoctorSummary> =>
+    ipcRenderer.invoke('mcp:doctor', dir, opts),
   mcpEnableApp: (opts: { path: string; app: string; gimpClient?: string }): Promise<
     { ok: true; stdout: string } | { ok: false; error: string }
   > => ipcRenderer.invoke('mcp:enableApp', opts),
