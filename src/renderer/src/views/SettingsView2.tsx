@@ -1747,7 +1747,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 <span
                   style={{
                     ...S.connMeta,
-                    color: status?.connected ? 'var(--st-running)' : 'var(--tx-4)'
+                    color: status?.connected ? 'var(--st-good-ink)' : 'var(--tx-4)'
                   }}
                 >
                   <StatusDot status={status?.connected ? 'running' : 'idle'} />
