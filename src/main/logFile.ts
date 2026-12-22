@@ -41,6 +41,66 @@ export function redactSecrets(s: string): string {
 
 type Level = 'log' | 'info' | 'warn' | 'error'
 let installed: { dir: string; file: string } | null = null
+let stream: WriteStream | null = null
+/** Resolves when every line passed to `stream.write` has flushed. */
+let pending: Promise<void> = Promise.resolve()
+let restoreConsole: { level: Level; fn: typeof console.log }[] = []
+/** One list, not a listener per line — a burst must not trip MaxListeners. */
+let drainers: Array<() => void> = []
+
+function finishDrainer(finish: () => void): void {
+  const i = drainers.indexOf(finish)
+  if (i >= 0) drainers.splice(i, 1)
+  finish()
+}
+
+function failDrainers(): void {
+  const all = drainers
+  drainers = []
+  for (const finish of all) finish()
+}
+
+function writeFlushed(s: WriteStream, line: string): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    drainers.push(finish)
+    try {
+      s.write(line, () => finishDrainer(finish))
+    } catch {
+      finishDrainer(finish)
+    }
+  })
+}
+
+/** Wait until lines already handed to the log have reached the file. */
+export function flushFileLog(): Promise<void> {
+  return pending
+}
+
+/**
+ * Restore the console and close the stream. The next `installFileLog` starts
+ * clean — tests need that, because install is otherwise once per process.
+ */
+export function closeFileLog(): Promise<void> {
+  for (const saved of restoreConsole) console[saved.level] = saved.fn
+  restoreConsole = []
+  installed = null
+  const s = stream
+  stream = null
+  const waited = pending
+  pending = Promise.resolve()
+  return waited.then(() => new Promise((resolve) => {
+    if (!s || s.destroyed || s.closed) { resolve(); return }
+    const done = (): void => resolve()
+    s.once('error', done)
+    s.end(done)
+  }))
+}
 
 /**
  * Tee console.log/info/warn/error into `<dir>/main.log`. Idempotent; returns the
@@ -51,19 +111,24 @@ export function installFileLog(dir: string, opts: { maxBytes?: number; now?: () 
   const maxBytes = opts.maxBytes ?? MAX_BYTES
   const now = opts.now ?? (() => new Date())
   const file = join(dir, LOG_NAME)
-  let stream: WriteStream
   try {
     mkdirSync(dir, { recursive: true })
     try {
       if (existsSync(file) && statSync(file).size > maxBytes) renameSync(file, join(dir, 'main.old.log'))
     } catch { /* keep appending to the old file */ }
     stream = createWriteStream(file, { flags: 'a' })
-    stream.on('error', () => { /* disk gone / permissions — stop silently */ })
+    stream.on('error', () => { failDrainers() /* disk gone / permissions — stop silently */ })
   } catch {
+    stream = null
     return null
   }
+  const active = stream
   let written = 0
   let capped = false
+  const enqueue = (line: string): void => {
+    const job = writeFlushed(active, line)
+    pending = pending.then(() => job, () => job)
+  }
   const write = (level: Level, args: unknown[]): void => {
     if (capped) return
     try {
@@ -71,14 +136,15 @@ export function installFileLog(dir: string, opts: { maxBytes?: number; now?: () 
       written += Buffer.byteLength(line)
       if (written > maxBytes) {
         capped = true
-        stream.write(`${now().toISOString()} [info] log size limit reached — further output only goes to stdout\n`)
+        enqueue(`${now().toISOString()} [info] log size limit reached — further output only goes to stdout\n`)
         return
       }
-      stream.write(line)
+      enqueue(line)
     } catch { /* never let logging throw */ }
   }
   for (const level of ['log', 'info', 'warn', 'error'] as const) {
     const orig = console[level].bind(console)
+    restoreConsole.push({ level, fn: console[level] })
     console[level] = (...args: unknown[]): void => {
       orig(...args)
       write(level, args)

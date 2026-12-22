@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { installFileLog, redactSecrets, fileLogInfo } from '../src/main/logFile.ts'
+import { installFileLog, redactSecrets, fileLogInfo, flushFileLog, closeFileLog } from '../src/main/logFile.ts'
 
 test('redactSecrets masks token shapes and labelled secrets, keeps ordinary text', () => {
   assert.equal(redactSecrets('key agt_abcdEFGH1234 ok'), 'key [redacted] ok')
@@ -30,12 +30,15 @@ test('installFileLog tees console output into main.log (rotating an oversized ol
       assert.ok(existsSync(join(dir, 'main.old.log')), 'oversized log rotated')
       console.log('[pixel-office]', 'hello', 42, 'token=supersecretvalue')
       assert.equal(seen.length, 1, 'still forwarded to the original console')
-      await new Promise((r) => setTimeout(r, 50))
+      await flushFileLog()
       const text = readFileSync(join(dir, 'main.log'), 'utf8')
       assert.match(text, /\[log\] \[pixel-office\] hello 42 token=\[redacted\]/)
       for (let i = 0; i < 50; i++) console.log('y'.repeat(100))
-      await new Promise((r) => setTimeout(r, 50))
+      await flushFileLog()
       assert.ok(readFileSync(join(dir, 'main.log'), 'utf8').length < 1400, 'session cap stops growth')
-    } finally { console.log = orig }
+    } finally {
+      await closeFileLog()
+      console.log = orig
+    }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

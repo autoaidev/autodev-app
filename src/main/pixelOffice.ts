@@ -706,6 +706,12 @@ export class PixelOfficeClient {
   /** Personal API token (`pat_…`) from OAuth scope=account. When set, admin calls
    *  send Authorization: Bearer and never the session cookie or CSRF header. */
   private _pat = ''
+  /**
+   * One in-flight `/api/auth/me` per sign-in epoch. A 401 on any GET/POST/PUT/PATCH/DELETE
+   * shares this, so concurrent polls on a dead session re-authenticate once.
+   * `waiters` is how many callers are on that call (tests assert single-flight).
+   */
+  private _reauthFlight: { epoch: number; promise: Promise<boolean>; waiters: number } | null = null
   /** True when `_pat` is held only in this process because safeStorage cannot seal it. */
   private _patMemoryOnly = false
   private _userName = ''
@@ -1283,7 +1289,26 @@ export class PixelOfficeClient {
    * from a routine session-cookie rotation instead of dead-ending. Returns whether
    * we're authenticated again.
    */
-  private async reauth(): Promise<boolean> {
+  private reauth(): Promise<boolean> {
+    const epoch = this._epoch
+    const inflight = this._reauthFlight
+    if (inflight && inflight.epoch === epoch) {
+      inflight.waiters++
+      return inflight.promise
+    }
+    const flight: { epoch: number; promise: Promise<boolean>; waiters: number } = {
+      epoch,
+      promise: Promise.resolve(false),
+      waiters: 1
+    }
+    flight.promise = this.reauthOnce().finally(() => {
+      if (this._reauthFlight === flight) this._reauthFlight = null
+    })
+    this._reauthFlight = flight
+    return flight.promise
+  }
+
+  private async reauthOnce(): Promise<boolean> {
     try {
       const ep = this._epoch
       if (this._pat) {
@@ -1377,6 +1402,7 @@ export class PixelOfficeClient {
     let { r, before, ep } = await once()
     // A rotated session cookie 401s a GET the same way a POST does. Re-auth once
     // (remember_web or pat_) and retry before telling the UI to sign in again.
+    // reauth() is single-flight: every concurrent 401 waits on one /api/auth/me.
     if (r.status === 401 && ep === this._epoch && await this.reauth()) {
       ;({ r, before, ep } = await once())
     }
