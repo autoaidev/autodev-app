@@ -19,7 +19,9 @@ export interface AgentStreamProps {
   disabled: boolean
   /** Leave out the stream's own header (the caller already shows who this is). */
   hideHeader?: boolean
-  onSend: (text: string) => void | Promise<void>
+  /** May resolve to the steer's answer (`{ ok, queued? }` or `{ error }`); the
+   *  composer then says what happened right under itself. */
+  onSend: (text: string) => void | Promise<unknown>
   onOpenAgent: () => void
   /**
    * Advanced shows the full scrolling timeline + live steer composer. Basic (false)
@@ -71,11 +73,40 @@ export function AgentStream({
     if (atBottomRef.current) scrollToBottom()
   }, [messages.length])
 
+  // What became of the last message, shown under the composer (not in a far corner).
+  const [note, setNote] = useState<{ tone: 'ok' | 'queued' | 'err'; text: string } | null>(null)
+  const [sending, setSending] = useState(false)
+  useEffect(() => {
+    if (!note || note.tone === 'err') return
+    const id = window.setTimeout(() => setNote(null), 6000)
+    return () => window.clearTimeout(id)
+  }, [note])
+  useEffect(() => { setNote(null) }, [agent.id])
+
   const submit = (): void => {
     const t = text.trim()
-    if (!t || disabled) return
-    void onSend(t)
+    if (!t || disabled || sending) return
+    setSending(true)
+    setNote(null)
     setText('')
+    void Promise.resolve(onSend(t)).then(
+      (r) => {
+        const res = r as { ok?: boolean; queued?: boolean; error?: string } | undefined
+        if (res && typeof res === 'object' && res.error) {
+          // Not sent: hand the words back instead of losing them.
+          setText((cur) => cur || t)
+          setNote({ tone: 'err', text: `Not sent — ${res.error}` })
+        } else if (res && typeof res === 'object' && res.ok) {
+          setNote(res.queued
+            ? { tone: 'queued', text: `Queued — ${agent.name} is busy and reads it next.` }
+            : { tone: 'ok', text: `✓ Delivered to ${agent.name}` })
+        }
+      },
+      (e) => {
+        setText((cur) => cur || t)
+        setNote({ tone: 'err', text: `Not sent — ${String((e as Error)?.message ?? e)}` })
+      }
+    ).finally(() => setSending(false))
   }
 
   // BASIC — no bottom firehose. Collapse to a compact latest-status summary (the
@@ -233,7 +264,7 @@ export function AgentStream({
           display: 'flex',
           alignItems: 'center',
           gap: 8,
-          margin: '0 14px 12px',
+          margin: note ? '0 14px 4px' : '0 14px 12px',
           padding: '9px 12px',
           background: 'var(--bg-input)',
           border: '1px solid var(--bd-1)',
@@ -243,7 +274,7 @@ export function AgentStream({
         <span title="Live instant-message (steer)" style={{ display: 'inline-flex', color: 'var(--role-violet)' }}><Icon name="bolt" size={13} /></span>
         <input
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => { setText(e.target.value); if (note?.tone === 'err') setNote(null) }}
           disabled={disabled}
           // Disabled = this character can't receive a message right now (offline);
           // a character IS selected, so "Select a character…" was misleading.
@@ -260,8 +291,21 @@ export function AgentStream({
             fontSize: 'var(--fs-body)'
           }}
         />
-        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>⏎</span>
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>{sending ? '…' : '⏎'}</span>
       </form>
+      {note && (
+        <div
+          role={note.tone === 'err' ? 'alert' : 'status'}
+          style={{
+            margin: '0 16px 8px',
+            fontSize: 'var(--fs-desc)',
+            lineHeight: 1.45,
+            color: note.tone === 'err' ? 'var(--st-error-bright)' : note.tone === 'queued' ? 'var(--tx-3)' : 'var(--st-running)'
+          }}
+        >
+          {note.text}
+        </div>
+      )}
     </div>
   )
 }

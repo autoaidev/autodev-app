@@ -52,7 +52,8 @@ import * as termRegistry from '../services/termRegistry'
 import { setNote as setOfficeNote, useHostedNotes, isAutoStarting } from '../services/hostedOffice'
 import { spawnPending, startedHere, spawnOutcome, connectLabel, runHereAnywayBlock, runHereAnywayConfirm } from '../components/office/spawnCount'
 import { onPathRemap } from '../services/pathRemap'
-import { useAgents, useAgentsLoaded } from '@renderer/services/agentStore'
+import { useAgents, useAgentsLoaded, actions as agentActions } from '@renderer/services/agentStore'
+import { ReauthBanner } from '@renderer/components/agent/ReauthHint'
 import { useAppActions } from '../services/appActions'
 import { useAdvancedMode } from '../services/advancedMode'
 import { usePinnedAgents } from '../services/pinnedAgents'
@@ -1192,13 +1193,19 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // Live instant-message (steer) — NOT a queued TODO task. The service delivers it and
   // optimistically echoes our message into the shared conversation.
-  const steer = useCallback(async (agentId: string, text: string) => {
-    if (!agentId || !text) return
+  // `atComposer`: the caller's composer shows the answer itself, so the header note
+  // (for the terminal and Room composers, which have no line of their own) stays quiet.
+  const steer = useCallback(async (agentId: string, text: string, atComposer = false) => {
+    if (!agentId || !text) return undefined
     setSteerToast('')
     const r = await officeService.steer(agentId, text)
-    if ('ok' in r) setSteerToast(r.queued ? 'queued as a task' : 'delivered')
-    else setSteerToast(r.error || 'Could not deliver — is the character online?')
-    setTimeout(() => setSteerToast(''), 4000)
+    if (!atComposer) {
+      if ('ok' in r) setSteerToast(r.queued ? 'queued as a task' : 'delivered')
+      else setSteerToast(r.error || 'Could not deliver — is the character online?')
+      setTimeout(() => setSteerToast(''), 4000)
+    }
+    // Returned so a composer can say what happened next to itself (AgentStream).
+    return r
   }, [])
 
   const createOffice = useCallback(async () => {
@@ -1560,16 +1567,34 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // OFFICE BACKEND steer (officeService.steer → /api/agents/{id}/steer), delivered to
   // whichever PC runs it. Only local Operate (takeover) is withheld — see the card
   // gating. So the composer is disabled only when the character is genuinely offline.
+  // A character paused for a provider sign-in: say so IN its conversation, with the
+  // login command and the retry button. The card only had room for "Needs you".
+  const reauthNotice = (a: OfficeAgent | undefined): React.ReactNode => {
+    if (!a) return null
+    const w = workingFor(a)
+    if (!w.needsAuth) return null
+    const provider = w.authProvider || a.provider
+    const retry = async (): Promise<void> => {
+      // A tracked loop restarts in place (what the Agents tab's retry does); a
+      // character operated in a terminal here is re-operated.
+      const loopPath = liveOpTermId(a.officeSlug, a.id) ? undefined : localOf(a)?.path
+      if (loopPath) { await agentActions.restart(loopPath); actions.toast(`Restarted ${a.name}`) } else await restartCharacter(a)
+    }
+    return <ReauthBanner name={a.name} provider={provider} onRetry={retry} onSignIn={/grok/i.test(provider || '') ? () => setSignInAgent(a) : undefined} />
+  }
   const watchMessages = messages.filter((m) => m.role === 'assistant' || m.role === 'system')
   const stream = focusedChar ? (
-    <AgentStream
-      agent={focusedChar}
-      messages={watchMessages}
-      disabled={!focusedChar.online}
-      onSend={(t) => steer(focusedChar.id, t)}
-      onOpenAgent={() => openAgentTab(focusedChar)}
-      advanced={advanced}
-    />
+    <>
+      {reauthNotice(focusedChar)}
+      <AgentStream
+        agent={focusedChar}
+        messages={watchMessages}
+        disabled={!focusedChar.online}
+        onSend={(t) => steer(focusedChar.id, t, true)}
+        onOpenAgent={() => openAgentTab(focusedChar)}
+        advanced={advanced}
+      />
+    </>
   ) : (
     <div style={{ margin: 'auto', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>No character selected.</div>
   )
@@ -2388,11 +2413,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   renderActions={modern ? (a) => (
                     <CharacterActionBar agent={a} state={rowInfo(a)} handlers={characterHandlers(a)} advanced={advanced} onWatch={() => selectCharacter(a)} />
                   ) : undefined}
+                  renderNotice={reauthNotice}
                   statusOf={(a) => { const st = navRowView(a); return { label: st.status, live: st.tone === 'working' || st.tone === 'idle' } }}
                   // Live instant-message to a watched character — routes through the
                   // office backend (officeService.steer → /api/agents/{id}/steer), so a
                   // character running on another PC is still messageable from here.
-                  onSteer={steer}
+                  onSteer={(id, t) => steer(id, t, true)}
                 />
               )}
 
@@ -2402,7 +2428,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   agents={selectedGroup.agents}
                   entries={room.entries}
                   loading={room.loading}
-                  onSend={(agentId, t) => steer(agentId, t)}
+                  onSend={(agentId, t) => { void steer(agentId, t) }}
                 />
               )}
 

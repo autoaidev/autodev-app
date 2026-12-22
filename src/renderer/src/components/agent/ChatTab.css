@@ -185,6 +185,16 @@
 .dv-chat__row.is-own .dv-chat__more { color: var(--accent-ink2); }
 
 /* ---- composer dock ---- */
+/* What became of the last message — sits on the composer's left edge, right above it. */
+.dv-chat__sendnote {
+  margin: 4px 24px -4px;
+  font-size: var(--fs-desc);
+  line-height: 1.45;
+  animation: dv-sendnote-in .22s ease-out;
+}
+@keyframes dv-sendnote-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .dv-chat__sendnote { animation: none; } }
+
 .dv-chat__composer {
   display: flex;
   align-items: flex-end;

@@ -136,6 +136,14 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
+  // What became of the last message, said AT the composer: delivered now, or kept
+  // for later (the agent is busy or offline). Clears itself; an error stays.
+  const [sendNote, setSendNote] = useState<{ queued: boolean } | null>(null)
+  useEffect(() => {
+    if (!sendNote) return
+    const id = window.setTimeout(() => setSendNote(null), 6000)
+    return () => window.clearTimeout(id)
+  }, [sendNote])
   // Steer-composer attachments: saved into this agent's workspace and referenced
   // in the message ("see attached: attachments/…") so the agent can read them.
   const attach = useAttachments(agentPath)
@@ -256,12 +264,14 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
     const text = hasAttach ? (t ? `${t}\n\nsee attached: ${refs}` : `see attached: ${refs}`) : t
     setSending(true)
     setSendError('')
+    setSendNote(null)
     const r = await steer(targetId, text)
     setSending(false)
     if ('error' in r) {
       setSendError(r.error)
       return
     }
+    setSendNote({ queued: r.queued === true })
     // Optimistic echo + reconcile is owned by the service: steer() pushes a `you`
     // message into every open conversation for this agent, and the next shared poll
     // reconciles it against the server record — no local message list to maintain.
@@ -394,9 +404,9 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
     )
   }
 
-  // The composer error is a send failure; the feed error is the service's initial
-  // load error. Show whichever is present (both are transient, at-bottom-safe).
-  const shownError = sendError || error
+  // The feed error is the service's load error. A send failure is shown at the
+  // composer instead (see sendNote) — up here it was a screen away from the button.
+  const shownError = error
   // The route is not settled yet (the office list is still loading): show that, and
   // send nothing until it is.
   const routing = !!route && !route.ok
@@ -479,6 +489,21 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
       <div style={{ margin: '0 12px' }}>
         <AttachChips attach={attach} />
       </div>
+      {(sendError || sendNote) && (
+        <div
+          role={sendError ? 'alert' : 'status'}
+          className="dv-chat__sendnote"
+          style={{
+            color: sendError ? 'var(--st-error-bright)' : sendNote?.queued ? 'var(--tx-3)' : 'var(--st-running)'
+          }}
+        >
+          {sendError
+            ? <>Not sent — {sendError.replace(/^Not sent:\s*/i, '')} Your message is still in the box.</>
+            : sendNote?.queued
+              ? <>Queued — {shownName} is busy or offline and reads it next.</>
+              : <>✓ Delivered to {shownName}</>}
+        </div>
+      )}
       <div className="dv-chat__composer">
         <AttachButton attach={attach} />
         <textarea
@@ -495,7 +520,7 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
               ? `Reply to ${shownName}…  (Enter to send · Shift+Enter for newline)`
               : 'Agent is offline — your message will be queued and delivered when it reconnects'
           }
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => { setDraft(e.target.value); if (sendError) setSendError('') }}
           onKeyDown={onKey}
         />
         {modern ? (

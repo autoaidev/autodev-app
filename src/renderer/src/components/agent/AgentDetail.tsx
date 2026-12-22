@@ -11,12 +11,12 @@ import {
   agentHeadline,
   dotStatus
 } from '@renderer/services/model'
-import { providerAuthFor } from '@renderer/lib/providers'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { useAgentLastOutput } from '@renderer/services/agentStore'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { AgentLifecycleControls } from './AgentLifecycleControls'
+import { ReauthHint } from './ReauthHint'
 import { ActivityStream } from './ActivityStream'
 import { ChatTab } from './ChatTab'
 import { TerminalTab } from './TerminalTab'
@@ -43,36 +43,6 @@ import { chatRoute } from '@renderer/components/office/localMatch'
  */
 
 export type DetailTab = 'activity' | 'chat' | 'terminal'
-
-/** One-line "how to sign in" under a needs-auth banner: names the provider, shows
- *  the exact login command and copies it — feedback lands ON the button. */
-function ReauthHint({ provider }: { provider?: string }): React.JSX.Element {
-  const auth = providerAuthFor(provider || 'claude')
-  const [copied, setCopied] = React.useState<'idle' | 'ok' | 'fail'>('idle')
-  const copy = (): void => {
-    void navigator.clipboard?.writeText(auth.cmd).then(
-      () => { setCopied('ok'); setTimeout(() => setCopied('idle'), 1600) },
-      () => { setCopied('fail'); setTimeout(() => setCopied('idle'), 2400) }
-    )
-  }
-  return (
-    <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>
-      Sign in to {auth.label} on this computer: open a terminal, run{' '}
-      <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-desc)', padding: '1px 5px', borderRadius: 4, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', color: 'var(--tx-1)' }}>
-        {auth.cmd}
-      </code>{' '}
-      <button
-        type="button"
-        onClick={copy}
-        aria-label={`Copy the ${auth.label} login command`}
-        style={{ all: 'unset', cursor: 'pointer', fontSize: 'var(--fs-desc)', fontWeight: 600, color: copied === 'ok' ? 'var(--st-running)' : copied === 'fail' ? 'var(--st-error)' : 'var(--accent)' }}
-      >
-        {copied === 'ok' ? 'Copied ✓' : copied === 'fail' ? 'Copy blocked — type it' : 'Copy'}
-      </button>
-      {' '}and follow the login. The agent resumes once you retry.
-    </span>
-  )
-}
 
 function FollowToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }): React.JSX.Element {
   return (
