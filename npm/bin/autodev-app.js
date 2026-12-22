@@ -50,11 +50,16 @@ const die = (m) => { say(`\nautodev-app: ${m}`); process.exit(1); };
  * Electron-hosted terminals and agent runtimes export it, so a user inside one
  * would just see "nothing happened". Strip it from anything we launch.
  *
+ * APPIMAGE / APPDIR / ARGV0 describe the AppImage a parent process runs from (a
+ * terminal inside another AppImage — even inside AutoDev's own). The extracted
+ * copy we start is not that AppImage: inheriting them would point its AppRun and
+ * its updater at someone else's file (the updater would replace it).
+ *
  * (Assigning `undefined` into an env object is NOT reliable — delete the key.)
  */
-function cleanEnv() {
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
+function cleanEnv(base = process.env) {
+  const env = { ...base };
+  for (const k of ['ELECTRON_RUN_AS_NODE', 'APPIMAGE', 'APPDIR', 'ARGV0']) delete env[k];
   return env;
 }
 
@@ -167,4 +172,8 @@ async function main() {
   child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 0));
 }
 
-main().catch((err) => die(err && err.stack ? err.stack : String(err)));
+module.exports = { cleanEnv };
+
+if (require.main === module) {
+  main().catch((err) => die(err && err.stack ? err.stack : String(err)));
+}

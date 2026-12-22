@@ -3,8 +3,8 @@ import type { AppUpdater } from 'electron-updater'
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { runAfterFirstLoad } from './deferredStart'
-import { keepAppImageName } from './appImageName'
-import { compareVersions, UpdateFlow, type Compare, type Notice, type UpdateMode, type UpdateUi } from './updateFlow'
+import { keepAppImageName, runningFromAppImage } from './appImage'
+import { compareVersions, UpdateFlow, type Compare, type Notice, type UpdateMode, type UpdaterPort, type UpdateUi } from './updateFlow'
 
 // electron-updater is LAZY-required: its module graph (fs-extra, js-yaml, semver,
 // lazy-val, builder-util-runtime…) cost 78–108 ms of synchronous require on the main
@@ -16,6 +16,7 @@ type Ctor = abstract new (...args: never[]) => unknown
 type UpdaterModule = {
   autoUpdater: AppUpdater
   CancellationToken: new () => { cancel(): void }
+  AppImageUpdater?: Ctor
   DebUpdater?: Ctor
   RpmUpdater?: Ctor
   PacmanUpdater?: Ctor
@@ -65,6 +66,25 @@ function updateMode(mod: UpdaterModule): UpdateMode {
   const u = mod.autoUpdater as unknown
   if ([mod.DebUpdater, mod.RpmUpdater, mod.PacmanUpdater].some((C) => typeof C === 'function' && u instanceof C)) return 'restart-only'
   return 'auto'
+}
+
+/**
+ * electron-updater picks its AppImage updater for any Linux build without a
+ * package-type marker, and trusts $APPIMAGE. That variable is inherited: a non-
+ * AppImage copy (linux-unpacked, an extracted run) started from a terminal inside
+ * ANOTHER AppImage would delete and replace that other file. Only let the AppImage
+ * updater act when this executable runs from inside the mounted $APPDIR.
+ */
+function foreignAppImage(mod: UpdaterModule): boolean {
+  const C = mod.AppImageUpdater
+  if (process.platform !== 'linux' || typeof C !== 'function' || !((mod.autoUpdater as unknown) instanceof C)) return false
+  return !!process.env['APPIMAGE'] && !runningFromAppImage(process.env, process.execPath)
+}
+/** An updater that does nothing: checks report "this copy cannot update itself". */
+const INACTIVE_UPDATER: UpdaterPort = {
+  checkForUpdates: () => Promise.resolve(null),
+  downloadUpdate: () => Promise.reject(new Error('this copy of AutoDev cannot update itself')),
+  quitAndInstall: () => {}
 }
 
 /** The feed folder from the packaged app-update.yml (electron-builder `publish.url`). */
@@ -211,8 +231,10 @@ function getFlow(): UpdateFlow | null {
     autoUpdater.autoDownload = false
     autoUpdater.autoInstallOnAppQuit = false
     const mode = updateMode(mod)
+    const foreign = foreignAppImage(mod)
+    if (foreign) console.warn(`[autoUpdate] $APPIMAGE (${process.env['APPIMAGE']}) is not this app (${process.execPath}); updates are off for this copy`)
     const flow = new UpdateFlow({
-      updater: autoUpdater,
+      updater: foreign ? INACTIVE_UPDATER : autoUpdater,
       ui: electronUi,
       currentVersion: app.getVersion(),
       mode,
@@ -234,8 +256,12 @@ function getFlow(): UpdateFlow | null {
     // A versioned AppImage (AutoDev-<ver>-x86_64.AppImage) is replaced under the new
     // version's name; keep the old name launching it. Runs inside doInstall, before
     // the new AppImage starts, while $APPIMAGE still names the old file.
+    // The links it makes are recorded in userData, so it never mistakes the user's own links for its own.
     ;(autoUpdater as unknown as NodeJS.EventEmitter).on('appimage-filename-updated', (dest: string) => {
-      keepAppImageName(process.env['APPIMAGE'] ?? '', dest, (m) => console.log(`[autoUpdate] ${m}`))
+      keepAppImageName(process.env['APPIMAGE'] ?? '', dest, {
+        stateFile: join(app.getPath('userData'), 'appimage-links.json'),
+        log: (m) => console.log(`[autoUpdate] ${m}`)
+      })
     })
     // Install on quit after "Later": hold the quit for a short feed re-check so the
     // NEWEST version is installed, never the one downloaded hours ago. The other

@@ -15,8 +15,8 @@ import fs from 'node:fs'
 import http from 'node:http'
 import Module, { createRequire } from 'node:module'
 import path from 'node:path'
-import { compareVersions, decideUpdate, UpdateFlow, type FeedCheck, type UpdateMode, type UpdateState } from '../src/main/updateFlow.ts'
-import { keepAppImageName } from '../src/main/appImageName.ts'
+import { compareVersions, decideUpdate, pendingFileOf, UpdateFlow, type FeedCheck, type UpdateMode, type UpdateState } from '../src/main/updateFlow.ts'
+import { keepAppImageName, runningFromAppImage } from '../src/main/appImage.ts'
 import { importBundled, testDir } from './_bundle.mts'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -342,6 +342,25 @@ test('flow: the quit hold shows its box at once and swallows further quit reques
   assert.equal(t.exits(), 1)
 })
 
+test('flow: if the hold box cannot be shown, the hold still installs and ends (later quits are not swallowed)', async () => {
+  const t = setup({ feed: '0.3.2' })
+  await laterOn(t)
+  t.ui.quitHold = () => { throw new Error('dialog unavailable') }
+  assert.equal(t.flow.onBeforeQuit(), 'hold')
+  await t.flow.installOnQuit()
+  assert.deepEqual(t.up.installs, [{ version: '0.3.2', silent: true, forceRun: false, via: 'install' }])
+  assert.equal(t.exits(), 1)
+  assert.equal(t.flow.onBeforeQuit(), 'pass')
+})
+
+test('flow: a ready box that cannot be shown does not break the check', async () => {
+  const t = setup({ feed: '0.3.2' })
+  t.ui.ready = () => { throw new Error('dialog unavailable') }
+  await t.flow.check() // must not reject
+  assert.equal(t.flow.state().prompt, null)
+  assert.equal(t.flow.state().downloaded, '0.3.2')
+})
+
 test('flow: "Quit without updating" on the hold box quits at once, without installing', async () => {
   const t = setup({ feed: '0.3.2' })
   await laterOn(t)
@@ -465,6 +484,39 @@ test('flow: a pending file that vanished is never installed (the running AppImag
   await b.flow.installOnQuit()
   assert.equal(b.up.installs.length, 0)
   assert.equal(b.exits(), 1, 'the quit still happens')
+})
+
+test('pendingFileOf: the real path, not LinuxUpdater\'s shell-escaped installerPath (real DebUpdater)', async () => {
+  const { DebUpdater } = createRequire(import.meta.url)('electron-updater/out/DebUpdater')
+  const { DownloadedUpdateHelper } = createRequire(import.meta.url)('electron-updater/out/DownloadedUpdateHelper')
+  const home = testDir('home with space-')
+  const file = path.join(home, 'pending', 'AutoDev-0.3.2-amd64.deb')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, 'deb')
+  const u = new DebUpdater(null, { version: '0.3.1', name: 'AutoDev', isPackaged: true, appUpdateConfigPath: path.join(home, 'x.yml'),
+    userDataPath: home, baseCachePath: home, whenReady: () => Promise.resolve(), quit() {}, relaunch() {}, onQuit() {} })
+  const helper = new DownloadedUpdateHelper(path.join(home, 'cache'))
+  await helper.setDownloadedFile(file, null, { version: '0.3.2' }, { info: { sha512: 'x' } }, path.basename(file), false)
+  u.downloadedUpdateHelper = helper
+  assert.match(u.installerPath, /home\\ with\\ space/, 'electron-updater escapes it for its sudo command line')
+  assert.equal(fs.existsSync(u.installerPath), false)
+  assert.equal(pendingFileOf(u), file)
+  assert.equal(fs.existsSync(pendingFileOf(u)!), true)
+})
+
+test('flow: a .deb whose HOME has a space still installs (the pending check uses the real path)', async () => {
+  const home = testDir('deb home-')
+  const t = setup({ feed: '0.3.2', mode: 'restart-only', fileExists: (p) => fs.existsSync(p) })
+  // LinuxUpdater-like: installerPath is shell-escaped, downloadedUpdateHelper.file is the real path.
+  const raw = (): string | null => (t.up.pending ? path.join(home, `AutoDev-${t.up.pending}-amd64.deb`) : null)
+  Object.defineProperty(t.up, 'installerPath', { get: () => raw()?.replace(/ /g, '\\ ') ?? null })
+  Object.defineProperty(t.up, 'downloadedUpdateHelper', { get: () => ({ file: raw() }) })
+  await t.flow.check()
+  fs.writeFileSync(raw()!, 'deb')
+  t.ui.readies[0].answer('restart')
+  await waitFor(() => t.up.installs.length === 1 || t.ui.notices.length > 0, 'install')
+  assert.deepEqual(t.ui.notices, [])
+  assert.equal(t.up.installs[0].version, '0.3.2')
 })
 
 test('flow: a manual check after Later shows the ready box again', async () => {
@@ -636,22 +688,70 @@ test('AgentManager.disposeAll is a no-op after its first run (no second SIGINT t
 
 // ── versioned AppImage names ───────────────────────────────────────────────────
 
+/** Simulate electron-updater's versioned-name install: write `to`, delete `from`, then run the helper. */
+function fakeInstall(dir: string, from: string, to: string, stateFile: string): string[] {
+  fs.writeFileSync(path.join(dir, to), to)
+  fs.rmSync(path.join(dir, from), { force: true })
+  return keepAppImageName(path.join(dir, from), path.join(dir, to), { stateFile })
+}
+const resolvesTo = (p: string): string => fs.readFileSync(p, 'utf8')
+
 test('keepAppImageName: the old versioned name keeps launching the newest file, with no pile-up', () => {
   const dir = testDir('appimage-name-')
+  const state = path.join(testDir('appimage-state-'), 'appimage-links.json')
   const p = (n: string): string => path.join(dir, n)
-  // electron-updater has moved 0.3.2 in under its own name and deleted 0.3.1.
-  fs.writeFileSync(p('AutoDev-0.3.2-x86_64.AppImage'), '0.3.2')
-  assert.deepEqual(keepAppImageName(p('AutoDev-0.3.1-x86_64.AppImage'), p('AutoDev-0.3.2-x86_64.AppImage')), [p('AutoDev-0.3.1-x86_64.AppImage')])
+  fs.writeFileSync(p('AutoDev-0.3.1-x86_64.AppImage'), '0.3.1')
+  assert.deepEqual(fakeInstall(dir, 'AutoDev-0.3.1-x86_64.AppImage', 'AutoDev-0.3.2-x86_64.AppImage', state), [p('AutoDev-0.3.1-x86_64.AppImage')])
   assert.equal(fs.readlinkSync(p('AutoDev-0.3.1-x86_64.AppImage')), 'AutoDev-0.3.2-x86_64.AppImage', 'relative link')
-  // Next update: $APPIMAGE is the real 0.3.2 file; 0.3.3 arrives, 0.3.2 is deleted.
-  fs.rmSync(p('AutoDev-0.3.2-x86_64.AppImage'))
-  fs.writeFileSync(p('AutoDev-0.3.3-x86_64.AppImage'), '0.3.3')
-  keepAppImageName(p('AutoDev-0.3.2-x86_64.AppImage'), p('AutoDev-0.3.3-x86_64.AppImage'))
-  assert.equal(fs.readFileSync(p('AutoDev-0.3.1-x86_64.AppImage'), 'utf8'), '0.3.3', 'the original name resolves to the newest in one hop')
+  // Next update: $APPIMAGE is the real 0.3.2 file.
+  fakeInstall(dir, 'AutoDev-0.3.2-x86_64.AppImage', 'AutoDev-0.3.3-x86_64.AppImage', state)
+  assert.equal(resolvesTo(p('AutoDev-0.3.1-x86_64.AppImage')), 'AutoDev-0.3.3-x86_64.AppImage', 'the original name resolves to the newest in one hop')
   assert.deepEqual(fs.readdirSync(dir).sort(), ['AutoDev-0.3.1-x86_64.AppImage', 'AutoDev-0.3.3-x86_64.AppImage'], 'no link left for the intermediate name')
   // Same name (unversioned, replaced in place) or another folder: nothing to do.
-  assert.deepEqual(keepAppImageName(p('AutoDev-0.3.3-x86_64.AppImage'), p('AutoDev-0.3.3-x86_64.AppImage')), [])
-  assert.deepEqual(keepAppImageName(p('x.AppImage'), path.join(testDir('other-'), 'y.AppImage')), [])
+  assert.deepEqual(keepAppImageName(p('AutoDev-0.3.3-x86_64.AppImage'), p('AutoDev-0.3.3-x86_64.AppImage'), { stateFile: state }), [])
+  assert.deepEqual(keepAppImageName(p('x.AppImage'), path.join(testDir('other-'), 'y.AppImage'), { stateFile: state }), [])
+})
+
+test('keepAppImageName: the user\'s own links are never changed, and a launcher pinned to the old name survives two updates', () => {
+  const dir = testDir('appimage-userlink-')
+  const state = path.join(testDir('appimage-state-'), 'appimage-links.json')
+  const p = (n: string): string => path.join(dir, n)
+  fs.writeFileSync(p('AutoDev-0.3.1-x86_64.AppImage'), '0.3.1')
+  fs.symlinkSync('AutoDev-0.3.1-x86_64.AppImage', p('autodev')) // the user's own shortcut
+  fakeInstall(dir, 'AutoDev-0.3.1-x86_64.AppImage', 'AutoDev-0.3.2-x86_64.AppImage', state)
+  assert.equal(fs.readlinkSync(p('autodev')), 'AutoDev-0.3.1-x86_64.AppImage', 'user link untouched')
+  assert.equal(fs.readlinkSync(p('AutoDev-0.3.1-x86_64.AppImage')), 'AutoDev-0.3.2-x86_64.AppImage', 'the old name is kept even though a user link pointed at it')
+  // The user now also links the intermediate real file.
+  fs.symlinkSync('AutoDev-0.3.2-x86_64.AppImage', p('autodev-0.3.2'))
+  fakeInstall(dir, 'AutoDev-0.3.2-x86_64.AppImage', 'AutoDev-0.3.3-x86_64.AppImage', state)
+  assert.equal(fs.readlinkSync(p('autodev')), 'AutoDev-0.3.1-x86_64.AppImage', 'still untouched')
+  assert.equal(fs.readlinkSync(p('autodev-0.3.2')), 'AutoDev-0.3.2-x86_64.AppImage', 'still untouched')
+  for (const n of ['AutoDev-0.3.1-x86_64.AppImage', 'autodev', 'autodev-0.3.2']) assert.equal(resolvesTo(p(n)), 'AutoDev-0.3.3-x86_64.AppImage', `${n} launches the newest`)
+  // A link of ours that the user repoints (here: at a copy they keep) is theirs from then on.
+  fs.writeFileSync(p('my-pinned.AppImage'), 'pinned')
+  fs.rmSync(p('AutoDev-0.3.1-x86_64.AppImage'))
+  fs.symlinkSync('my-pinned.AppImage', p('AutoDev-0.3.1-x86_64.AppImage'))
+  fakeInstall(dir, 'AutoDev-0.3.3-x86_64.AppImage', 'AutoDev-0.3.4-x86_64.AppImage', state)
+  assert.equal(fs.readlinkSync(p('AutoDev-0.3.1-x86_64.AppImage')), 'my-pinned.AppImage', 'not repointed')
+  assert.equal(resolvesTo(p('autodev')), 'pinned', "the user's choice stands")
+  assert.equal(resolvesTo(p('autodev-0.3.2')), 'AutoDev-0.3.4-x86_64.AppImage', 'our link for the intermediate name follows the update')
+})
+
+test('runningFromAppImage: only when this executable is inside $APPDIR', () => {
+  const mount = testDir('mount_AutoDev-')
+  const exe = path.join(mount, 'autodev-app')
+  fs.writeFileSync(exe, '')
+  assert.equal(runningFromAppImage({ APPIMAGE: '/x/AutoDev.AppImage', APPDIR: mount }, exe), true)
+  assert.equal(runningFromAppImage({ APPIMAGE: '/x/Other.AppImage', APPDIR: testDir('mount_Other-') }, exe), false, 'inherited from another AppImage')
+  assert.equal(runningFromAppImage({ APPIMAGE: '/x/AutoDev.AppImage' }, exe), false, 'no APPDIR')
+  assert.equal(runningFromAppImage({ APPDIR: mount }, exe), false, 'no APPIMAGE')
+  assert.equal(runningFromAppImage({ APPIMAGE: '/x/A.AppImage', APPDIR: mount }, mount), false, 'the mount itself is not inside it')
+})
+
+test('npm launcher: cleanEnv drops ELECTRON_RUN_AS_NODE and the AppImage variables of a parent AppImage', () => {
+  const { cleanEnv } = createRequire(import.meta.url)('../npm/bin/autodev-app.js')
+  const env = cleanEnv({ PATH: '/usr/bin', HOME: '/h', ELECTRON_RUN_AS_NODE: '1', APPIMAGE: '/x/Other.AppImage', APPDIR: '/tmp/.mount_x', ARGV0: 'Other' })
+  assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/h' })
 })
 
 // ── autoUpdate.ts wiring (electron + electron-updater stubbed) ────────────────
@@ -671,12 +771,15 @@ const UPDATER_STUB = `
   export const autoUpdater = T.updater
   export const CancellationToken = T.CancellationToken
   export const DebUpdater = T.DebUpdater
-  export default { autoUpdater, CancellationToken, DebUpdater }
+  export const AppImageUpdater = T.AppImageUpdater
+  export default { autoUpdater, CancellationToken, DebUpdater, AppImageUpdater }
 `
 
-function wiringHarness(o: { deb?: boolean } = {}) {
+function wiringHarness(o: { deb?: boolean; appImage?: boolean } = {}) {
+  const userData = testDir('wiring-userdata-')
   const app = Object.assign(new EventEmitter(), {
     isPackaged: true, quits: 0, exits: [] as number[], getVersion: () => '0.3.1',
+    getPath: () => userData,
     quit() { app.quits++ }, exit(code: number) { app.exits.push(code) }
   })
   const boxes: Array<{ parent: unknown; opts: any; answer: (i: number) => void }> = []
@@ -690,7 +793,8 @@ function wiringHarness(o: { deb?: boolean } = {}) {
     }
   }
   class DebUpdater extends EventEmitter {}
-  const base = o.deb ? new DebUpdater() : new EventEmitter()
+  class AppImageUpdater extends EventEmitter {}
+  const base = o.deb ? new DebUpdater() : o.appImage ? new AppImageUpdater() : new EventEmitter()
   const pendingDir = testDir('wiring-pending-')
   const updater = Object.assign(base, {
     autoDownload: true,
@@ -732,12 +836,12 @@ function wiringHarness(o: { deb?: boolean } = {}) {
   const flushes: number[] = []
   const opened: string[] = []
   const T = {
-    app, dialog, powerMonitor: new EventEmitter(), updater, CancellationToken: Token, DebUpdater,
+    app, dialog, powerMonitor: new EventEmitter(), updater, CancellationToken: Token, DebUpdater, AppImageUpdater,
     session: { defaultSession: { cookies: { flushStore: () => { flushes.push(Date.now()); return Promise.resolve() } } } },
     shell: { openExternal: (u: string) => { opened.push(u); return Promise.resolve() } }
   }
   ;(globalThis as any).__autoUpdateTest = T
-  return { app, dialog, boxes, updater, win, flushes, opened, powerMonitor: T.powerMonitor }
+  return { app, dialog, boxes, updater, win, flushes, opened, userData, powerMonitor: T.powerMonitor }
 }
 
 /**
@@ -876,6 +980,22 @@ test('wiring: Windows portable — no download, a "Download" box linking the new
   assert.deepEqual(h.updater.installs, [])
 })
 
+test('wiring: an $APPIMAGE inherited from another AppImage turns updates off (never replaces that file)', async (t) => {
+  const h = wiringHarness({ appImage: true })
+  const saved = { APPIMAGE: process.env.APPIMAGE, APPDIR: process.env.APPDIR }
+  process.env.APPIMAGE = path.join(testDir('other-appimage-'), 'Other.AppImage')
+  process.env.APPDIR = testDir('mount_Other-') // this process (node) does not run from it
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  })
+  const mod = await loadGlue(t)
+  mod.checkForUpdatesManually()
+  await waitFor(() => h.boxes.length === 1, 'notice')
+  assert.equal(h.boxes[0].opts.message, 'This copy of AutoDev can’t update itself')
+  assert.equal(h.updater.checks, 0, 'the AppImage updater is never asked')
+  assert.equal(h.updater.downloads, 0)
+})
+
 test('wiring: appimage-filename-updated keeps the old versioned name launching the new file', async (t) => {
   const h = wiringHarness()
   const dir = testDir('wiring-appimage-')
@@ -890,6 +1010,8 @@ test('wiring: appimage-filename-updated keeps the old versioned name launching t
   await waitFor(() => h.updater.listenerCount('appimage-filename-updated') === 1, 'listener')
   h.updater.emit('appimage-filename-updated', newPath)
   assert.equal(fs.readlinkSync(oldPath), 'AutoDev-0.3.2-x86_64.AppImage')
+  const state = JSON.parse(fs.readFileSync(path.join(h.userData, 'appimage-links.json'), 'utf8'))
+  assert.deepEqual(state, { links: { [oldPath]: 'AutoDev-0.3.2-x86_64.AppImage' } }, 'recorded as ours in userData')
 })
 
 // ── The real electron-updater against a local feed (Linux AppImage path) ──────
@@ -972,7 +1094,7 @@ async function realUpdater(dir: string, port: number, current: string) {
   u.autoDownload = false
   u.autoInstallOnAppQuit = false
   // As autoUpdate.ts wires it: a versioned name keeps launching the new file.
-  u.on('appimage-filename-updated', (dest: string) => keepAppImageName(process.env.APPIMAGE ?? '', dest))
+  u.on('appimage-filename-updated', (dest: string) => keepAppImageName(process.env.APPIMAGE ?? '', dest, { stateFile: path.join(dir, 'userData', 'appimage-links.json') }))
   return { u, quits, exits, CancellationToken, pendingDir: path.join(dir, 'cache', 'autodev-updater-test', 'pending') }
 }
 

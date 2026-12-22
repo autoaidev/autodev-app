@@ -156,6 +156,18 @@ export interface UpdaterPort {
 
 export interface CancelToken { cancel(): void }
 
+/**
+ * The pending file install() would use, as a real path: electron-updater's
+ * DownloadedUpdateHelper.file. (LinuxUpdater's installerPath getter — .deb/.rpm/
+ * pacman — shell-escapes it for its sudo command line, so `a b` reads `a\ b` and
+ * does not exist on disk.) undefined: this updater has no pending-file notion.
+ */
+export function pendingFileOf(u: unknown): string | null | undefined {
+  const helper = (u as { downloadedUpdateHelper?: { file?: string | null } | null }).downloadedUpdateHelper
+  if (helper !== undefined) return helper?.file ?? null
+  return (u as { installerPath?: string | null }).installerPath
+}
+
 export type UpdateMode = 'auto' | 'restart-only' | 'notify'
 
 export type Notice = 'up-to-date' | 'downloading' | 'check-failed' | 'download-failed' | 'install-failed' | 'withdrawn' | 'inactive'
@@ -421,13 +433,21 @@ export class UpdateFlow {
   /** Install on quit: ask the feed again, fetch a newer version if needed, install silently, exit. */
   async installOnQuit(): Promise<void> {
     if (this.installing || this.exited) return
-    this.busy = 'quit'
-    this.closePrompt()
-    // The window stays up with every agent already stopped: say why at once.
     const box = new AbortController()
-    const userQuit = pressed(this.d.ui.quitHold(box.signal), box.signal, 'user' as const)
-    const sessionEnd = new Promise<'end'>((resolve) => { this.endHold = () => resolve('end') })
+    // Everything from here on is inside the try: whatever throws, the hold ends in
+    // exitPlain() below and never leaves later quits swallowed.
     try {
+      this.busy = 'quit'
+      this.closePrompt()
+      // The window stays up with every agent already stopped: say why at once.
+      // (If the box cannot be shown, the hold still ends by itself, just without it.)
+      let userQuit: Promise<'user'> = never()
+      try {
+        userQuit = pressed(this.d.ui.quitHold(box.signal), box.signal, 'user' as const)
+      } catch (e) {
+        this.log(`quit: could not show the hold box (${errText(e)})`)
+      }
+      const sessionEnd = new Promise<'end'>((resolve) => { this.endHold = () => resolve('end') })
       const feed = await Promise.race([this.fetchFeed(this.t.quitCheckMs), userQuit, sessionEnd])
       box.abort()
       if (feed === 'end' || this.exited) return
@@ -587,7 +607,7 @@ export class UpdateFlow {
     const u = this.d.updater
     // Never let electron-updater remove the running AppImage without a replacement:
     // its doInstall() unlinks $APPIMAGE before moving the pending file in.
-    const pending = u.installerPath
+    const pending = pendingFileOf(u)
     if (pending !== undefined && (pending === null || !(this.d.fileExists ?? (() => true))(pending))) {
       this.log(`not installing ${version}: the downloaded file is gone (${pending ?? 'none'})`)
       this.downloaded = null
@@ -651,7 +671,13 @@ export class UpdateFlow {
     const ac = new AbortController()
     const p = { version, ac }
     this.prompt = p
-    this.d.ui.ready(version, ac.signal, this.mode).then(
+    let box: Promise<'restart' | 'later'>
+    try { box = this.d.ui.ready(version, ac.signal, this.mode) } catch (e) {
+      this.prompt = null
+      this.log(`could not show the ready box: ${errText(e)}`)
+      return
+    }
+    box.then(
       (choice) => {
         if (this.prompt === p) this.prompt = null
         if (ac.signal.aborted) return
@@ -674,7 +700,13 @@ export class UpdateFlow {
     const ac = new AbortController()
     const p = { version, ac }
     this.prompt = p
-    this.d.ui.available(version, ac.signal).then(
+    let box: Promise<'download' | 'later'>
+    try { box = this.d.ui.available(version, ac.signal) } catch (e) {
+      this.prompt = null
+      this.log(`could not show the download box: ${errText(e)}`)
+      return
+    }
+    box.then(
       (choice) => {
         if (this.prompt === p) this.prompt = null
         if (!ac.signal.aborted && choice === 'download') this.d.ui.openDownload(version)
