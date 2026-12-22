@@ -45,6 +45,8 @@ export type IconName =
   | 'star-fill'  // pin/favourite — PINNED (solid accent)
   | 'disk'       // hard drive (disk usage / free space)
   | 'spinner'    // open arc — pair with the .ad-spin class for a loading spinner
+  | 'monitor'    // a screen on a stand (the agent's workspace panel)
+  | 'arrow-up'   // send a message
 
 type Kind = 'stroke' | 'fill'
 
@@ -212,6 +214,16 @@ const G: Record<IconName, Glyph> = {
   spinner: {
     vb: '0 0 14 14', kind: 'stroke', sw: 1.5,
     body: <path d="M7 1.8A5.2 5.2 0 1 1 1.8 7" />
+  },
+  // A screen on a stand — toggles the agent's workspace panel (Modern skin).
+  monitor: {
+    vb: '0 0 16 16', kind: 'stroke', sw: 1.3,
+    body: <><rect x="1.5" y="2.5" width="13" height="8.5" rx="1.6" /><path d="M5.5 13.5h5M8 11v2.5" /></>
+  },
+  // Up arrow — the round send button in a chat composer.
+  'arrow-up': {
+    vb: '0 0 14 14', kind: 'stroke', sw: 1.6,
+    body: <path d="M7 11.5v-9M3.2 6.2 7 2.5l3.8 3.7" />
   },
   // Five-point star — pin/favourite, PINNED (solid, tinted by currentColor).
   'star-fill': {

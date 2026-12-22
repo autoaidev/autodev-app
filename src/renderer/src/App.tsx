@@ -3,6 +3,8 @@ import { AppShell, ErrorBoundary, CommandPalette, type Command } from '@renderer
 import { CliStatusProvider } from '@renderer/services/cliStatus'
 import { AdvancedModeProvider } from '@renderer/services/advancedMode'
 import { ThemeProvider } from '@renderer/services/theme'
+import { SkinProvider, useSkin } from '@renderer/services/skin'
+import { ModernSidebar } from '@renderer/components/modern/ModernSidebar'
 import { AgentsView } from '@renderer/views/AgentsView'
 import { OfficeView } from '@renderer/views/OfficeView'
 import { SessionsView } from '@renderer/views/SessionsView'
@@ -63,8 +65,27 @@ import { LAYER_CHANGE_EVENT } from './lib/visibility'
  *  • toast(msg,err)  → global toast (onToast = setToast)
  *  • stopAll         → fanned out to the mounted OfficeView, which kills its
  *                      Operate PTYs via termRegistry.stopAll (App wires no handler)
+ *
+ * ── Skins (services/skin) ────────────────────────────────────────────────────
+ * Classic is this shell as described above. The Modern skin adds ONE element: a
+ * left <ModernSidebar> (agent list + the other destinations) beside the keep-alive
+ * layers, and AppShell drops its top nav bar for a slim page header. The layers
+ * themselves are the same elements in both skins, so switching skin never remounts
+ * a view (no PTY is lost) — it is a restyle plus one sibling.
  */
 export default function App(): JSX.Element {
+  return (
+    <ThemeProvider>
+      <SkinProvider>
+        <AppBody />
+      </SkinProvider>
+    </ThemeProvider>
+  )
+}
+
+function AppBody(): JSX.Element {
+  const { skin, loaded: skinLoaded } = useSkin()
+  const modern = skin === 'modern'
   const [nav, setNav] = useState<NavId>('office')
   // Lazy-mount + keep-alive: a view is added on first visit and never removed, so
   // a mounted PTY survives every later tab switch (we only toggle `display`).
@@ -88,6 +109,16 @@ export default function App(): JSX.Element {
     setNav(id)
     setOpened((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
   }, [])
+
+  // Modern is chat-first: when the app STARTS in that skin it lands on the agent
+  // conversations instead of the Office. Decided once, when the saved skin is known
+  // — switching skin later (in Settings) never moves the user.
+  const [landed, setLanded] = useState(false)
+  useEffect(() => {
+    if (!skinLoaded || landed) return
+    setLanded(true)
+    if (modern) go('agents')
+  }, [skinLoaded, landed, modern, go])
 
   // The ⌘K command surface — nav destinations + primary actions, runnable from any
   // screen. Wired through the same `go` router + Make-app funnel the nav uses.
@@ -199,7 +230,6 @@ export default function App(): JSX.Element {
   )
 
   return (
-    <ThemeProvider>
     <CliStatusProvider>
     <AdvancedModeProvider>
     <AppActionsProvider
@@ -218,13 +248,25 @@ export default function App(): JSX.Element {
       style={{
         height: '100vh',
         display: 'flex',
-        flexDirection: 'column',
+        flexDirection: modern ? 'row' : 'column',
         minHeight: 0,
-        // Containing block for the absolutely-stacked Office layer.
-        position: 'relative',
         background: 'var(--bg-0)'
       }}
     >
+      {/* Modern skin only: the agent list + navigation column. Always the first
+          child slot, so toggling it never shifts (remounts) the layers below. */}
+      {modern && <ModernSidebar activeNav={nav} onNav={go} />}
+      <div
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          // Containing block for the absolutely-stacked Office layer.
+          position: 'relative'
+        }}
+      >
       {/* Each keep-alive layer gets its OWN ErrorBoundary so a render throw in one
           view shows a local fallback card while SIBLING layers stay mounted and
           their live PTYs keep running — the whole point of the keep-alive design.
@@ -277,6 +319,8 @@ export default function App(): JSX.Element {
         </div>
       )}
 
+      </div>
+
       {toast && <Toast msg={toast.msg} err={toast.err} />}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       <HelpPanel open={helpOpen} onClose={() => setHelpOpen(false)} />
@@ -284,7 +328,6 @@ export default function App(): JSX.Element {
     </AppActionsProvider>
     </AdvancedModeProvider>
     </CliStatusProvider>
-    </ThemeProvider>
   )
 }
 

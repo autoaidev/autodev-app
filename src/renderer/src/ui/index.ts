@@ -6,6 +6,9 @@
  * consume ONLY the CSS custom properties in theme.css — no hardcoded colours.
  */
 import './theme.css'
+// Skins layer over the tokens above. Each is inert unless <html> carries its
+// data-skin value (services/skin), so Classic is exactly theme.css.
+import './skins/modern.css'
 
 export { Icon } from './Icon'
 export type { IconName, IconProps } from './Icon'

@@ -125,7 +125,7 @@ export function AgentAvatar({
     width: size,
     height: size,
     flex: 'none',
-    borderRadius: 'var(--r-chip)',
+    borderRadius: 'var(--r-avatar)',
     border,
     boxShadow: ringShadow,
     opacity: dim ? 0.68 : 1,
@@ -177,7 +177,7 @@ export function AgentAvatar({
             style={{
               position: 'absolute',
               inset: 0,
-              borderRadius: 'var(--r-chip)',
+              borderRadius: 'var(--r-avatar)',
               boxShadow: ringShadow,
               pointerEvents: 'none'
             }}

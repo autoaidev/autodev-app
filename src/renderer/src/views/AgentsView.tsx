@@ -4,7 +4,7 @@ import { AgentRail, AgentAction, BulkAction } from '@renderer/components/agent/A
 import { AgentDetail, DetailTab } from '@renderer/components/agent/AgentDetail'
 import { Inspector } from '@renderer/components/agent/Inspector'
 import { useAgentTasks } from '@renderer/components/agent/useAgentTasks'
-import { AgentState, needsUserAttention } from '@renderer/services/model'
+import { AgentState, needsUserAttention, agentHeadline } from '@renderer/services/model'
 import { useAgents, getAgents, actions, refreshAgents } from '@renderer/services/agentStore'
 import { appendAgentLog, deleteAgentLog, pruneAgentLogs } from '@renderer/services/logBuffer'
 import { AgentConfigModal } from '@renderer/modals/AgentConfigModal'
@@ -16,6 +16,8 @@ import { useAppActions } from '@renderer/services/appActions'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { onPathRemap } from '@renderer/services/pathRemap'
 import { remapPath } from '@renderer/lib/workspace'
+import { useSkin } from '@renderer/services/skin'
+import { setSelectedAgentPath, onNewAgentRequest } from '@renderer/services/agentSelection'
 
 /**
  * AgentsView — screen 2a. Three columns: the AgentRail (262), the AgentDetail
@@ -57,6 +59,35 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
   }), [])
   const [detailTab, setDetailTab] = React.useState<DetailTab>('activity')
 
+  // ── Modern skin ────────────────────────────────────────────────────────────
+  // The agent list moves to the app-level sidebar (components/modern), so this
+  // view shows the conversation full-width with the Inspector as an optional right
+  // panel. The selection stays owned here; it is mirrored to agentSelection so the
+  // sidebar can highlight the open row.
+  const modern = useSkin().skin === 'modern'
+  const modernRef = React.useRef(modern)
+  modernRef.current = modern
+  const [panelOpen, setPanelOpen] = React.useState<boolean>(() => {
+    try { return window.localStorage.getItem('autodev.modern.panel') === '1' } catch { return false }
+  })
+  const togglePanel = React.useCallback(() => {
+    setPanelOpen((v) => {
+      try { window.localStorage.setItem('autodev.modern.panel', v ? '0' : '1') } catch { /* not persisted */ }
+      return !v
+    })
+  }, [])
+  React.useEffect(() => { setSelectedAgentPath(selected) }, [selected])
+  // Chat-first: the first agent Modern shows opens on its conversation when it has
+  // one (an office character). Once — after that the tab is the user's choice.
+  const modernTabbed = React.useRef(false)
+  React.useEffect(() => {
+    if (!modern || modernTabbed.current || !selected) return
+    const a = getAgents().find((x) => x.path === selected)
+    if (!a) return
+    modernTabbed.current = true
+    if (a.officeAgentId || a.officeAgentSlug) setDetailTab('chat')
+  }, [modern, selected])
+
   const [configPath, setConfigPath] = React.useState<string | null>(null)
   // Bumped whenever the Setup modal closes so the Inspector's inline Setup rows
   // re-read the persisted config after a modal Save (see Inspector `configRev`).
@@ -70,6 +101,12 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
   // When "Spawn new agent" is invoked from a folder group header, the new-agent
   // modal opens pre-scoped to that folder (a workspace path seeded inside it).
   const [newAgentFolder, setNewAgentFolder] = React.useState<string | undefined>(undefined)
+  // The Modern sidebar's "+" asks for the same single-agent dialog as the rail's
+  // "New agent" footer button.
+  React.useEffect(() => onNewAgentRequest(() => {
+    setNewAgentFolder(undefined)
+    setNewAgentOpen(true)
+  }), [])
   const [mcpPath, setMcpPath] = React.useState<string | null>(null)
   const [menu, setMenu] = React.useState<{ x: number; y: number; agent: AgentState } | null>(null)
   // Bulk "Add task" prompt: the checked agents captured at open + the one task
@@ -113,7 +150,11 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
           list.find((a) => a.officeSlug === d.officeSlug && bySlug(a)) ?? list.find(bySlug)
       if (match) {
         setSelected(match.path)
-        setDetailTab('chat')
+        // Modern opens an agent from its sidebar: land on the conversation when the
+        // agent has one (an office character), else on its activity — never on the
+        // "not connected to an office" empty state.
+        const hasChat = !!(match.officeAgentId || match.officeAgentSlug)
+        setDetailTab(modernRef.current && !hasChat ? 'activity' : 'chat')
       } else if (d.path) {
         // A concrete workspace path that isn't in the fleet yet — e.g. it was just
         // registered (Sessions' "Open as agent") and the store's reload is still in
@@ -362,10 +403,12 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
       onNavChange={(id) => appActions.navigate(id as NavId)}
       running={running}
       needsYou={needsYou}
+      bare
       style={{ height: '100vh' }}
     >
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <AgentRail
+        {/* Classic: the agent rail. Modern lists the agents in the app sidebar. */}
+        {!modern && <AgentRail
           agents={agents}
           selectedPath={selected}
           onSelect={setSelected}
@@ -381,7 +424,7 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
           onBulk={(action) => void onBulk(action)}
           onRunFolder={onRunFolder}
           onSpawnInFolder={onSpawnInFolder}
-        />
+        />}
 
         {/* Center column. AgentDetail stays mounted against displayAgent so its
             live terminal PTYs survive a deselect or a transient empty poll; the
@@ -400,6 +443,8 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
               onOpenFolder={() => window.api.openPath(displayAgent.path)}
               onAddTask={(text) => void addTask(displayAgent.path, text)}
               onMenu={openMenu}
+              panelOpen={panelOpen}
+              onTogglePanel={togglePanel}
             />
           )}
           {!current && (
@@ -462,9 +507,11 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
           )}
         </div>
 
-        {current && (
+        {current && (!modern || panelOpen) && (
           <Inspector
             key={current.path}
+            title={modern ? `${agentHeadline(current)}’s workspace` : undefined}
+            onClose={modern ? togglePanel : undefined}
             agent={current}
             todo={todo}
             configRev={configRev}

@@ -1,6 +1,6 @@
 import React from 'react'
 import { memoRow } from '@renderer/lib/stableMemo'
-import { Button, StatusDot, StatusPill, Chip, Pill, Icon } from '@renderer/ui'
+import { Button, IconButton, StatusDot, StatusPill, Chip, Pill, Icon } from '@renderer/ui'
 import type { StatusVariant } from '@renderer/ui'
 import { AgentState, providerShort } from './AgentRow'
 import { attentionSummary } from '@renderer/services/model'
@@ -574,9 +574,13 @@ export interface InspectorProps {
   onEditMcp: () => void
   /** jump the center pane to the Terminal tab (Watch live) */
   onWatch: () => void
+  /** Cap title. Defaults to "Inspector"; the Modern skin names the agent. */
+  title?: string
+  /** When given, the cap gets a close button (the Modern skin's optional panel). */
+  onClose?: () => void
 }
 
-function InspectorView({ agent, todo, configRev, onEditSetup, onEditMcp, onWatch }: InspectorProps): React.JSX.Element {
+function InspectorView({ agent, todo, configRev, onEditSetup, onEditMcp, onWatch, title, onClose }: InspectorProps): React.JSX.Element {
   // The SESSION card (Watch live, Open trace, All sessions) is shown in Basic too now,
   // so a restarted agent's PERSISTED prior transcript stays reachable (#5).
   return (
@@ -614,14 +618,26 @@ function InspectorView({ agent, todo, configRev, onEditSetup, onEditMcp, onWatch
       >
         <span
           style={{
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
             fontSize: 'var(--fs-panel-title)',
             fontWeight: 'var(--fw-selected)',
             color: 'var(--tx-hi)',
             letterSpacing: 'var(--ls-tight)'
           }}
         >
-          Inspector
+          {title ?? 'Inspector'}
         </span>
+        {onClose && (
+          <IconButton
+            label="Close panel"
+            icon="close"
+            onClick={onClose}
+            style={{ marginLeft: 'auto', background: 'transparent', borderColor: 'transparent' }}
+          />
+        )}
       </div>
       <TodoSection agent={agent} todo={todo} />
       {/* Session affordance is shown in BASIC too (was Advanced-only): after a Restart

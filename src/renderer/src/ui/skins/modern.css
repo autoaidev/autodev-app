@@ -1,0 +1,350 @@
+/*
+ * MODERN SKIN — a calm, rounded, near-black, chat-first look.
+ *
+ * A skin is a second token layer over ui/theme.css. Nothing here matches unless
+ * <html> carries data-skin="modern" (services/skin), so the Classic skin — the app
+ * as it has always looked — is untouched by this file.
+ *
+ * Three blocks:
+ *   1. shape     — radii, sizes, spacing: the same in dark and light.
+ *   2. dark      — the neutral near-black palette (default).
+ *   3. light     — the same design language on white.
+ * Each palette block repeats the selector weight of `:root[data-theme='light']`
+ * plus one attribute, so it wins over theme.css whatever the load order.
+ *
+ * Skin-scoped component rules (chat bubbles, composer, tabs) follow the tokens.
+ * The Modern-only structure (sidebar, chat header) lives in
+ * components/modern/modern.css.
+ */
+
+/* ── 1. shape ─────────────────────────────────────────────────────────────── */
+:root[data-skin='modern'] {
+  --r-card-lg: 22px;
+  --r-modal: 22px;
+  --r-screen: 16px;
+  --r-card: 16px;
+  --r-input: 12px;
+  --r-button: 10px;
+  --r-chip: 8px;
+  --r-tiny: 6px;
+  --r-checkbox: 5px;
+  --r-bar: 999px;
+  --r-avatar: 50%;
+
+  --h-navbar: 56px;
+  --h-subtab: 42px;
+  --h-menu-item: 34px;
+  --w-inspector: 320px;
+  --pad-x: 22px;
+  --pad-panel: 20px 22px;
+
+  /* Modern-only tokens (read by components/modern/modern.css). */
+  --md-side-w: 292px;
+  --md-bubble-r: 20px;
+  --md-row-r: 14px;
+}
+
+/* ── 2. dark (default) ────────────────────────────────────────────────────── */
+:root[data-skin='modern']:not([data-theme='light']) {
+  --surface-stage: #121213;
+  --surface-stage-2: #19191b;
+  --surface-chrome: #0b0b0c;
+  --surface-card: #1c1c1e;
+  --surface-float: #222225;
+
+  --hl-top: inset 0 1px 0 rgba(255, 255, 255, .03);
+  --hl-top-strong: inset 0 1px 0 rgba(255, 255, 255, .05);
+  --depth-chrome: none;
+  --depth-card: 0 1px 2px rgba(0, 0, 0, .3);
+  --depth-float: 0 18px 48px rgba(0, 0, 0, .55);
+
+  /* flat surfaces: no vignettes, no lit top edges */
+  --grad-stage: var(--surface-stage);
+  --grad-chrome: var(--surface-chrome);
+  --grad-card: var(--surface-card);
+  --grad-topbar: var(--surface-stage);
+
+  /* The accent is monochrome: a near-white ink. Primary buttons become light
+   * pills with dark ink, like the round send button of a chat app. */
+  --accent: #f4f4f5;
+  --accent-2: #d9d9de;
+  --accent-ink: #ffffff;
+  --accent-ink2: #18181b;
+  --accent-tint: rgba(255, 255, 255, .08);
+  --grad-cta: #f4f4f5;
+  --grad-cta-hover: #ffffff;
+  --depth-cta: 0 1px 2px rgba(0, 0, 0, .4);
+
+  /* identity avatars — saturated, friendly blobs with dark ink */
+  --id-1-bg: #4f8ff7; --id-1-fg: #06204a;
+  --id-2-bg: #a06cf2; --id-2-fg: #220a4a;
+  --id-3-bg: #3ecfb2; --id-3-fg: #05302a;
+  --id-4-bg: #f2703d; --id-4-fg: #3d1203;
+  --id-5-bg: #f5a93b; --id-5-fg: #3a2203;
+  --id-6-bg: #ec6fb4; --id-6-fg: #40082a;
+  --id-7-bg: #55c873; --id-7-fg: #07300f;
+  --id-8-bg: #7477f6; --id-8-fg: #0e0f4a;
+
+  --bg-section-band: #161618;
+  --bg-hover: rgba(255, 255, 255, .05);
+  --bg-selected: rgba(255, 255, 255, .08);
+  --bg-sel-header: rgba(255, 255, 255, .06);
+  --bg-accent-soft: rgba(255, 255, 255, .08);
+  --bg-detail-cap: var(--surface-stage);
+  --bg-pane-cap: var(--surface-chrome);
+  --bg-input: var(--surface-stage-2);
+
+  --bd-seam: #1f1f22;
+  --bd-strong: #303034;
+  --bd-1: #27272a;
+  --bd-field: #3f3f46;
+  --bd-nav: #1f1f22;
+  --bd-card: #29292d;
+  --bd-2: #1e1e21;
+  --bd-row: #1c1c1f;
+  --bd-accent: #46464d;
+  --bd-panel-sel: #46464d;
+  --bd-idle-box: #52525b;
+  --bd-icon-btn: #2c2c30;
+  --bd-track: #37373d;
+
+  --tx-hi: #fafafa;
+  --tx-1: #e4e4e7;
+  --tx-2: #d4d4d8;
+  --tx-3: #a8a8b1;
+  --tx-4: #a1a1aa;
+  --tx-5: #9c9ca5;
+  --tx-dim: #93939d;
+  --tx-faint: #8e8e98;
+  --tx-ghost: #84848e;
+  --tx-gutter: #7b7b85;
+  --tx-onaccent: #111113;
+  --tx-section: #93939d;
+
+  --st-idle: #3f3f46;
+  --st-track: #303034;
+  --st-track-bg: #232326;
+  --st-neutral-ink: #a1a1aa; --st-neutral-tint: #1c1c1e;
+
+  --role-blue-av-bg: #232326;
+  --role-violet-av-bg: #2a2733;
+
+  --shadow-menu: 0 16px 40px rgba(0, 0, 0, .55);
+  --shadow-modal: 0 28px 72px rgba(0, 0, 0, .7);
+  --shadow-lift: 0 16px 48px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .35);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, .18);
+  --scrim: rgba(0, 0, 0, .68);
+
+  /* chat (Modern-only tokens) */
+  --md-bubble: #1f1f21;
+  --md-bubble-own: #ececee;
+  --md-bubble-own-ink: #131314;
+  --md-row-sel: #1b1b1d;
+}
+
+/* ── 3. light ─────────────────────────────────────────────────────────────── */
+:root[data-skin='modern'][data-theme='light'] {
+  --surface-stage: #ffffff;
+  --surface-stage-2: #f4f4f5;
+  --surface-chrome: #f7f7f8;
+  --surface-card: #ffffff;
+  --surface-float: #ffffff;
+
+  --hl-top: none;
+  --hl-top-strong: none;
+  --depth-chrome: none;
+  --depth-card: 0 1px 2px rgba(24, 24, 27, .05);
+  --depth-float: 0 14px 36px rgba(24, 24, 27, .14);
+
+  --grad-stage: var(--surface-stage);
+  --grad-chrome: var(--surface-chrome);
+  --grad-card: var(--surface-card);
+  --grad-topbar: var(--surface-stage);
+
+  --accent: #18181b;
+  --accent-2: #3f3f46;
+  --accent-ink: #09090b;
+  --accent-ink2: #fafafa;
+  --accent-tint: rgba(24, 24, 27, .07);
+  --grad-cta: #18181b;
+  --grad-cta-hover: #000000;
+  --depth-cta: 0 1px 2px rgba(24, 24, 27, .2);
+
+  --id-1-bg: #4f8ff7; --id-1-fg: #06204a;
+  --id-2-bg: #a06cf2; --id-2-fg: #220a4a;
+  --id-3-bg: #3ecfb2; --id-3-fg: #05302a;
+  --id-4-bg: #f2703d; --id-4-fg: #3d1203;
+  --id-5-bg: #f5a93b; --id-5-fg: #3a2203;
+  --id-6-bg: #ec6fb4; --id-6-fg: #40082a;
+  --id-7-bg: #55c873; --id-7-fg: #07300f;
+  --id-8-bg: #7477f6; --id-8-fg: #0e0f4a;
+
+  --bg-section-band: #f4f4f5;
+  --bg-hover: rgba(24, 24, 27, .045);
+  --bg-selected: rgba(24, 24, 27, .07);
+  --bg-sel-header: rgba(24, 24, 27, .05);
+  --bg-accent-soft: rgba(24, 24, 27, .07);
+  --bg-detail-cap: var(--surface-stage);
+  --bg-pane-cap: var(--surface-chrome);
+  --bg-input: var(--surface-stage-2);
+
+  --bd-seam: #e7e7ea;
+  --bd-strong: #d4d4d8;
+  --bd-1: #e4e4e7;
+  --bd-field: #b9b9c0;
+  --bd-nav: #e7e7ea;
+  --bd-card: #e4e4e7;
+  --bd-2: #efeff1;
+  --bd-row: #efeff1;
+  --bd-accent: #b9b9c0;
+  --bd-panel-sel: #a1a1aa;
+  --bd-idle-box: #b9b9c0;
+  --bd-icon-btn: #dcdce0;
+  --bd-track: #d4d4d8;
+
+  --tx-hi: #09090b;
+  --tx-1: #18181b;
+  --tx-2: #27272a;
+  --tx-3: #52525b;
+  --tx-4: #5b5b64;
+  --tx-5: #5f5f68;
+  --tx-dim: #63636c;
+  --tx-faint: #6b6b74;
+  --tx-ghost: #777780;
+  --tx-gutter: #85858e;
+  --tx-onaccent: #ffffff;
+  --tx-section: #6b6b74;
+
+  --st-idle: #b9b9c0;
+  --st-track: #e4e4e7;
+  --st-track-bg: #efeff1;
+  --st-neutral-ink: #5f5f68; --st-neutral-tint: #f4f4f5;
+
+  --role-blue-av-bg: #ececee;
+  --role-violet-av-bg: #ece6fb;
+
+  --shadow-menu: 0 12px 32px rgba(24, 24, 27, .14);
+  --shadow-modal: 0 24px 60px rgba(24, 24, 27, .22);
+  --shadow-lift: 0 12px 40px rgba(24, 24, 27, .16), 0 1px 4px rgba(24, 24, 27, .08);
+  --shadow-card: 0 2px 8px rgba(24, 24, 27, .06);
+  --scrim: rgba(24, 24, 27, .32);
+
+  --md-bubble: #f1f1f3;
+  --md-bubble-own: #18181b;
+  --md-bubble-own-ink: #fafafa;
+  --md-row-sel: #ececee;
+}
+
+/* ── skin-scoped component rules ──────────────────────────────────────────── */
+
+/* Thin, quiet scrollbars. */
+:root[data-skin='modern'] ::-webkit-scrollbar { width: 10px; height: 10px; }
+:root[data-skin='modern'] ::-webkit-scrollbar-track { background: transparent; }
+:root[data-skin='modern'] ::-webkit-scrollbar-thumb {
+  background: var(--bd-strong);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+:root[data-skin='modern'] ::-webkit-scrollbar-thumb:hover { background-color: var(--bd-field); }
+
+/* The focus ring is the one place a monochrome accent would vanish on a light
+ * button, so it keeps a visible blue in both palettes. */
+:root[data-skin='modern'] :focus-visible { outline-color: #5b8dff; }
+
+/* ---- agent chat (ChatTab): soft bubbles, no avatars, a pill composer ---- */
+:root[data-skin='modern'] .dv-chat { background: var(--surface-stage); }
+:root[data-skin='modern'] .dv-chat__feed {
+  padding: 22px max(24px, calc((100% - 860px) / 2));
+  gap: 10px;
+}
+:root[data-skin='modern'] .dv-chat__row { max-width: 78%; }
+:root[data-skin='modern'] .dv-chat__avatar { display: none; }
+:root[data-skin='modern'] .dv-chat__bubble,
+:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__bubble {
+  border: none;
+  border-radius: var(--md-bubble-r);
+  padding: 11px 16px;
+}
+:root[data-skin='modern'] .dv-chat__bubble { background: var(--md-bubble); }
+:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__bubble { background: var(--md-bubble-own); }
+:root[data-skin='modern'] .dv-chat__text,
+:root[data-skin='modern'] .dv-chat__bubble .dv-md {
+  font-size: 14px !important;
+  line-height: 1.5 !important;
+  color: var(--tx-1) !important;
+}
+:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__text { color: var(--md-bubble-own-ink) !important; }
+/* Who is speaking is already clear from the side and the fill; only an agent-to-
+ * agent message keeps its author line. The time stays, small and quiet. */
+:root[data-skin='modern'] .dv-chat__author:not(.au-a2a) { display: none; }
+:root[data-skin='modern'] .dv-chat__author.au-a2a { color: var(--role-violet); }
+:root[data-skin='modern'] .dv-chat__bmeta { margin-bottom: 2px; }
+:root[data-skin='modern'] .dv-chat__bmeta time { font-family: var(--font-sans); color: var(--tx-ghost); }
+:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__bmeta time { color: var(--md-bubble-own-ink); opacity: .55; }
+:root[data-skin='modern'] .dv-chat__marker span,
+:root[data-skin='modern'] .dv-chat__marker time {
+  font-family: var(--font-sans);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-desc);
+  color: var(--tx-dim);
+}
+:root[data-skin='modern'] .dv-chat__marker::before,
+:root[data-skin='modern'] .dv-chat__marker::after { background: transparent; }
+:root[data-skin='modern'] .dv-chat__slash { padding: 6px max(24px, calc((100% - 860px) / 2)) 0; }
+:root[data-skin='modern'] .dv-chat__chip { font-family: var(--font-sans); padding: 4px 11px; }
+:root[data-skin='modern'] .dv-chat__composer,
+:root[data-skin='modern'] .ad-composer {
+  align-items: center !important;
+  border-radius: 999px !important;
+  background: var(--surface-stage) !important;
+  border: 1px solid var(--bd-1) !important;
+  padding: 7px 8px 7px 10px !important;
+  min-height: 52px;
+  box-sizing: border-box;
+}
+:root[data-skin='modern'] .dv-chat__composer {
+  margin: 10px max(24px, calc((100% - 860px) / 2)) 18px;
+}
+:root[data-skin='modern'] .dv-chat__composer:focus-within,
+:root[data-skin='modern'] .ad-composer:focus-within { border-color: var(--bd-field) !important; }
+:root[data-skin='modern'] .dv-chat__composer textarea,
+:root[data-skin='modern'] .ad-composer input { font-size: 14px !important; }
+/* The attach control becomes the round "+" of a chat composer. */
+:root[data-skin='modern'] .dv-chat__composer > div > button,
+:root[data-skin='modern'] .ad-composer > div > button {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 50% !important;
+  background: var(--surface-stage-2) !important;
+  border-color: transparent !important;
+}
+:root[data-skin='modern'] .md-send {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--grad-cta);
+  color: var(--tx-onaccent);
+  cursor: pointer;
+  transition: opacity .12s ease, transform .08s ease;
+}
+:root[data-skin='modern'] .md-send:hover:not(:disabled) { background: var(--grad-cta-hover); }
+:root[data-skin='modern'] .md-send:active:not(:disabled) { transform: scale(.96); }
+:root[data-skin='modern'] .md-send:disabled {
+  background: var(--surface-stage-2);
+  color: var(--tx-ghost);
+  cursor: not-allowed;
+}
+
+/* ---- agent detail: the composer of the Activity tab lines up with the chat ---- */
+:root[data-skin='modern'] .ad-composer-dock {
+  border-top: none !important;
+  padding: 10px max(24px, calc((100% - 860px) / 2)) 18px !important;
+}
+:root[data-skin='modern'] .ad-detail-tabs { border-bottom-color: var(--bd-seam) !important; padding: 0 22px !important; }

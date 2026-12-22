@@ -10,6 +10,7 @@ import './ChatTab.css'
 import './markdown.css'
 import { formatHourMinute } from '@renderer/lib/dateFormat'
 import { LAYER_CHANGE_EVENT, isShown } from '@renderer/lib/visibility'
+import { useSkin } from '@renderer/services/skin'
 
 /**
  * ChatTab (redesign screen 2f — the agent detail "Chat" sub-tab).
@@ -57,6 +58,9 @@ function initials(name: string): string {
 
 export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
   const { navigate } = useAppActions()
+  // Modern skin: the composer reads "Message <agent>" and sends with a round
+  // button; the bubbles are restyled in ui/skins/modern.css. Same behaviour.
+  const modern = useSkin().skin === 'modern'
   const [agent, setAgent] = useState<AgentLite | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -365,16 +369,33 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
           value={draft}
           aria-label="Message this office agent (steers it live)"
           placeholder={
-            agent?.online
+            modern
+              ? agent?.online
+                ? `Message ${agent?.name || 'the agent'}`
+                : `Message ${agent?.name || 'the agent'} — offline, delivered when it reconnects`
+              : agent?.online
               ? `Reply to ${agent?.name || 'the agent'}…  (Enter to send · Shift+Enter for newline)`
               : 'Agent is offline — your message will be queued and delivered when it reconnects'
           }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
         />
-        <Button variant="primary" disabled={sending || (!draft.trim() && attach.items.length === 0)} onClick={() => void send()}>
-          {sending ? 'Sending…' : 'Send'}
-        </Button>
+        {modern ? (
+          <button
+            type="button"
+            className="md-send"
+            aria-label={sending ? 'Sending' : 'Send message'}
+            title="Send (Enter)"
+            disabled={sending || (!draft.trim() && attach.items.length === 0)}
+            onClick={() => void send()}
+          >
+            <Icon name={sending ? 'spinner' : 'arrow-up'} size={15} className={sending ? 'ad-spin' : undefined} />
+          </button>
+        ) : (
+          <Button variant="primary" disabled={sending || (!draft.trim() && attach.items.length === 0)} onClick={() => void send()}>
+            {sending ? 'Sending…' : 'Send'}
+          </Button>
+        )}
       </div>
     </div>
   )
