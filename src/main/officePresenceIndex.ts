@@ -21,6 +21,8 @@ export interface PresenceEntry {
   avatarUrl?: string
   color?: string
   isLeader?: boolean
+  /** The character's CURRENT name in its office (a rename does not touch the slug). */
+  name?: string
 }
 
 export interface PresenceInput {
@@ -32,6 +34,8 @@ export interface PresenceInput {
   avatarUrl?: string
   color?: string
   isLeader?: boolean
+  /** The character's CURRENT name in its office (a rename does not touch the slug). */
+  name?: string
 }
 
 const k = (s: unknown): string => String(s ?? '').trim().toLowerCase()
@@ -43,7 +47,8 @@ export function buildPresenceIndex(entries: readonly PresenceInput[]): Map<strin
     const v: PresenceEntry = {
       online: !!e.online, status: e.status, officeSlug: e.officeSlug,
       agentId: e.id === undefined || e.id === null || e.id === '' ? undefined : String(e.id),
-      avatarUrl: e.avatarUrl, color: e.color, isLeader: e.isLeader === true
+      avatarUrl: e.avatarUrl, color: e.color, isLeader: e.isLeader === true,
+      name: typeof e.name === 'string' && e.name.trim() ? e.name.trim() : undefined
     }
     if (v.agentId) idx.set(`id:${k(v.agentId)}`, v)
     const slug = k(e.slug)

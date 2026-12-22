@@ -4,6 +4,7 @@ import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycl
 import { useDiskUsage, DiskUsagePopover } from '@renderer/components/DiskUsageButton'
 import type { DiskUsageResult } from '@renderer/lib/workspace'
 import { characterMenu, type CharacterMenuActions } from './characterMenu'
+import { showsSignIn } from './agentTableModel'
 import { existingSessionLabel, type OwnSession } from './ownSession'
 import type { OfficeAgent } from './officeTypes'
 import './office.css'
@@ -320,5 +321,89 @@ export function SignInButton({ name, onSignIn, compact = false }: { name: string
     >
       <span aria-hidden="true">🔑</span> {compact ? 'Sign in' : 'grok — sign in'}
     </button>
+  )
+}
+
+/** The live state the action controls read — the agents table's row info has it. */
+export interface CharacterActionState {
+  running: boolean
+  busy: boolean
+  elsewhere: boolean
+  pinned: boolean
+  sessionOpen: boolean
+  needsAuth: boolean
+  authProvider?: string
+}
+
+/**
+ * CharacterActionBar — one character's whole action cluster in a row: sign-in (when
+ * its loop waits for it), the primary action (Connect / Operate / Stop + Restart /
+ * Watch), the pin star and the ⋯ menu. It is the card's and the table row's controls
+ * laid out for a header, built from the SAME three components and the SAME handlers
+ * object (OfficeView's characterHandlers), so the Chat view manages a character
+ * exactly like the Cards and Table views do.
+ */
+export function CharacterActionBar({
+  agent,
+  state,
+  handlers,
+  advanced,
+  onWatch
+}: {
+  agent: OfficeAgent
+  state: CharacterActionState
+  handlers: CharacterHandlers
+  advanced: boolean
+  /** "Watch" for a character that is not managed here (focuses its stream). */
+  onWatch: () => void
+}): React.JSX.Element {
+  const signIn = showsSignIn(state.needsAuth, state.authProvider, agent.provider, !!handlers.onSignIn)
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+      {signIn && handlers.onSignIn && <SignInButton compact name={agent.name} onSignIn={handlers.onSignIn} />}
+      <CharacterPrimaryAction
+        name={agent.name}
+        connected={agent.online}
+        running={state.running}
+        elsewhere={state.elsewhere}
+        busy={state.busy}
+        advanced={advanced}
+        onOperate={handlers.onOperate}
+        onStop={handlers.onStop}
+        onRestart={handlers.onRestart}
+        onWatch={onWatch}
+        ownSession={agent.ownSession}
+        cloud={!!agent.cloud}
+        sessionOpen={state.sessionOpen}
+        onOpenSession={handlers.onOpenSession}
+        compact
+      />
+      {handlers.onTogglePin && (
+        <IconButton
+          label={state.pinned ? `Unpin ${agent.name}` : `Pin ${agent.name} to the top`}
+          aria-pressed={state.pinned}
+          size={ACTION_ICON_SIZE}
+          onClick={stopThen(handlers.onTogglePin)}
+          style={{ background: 'transparent', borderColor: 'transparent' }}
+        >
+          <Icon name={state.pinned ? 'star-fill' : 'star'} size={ACTION_GLYPH_SIZE} color={state.pinned ? 'var(--accent)' : 'var(--tx-3)'} />
+        </IconButton>
+      )}
+      <CharacterMoreMenu
+        agent={agent}
+        pinned={state.pinned}
+        onTogglePin={handlers.onTogglePin}
+        onSettings={handlers.onSettings}
+        onOpenEvents={handlers.onOpenEvents}
+        onOpenFolder={handlers.onOpenFolder}
+        onDiskUsage={handlers.onDiskUsage}
+        onResolveDir={handlers.onResolveDir}
+        onMakeLeader={handlers.onMakeLeader}
+        onRemoveLeader={handlers.onRemoveLeader}
+        onStartSeparate={handlers.onStartSeparate}
+        onRename={handlers.onRename}
+        onDelete={handlers.onDelete}
+      />
+    </div>
   )
 }

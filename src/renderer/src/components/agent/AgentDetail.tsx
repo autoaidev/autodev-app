@@ -693,7 +693,7 @@ function AgentDetailView({
                     submit()
                   }
                 }}
-                placeholder={modern ? `Add a task for ${agentHeadline(agent)}` : 'Add a task for this agent (or / for commands)'}
+                placeholder={modern ? `Add a task for ${agentHeadline(agent)}` : 'Add a task for this agent'}
                 title="Each task is appended to this agent's TODO.md; the loop works through them in order"
                 style={{
                   flex: 1,

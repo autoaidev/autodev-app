@@ -13,7 +13,6 @@ import {
   agentHeadline,
   attentionSummary,
   isAttention,
-  needsUserAttention,
   rowMeta,
   stateLabelForAgent,
   stripTaskHash
@@ -46,17 +45,6 @@ export function rowStatus(a: AgentState): string {
 
 export function rowTitle(a: AgentState): string {
   return attentionSummary(a) ?? `${agentHeadline(a)} — ${stateLabelForAgent(a)}`
-}
-
-/** Order: agents that need you are pinned on top; everyone else keeps the fleet's
- *  own order. Starting or finishing work never moves a row, so the list does not
- *  shift under the cursor — only a "needs you" does, and that is the point of it. */
-export function orderRows(agents: readonly AgentState[]): AgentState[] {
-  const rank = (a: AgentState): number => (needsUserAttention(a) ? 0 : 1)
-  return agents
-    .map((a, i) => ({ a, i }))
-    .sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i)
-    .map((x) => x.a)
 }
 
 /** Case-insensitive match on the name, folder, office and provider. */

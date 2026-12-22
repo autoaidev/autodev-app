@@ -1,14 +1,13 @@
 import React from 'react'
-import { AgentAvatar, Icon, type IconName } from '@renderer/ui'
+import { Icon, MenuButton, type IconName, type ContextMenuEntry } from '@renderer/ui'
 import { ProviderOutagePill } from '@renderer/ui/ProviderOutagePill'
 import { AppVersionLabel } from '@renderer/ui/AppShell'
-import { useAgents, useAgentsLoaded, useFleetCounts } from '@renderer/services/agentStore'
-import { useSelectedAgentPath, requestNewAgent } from '@renderer/services/agentSelection'
+import { requestNewAgent } from '@renderer/services/agentSelection'
+import { requestNewOffice, setSidebarNav, setSidebarQuery, setSidebarSlot, useSidebar } from '@renderer/services/sidebarSlot'
 import { useAppActions } from '@renderer/services/appActions'
 import { useOfficeConnection } from '@renderer/services/officeService'
-import { type AgentState, agentHeadline } from '@renderer/services/model'
 import { MAIN_NAV, SETTINGS_NAV, type NavId } from '@renderer/nav'
-import { accountInitials, filterRows, orderRows, rowPreview, rowStatus, rowTitle } from './sidebarModel'
+import { accountInitials } from './sidebarModel'
 import './modern.css'
 
 /**
@@ -16,65 +15,20 @@ import './modern.css'
  * keep-alive view layers (the Classic skin has no such column; its navigation is
  * the top bar in AppShell).
  *
- * Top to bottom: a search pill and "+" (new agent), the list of agents (the same
- * fleet the Agents view and Fleet show — services/agentStore), the app's other
- * destinations, and the signed-in Pixel Office account.
- *
- * It owns no agent state. Opening an agent goes through the typed app-actions bus
- * (openAgent → App brings the Agents view forward, AgentsView selects it); the
- * highlighted row is read back from services/agentSelection.
+ * It is the app's office navigator. Top to bottom:
+ *   • search and "+" (new agent / new office / generate a team);
+ *   • the navigator itself — offices as foldable sections with their characters,
+ *     then the agents that are in no office. That part is NOT rendered here: the
+ *     Office view owns the offices, their state and every action on them, so it
+ *     renders <OfficeNavigator> into the empty slot below through a portal
+ *     (services/sidebarSlot). One owner, no copied state;
+ *   • the other screens (Fleet, Sessions, Make app);
+ *   • the signed-in Pixel Office account, Help and Settings.
  */
 
-/** Sidebar destinations: every top-nav item except Agents, which the list above
- *  already is. */
-const DESTINATIONS = MAIN_NAV.filter((n) => n.id !== 'agents')
-
-const Row = React.memo(function Row({
-  agent,
-  selected,
-  onOpen
-}: {
-  agent: AgentState
-  selected: boolean
-  onOpen: (path: string) => void
-}): React.JSX.Element {
-  const preview = rowPreview(agent)
-  const working = agent.activity === 'working'
-  return (
-    <button
-      type="button"
-      className={'md-row' + (selected ? ' is-selected' : '')}
-      aria-current={selected ? 'true' : undefined}
-      title={rowTitle(agent)}
-      onClick={() => onOpen(agent.path)}
-    >
-      <AgentAvatar
-        name={agent.name}
-        idKey={agent.path}
-        provider={agent.provider}
-        size={44}
-        ring={false}
-        avatarUrl={agent.officeAvatarUrl}
-        avatarColor={agent.officeColor}
-        online={agent.online}
-        // An offline character keeps its face, dimmed, instead of falling back to
-        // initials — the list stays recognisable whoever is connected.
-        showOffline
-        dim={!agent.running || agent.online === false}
-      />
-      <span className="md-row__body">
-        <span className="md-row__top">
-          <span className="md-row__name">{agentHeadline(agent)}</span>
-          <span className={'md-row__status' + (working ? ' is-working' : '')}>
-            {working && <span className="md-row__dot" aria-hidden />}
-            {rowStatus(agent)}
-          </span>
-        </span>
-        <span className={'md-row__preview is-' + preview.tone}>{preview.text}</span>
-      </span>
-    </button>
-  )
-})
+/** Screens listed at the bottom. Office and Agents are not here: the navigator
+ *  above opens an office, a character's conversation, or a local agent directly. */
+const DESTINATIONS = MAIN_NAV.filter((n) => n.id !== 'agents' && n.id !== 'office')
 
 export function ModernSidebar({
   activeNav,
@@ -83,72 +37,71 @@ export function ModernSidebar({
   activeNav: NavId
   onNav: (id: NavId) => void
 }): React.JSX.Element {
-  const agents = useAgents()
-  const loaded = useAgentsLoaded()
-  const selectedPath = useSelectedAgentPath()
-  const { needsYou } = useFleetCounts()
-  const { openAgent, openHelp, focusAttention } = useAppActions()
+  const { openHelp } = useAppActions()
   const conn = useOfficeConnection()
-  const [query, setQuery] = React.useState('')
+  const { query } = useSidebar()
 
-  const rows = React.useMemo(() => filterRows(orderRows(agents), query), [agents, query])
-  const open = React.useCallback((path: string) => openAgent({ path }), [openAgent])
+  // Tell the navigator which screen is showing (it decides which row is current).
+  React.useEffect(() => {
+    setSidebarNav(activeNav)
+  }, [activeNav])
+  React.useEffect(() => () => {
+    setSidebarSlot(null)
+    setSidebarQuery('')
+  }, [])
 
   const account = conn.connected && conn.email ? conn.email : ''
   const initials = accountInitials(account)
 
+  const addMenu: ContextMenuEntry[] = [
+    {
+      label: 'New agent in a folder',
+      icon: 'folder',
+      onClick: () => {
+        onNav('agents')
+        requestNewAgent()
+      }
+    },
+    ...(conn.connected
+      ? ([{ label: 'New office', icon: 'office', onClick: () => { onNav('office'); requestNewOffice() } }] as ContextMenuEntry[])
+      : []),
+    { label: 'Generate a team…', icon: 'sparkle', onClick: () => onNav('makeapp') }
+  ]
+
   return (
-    <aside className="md-side" aria-label="Agents and navigation">
+    <aside className="md-side" aria-label="Offices, agents and navigation">
       <div className="md-side__head">
         <label className="md-search">
           <Icon name="search" size={13} />
           <input
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => setSidebarQuery(e.target.value)}
             placeholder="Search"
-            aria-label="Search agents"
+            aria-label="Search offices and agents"
           />
         </label>
-        <button
-          type="button"
-          className="md-icon"
-          title="New agent"
-          aria-label="New agent"
-          onClick={() => {
-            onNav('agents')
-            requestNewAgent()
-          }}
-        >
-          <Icon name="plus" size={14} />
-        </button>
+        <MenuButton
+          label="New agent, office or team"
+          icon="plus"
+          items={addMenu}
+          size={32}
+          iconSize={14}
+          iconColor="var(--tx-2)"
+          quiet
+          minWidth={210}
+          className="md-add"
+        />
       </div>
 
-      {needsYou > 0 && (
-        <button type="button" className="md-needs" onClick={focusAttention}>
-          <span className="md-needs__dot" aria-hidden />
-          {needsYou === 1 ? '1 agent needs you' : `${needsYou} agents need you`}
-        </button>
-      )}
       <div className="md-side__pills">
         <ProviderOutagePill />
       </div>
 
-      <div className="md-list" role="list">
-        {rows.map((a) => (
-          <div key={a.path} role="listitem" className="md-list__item">
-            <Row agent={a} selected={activeNav === 'agents' && a.path === selectedPath} onOpen={open} />
-          </div>
-        ))}
-        {loaded && agents.length === 0 && (
-          <div className="md-list__empty">
-            No agents yet. Use + to add one, or Make app to generate a team.
-          </div>
-        )}
-        {agents.length > 0 && rows.length === 0 && <div className="md-list__empty">No agent matches “{query.trim()}”.</div>}
-      </div>
+      {/* The Office view renders the navigator into this element (a portal). */}
+      <div className="md-list" ref={setSidebarSlot} />
 
-      <nav className="md-nav" aria-label="Sections">
+      <nav className="md-nav" aria-label="Screens">
         {DESTINATIONS.map((n) => (
           <button
             key={n.id}

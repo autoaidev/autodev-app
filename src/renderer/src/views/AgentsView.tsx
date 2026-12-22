@@ -146,8 +146,11 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
       // office is a SOFT filter: an identity (officeAgentSlug) or folder
       // (path ends with /agentSlug) match may stand alone, so a bound-but-
       // offline agent whose officeSlug isn't populated locally still resolves.
+      // …but never across offices: a slug is unique only inside its office, so an
+      // agent KNOWN to belong to another office is not a match for this ref.
       const bySlug = (a: AgentState): boolean =>
-        !!d.agentSlug && (a.officeAgentSlug === d.agentSlug || a.path.endsWith('/' + d.agentSlug))
+        !!d.agentSlug && (a.officeAgentSlug === d.agentSlug || a.path.endsWith('/' + d.agentSlug)) &&
+        !(d.officeSlug && a.officeSlug && a.officeSlug !== d.officeSlug)
       const match = d.path
         ? list.find((a) => a.path === d.path)
         : // prefer an exact office + slug hit, else fall back to slug/folder alone

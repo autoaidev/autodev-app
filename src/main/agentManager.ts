@@ -318,6 +318,10 @@ export interface AgentState {
   officeAvatarUrl?: string
   /** The office character's identity color (e.g. '#00d4ff'), from the presence poll. */
   officeColor?: string
+  /** The bound office character's CURRENT name in its office (presence poll). The
+   *  folder and slug keep the name it was created with, so after a rename this is
+   *  the only place the real name lives. Undefined when the office is not connected. */
+  officeAgentName?: string
   /** The bound office character is its office's team leader (presence poll; undefined for
    *  local, non-office agents — they have no leader). Lists sort it first + badge it. */
   isLeader?: boolean
@@ -1081,7 +1085,8 @@ export class AgentManager extends EventEmitter {
       for (const [k, v] of next) {
         const prev = this._officeOnline.get(k)
         // A leader swap is a change too, so Fleet/Agents re-order + re-badge on this poll.
-        if (!prev || prev.online !== v.online || prev.status !== v.status || !!prev.isLeader !== !!v.isLeader) { changed = true; break }
+        // …and so is a rename: the rows show the character's current name.
+        if (!prev || prev.online !== v.online || prev.status !== v.status || !!prev.isLeader !== !!v.isLeader || prev.name !== v.name) { changed = true; break }
       }
     }
     this._officeOnline = next
@@ -1162,6 +1167,7 @@ export class AgentManager extends EventEmitter {
       officeAgentId: op.officeAgentId ?? presence?.agentId,
       officeAvatarUrl: presence?.avatarUrl,
       officeColor: presence?.color,
+      officeAgentName: presence?.name,
       isLeader: presence?.isLeader === true || undefined
     }
   }
@@ -1315,6 +1321,7 @@ export class AgentManager extends EventEmitter {
       // undefined when offline), so an offline agent falls back to the monogram.
       officeAvatarUrl: presence?.avatarUrl,
       officeColor: presence?.color,
+      officeAgentName: presence?.name,
       // The bound office character is its office's team leader (from the same presence poll).
       isLeader: presence?.isLeader === true || undefined,
       authMessage,

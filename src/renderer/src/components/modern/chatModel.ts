@@ -50,3 +50,16 @@ export function groupLabel(at: string | number | undefined, now: number, hourMin
   const day = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) })
   return `${day}, ${time}`
 }
+
+/**
+ * Is this message long enough to start folded ("Show more")? A pasted task prompt
+ * or a report can be thousands of characters; unfolded it pushes the rest of the
+ * conversation off the screen. Short messages are never folded.
+ */
+export function isLongMessage(text: string | null | undefined, maxChars = 900, maxLines = 14): boolean {
+  if (!text) return false
+  if (text.length > maxChars) return true
+  let lines = 1
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10 && ++lines > maxLines) return true
+  return false
+}

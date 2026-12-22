@@ -71,6 +71,19 @@ export interface OfficeChatProps {
    *  so a character not managed from this app is still messageable — only local
    *  Operate (takeover) is withheld for it. */
   onSteer: (agentId: string, text: string) => void
+  /**
+   * Leave out the left character list. The Modern skin lists an office's characters
+   * in the app sidebar, so the Chat view is the conversation alone.
+   */
+  hideList?: boolean
+  /**
+   * The selected character's action controls (Operate / Stop / pin / ⋯ — the same
+   * ones its card has). When given, ONE header with them sits above the pane in
+   * every state (chat, watch, your own session, not connected yet).
+   */
+  renderActions?: (a: OfficeAgent) => React.ReactNode
+  /** The status word for that header (the cards' verdict); falls back to the office's. */
+  statusOf?: (a: OfficeAgent) => { label: string; live: boolean }
 }
 
 /** One sidebar row: avatar · name (bold) · preview (grey, truncated) · timestamp. */
@@ -177,7 +190,10 @@ export function OfficeChat({
   watchMessages,
   advanced,
   onOpenAgent,
-  onSteer
+  onSteer,
+  hideList = false,
+  renderActions,
+  statusOf
 }: OfficeChatProps): React.JSX.Element {
   // Resolve the focused character, defaulting to the first so the pane is never
   // empty while the office has characters (mirrors the cards view's focus default).
@@ -189,6 +205,38 @@ export function OfficeChat({
 
   const own = selected ? renderSession?.(selected) ?? null : null
 
+  // One header for every pane state, carrying the character's action controls.
+  const st = selected ? statusOf?.(selected) ?? { label: !selected.online ? 'Offline' : officeStatusWorking(selected.status) ? 'Working' : 'Idle', live: !!selected.online } : null
+  const unifiedHeader = selected && renderActions ? (
+    <div className="md-chead">
+      <AgentAvatar
+        name={selected.name}
+        idKey={selected.id}
+        provider={selected.provider}
+        size={36}
+        ring={false}
+        dim={!selected.online}
+        avatarUrl={selected.avatarUrl}
+        avatarColor={selected.color}
+        showOffline
+        title={selected.name}
+      />
+      <div className="md-chead__id">
+        <div className="md-chead__name" title={selected.name}>
+          {selected.name}
+          {selected.isLeader && <LeaderBadge />}
+        </div>
+        <div className="md-chead__sub">
+          <span className={'md-chead__dot' + (st?.live ? ' is-live' : '')} aria-hidden />
+          {st?.label}
+          {selected.role ? <><span aria-hidden>·</span><span className="md-chead__role">{selected.role}</span></> : null}
+          {selected.provider && <><span aria-hidden>·</span><ProviderChip provider={selected.provider} compact /></>}
+        </div>
+      </div>
+      {renderActions(selected)}
+    </div>
+  ) : null
+
   const previewFor = (a: OfficeAgent): string =>
     // An offline character's server-side status is stale ("idle"), which contradicted
     // the "offline" in the pane header — offline wins unless there's a real preview.
@@ -197,7 +245,7 @@ export function OfficeChat({
   return (
     <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
       {/* LEFT — scrollable sidebar listing every character. */}
-      <div
+      {!hideList && <div
         style={{
           width: 280,
           flex: 'none',
@@ -243,13 +291,14 @@ export function OfficeChat({
             ))
           )}
         </div>
-      </div>
+      </div>}
 
       {/* RIGHT — the dominant chat pane (takes the rest of the width). */}
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--bg-detail)' }}>
+        {selected && unifiedHeader}
         {!selected ? (
           <div style={{ margin: 'auto', color: 'var(--tx-5)', fontSize: 'var(--fs-meta)' }}>
-            Select a character to chat.
+            {agents.length === 0 ? 'This office has no characters yet.' : 'Select a character to chat.'}
           </div>
         ) : own ? (
           own
@@ -285,12 +334,13 @@ export function OfficeChat({
               onSend={(t) => onSteer(selected.id, t)}
               onOpenAgent={() => onOpenAgent(selected)}
               advanced={advanced}
+              hideHeader={!!unifiedHeader}
             />
           </div>
         ) : (
           <>
             {/* chat header — avatar + name + provider/status */}
-            <div
+            {!unifiedHeader && <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -330,7 +380,7 @@ export function OfficeChat({
                 </div>
               </div>
               {selected.provider && <ProviderChip provider={selected.provider} />}
-            </div>
+            </div>}
 
             {/* body — the reused ChatTab when a local session resolves, else the
                 Connect affordance (never a broken empty chat). Keyed by
@@ -338,7 +388,9 @@ export function OfficeChat({
                 PTY, so re-keying is safe). */}
             {localPath ? (
               <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-                <ChatTab key={localPath} agentPath={localPath} />
+                {/* Named and pinned to THIS character: the placeholder shows its
+                    current office name, and a message goes to it or to nobody. */}
+                <ChatTab key={localPath} agentPath={localPath} displayName={selected.name} expectAgentId={selected.id} />
               </div>
             ) : (
               <div

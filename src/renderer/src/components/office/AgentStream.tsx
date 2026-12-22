@@ -17,6 +17,8 @@ export interface AgentStreamProps {
   agent: OfficeAgent
   messages: ChatMessage[]
   disabled: boolean
+  /** Leave out the stream's own header (the caller already shows who this is). */
+  hideHeader?: boolean
   onSend: (text: string) => void | Promise<void>
   onOpenAgent: () => void
   /**
@@ -41,7 +43,8 @@ export function AgentStream({
   disabled,
   onSend,
   onOpenAgent,
-  advanced = false
+  advanced = false,
+  hideHeader = false
 }: AgentStreamProps): React.JSX.Element {
   const [text, setText] = useState('')
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -137,6 +140,7 @@ export function AgentStream({
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
       {/* stream header */}
+      {!hideHeader && (
       <div
         style={{
           display: 'flex',
@@ -180,6 +184,7 @@ export function AgentStream({
           <Icon name="external" size={11} /> Open agent
         </Button>
       </div>
+      )}
 
       {/* timeline */}
       <div ref={bodyRef} onScroll={onScroll} style={{ flex: 1, overflow: 'auto', padding: '10px 14px', minHeight: 0 }}>

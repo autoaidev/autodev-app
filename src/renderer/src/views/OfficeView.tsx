@@ -1,12 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, IconButton, Icon, Modal, Splitter, usePersistedSize } from '@renderer/ui'
+import { createPortal } from 'react-dom'
+import { Button, IconButton, Icon, Modal, Splitter, MenuButton, usePersistedSize, type ContextMenuEntry } from '@renderer/ui'
+import { useSkin, initialSkin } from '@renderer/services/skin'
+import { useSidebar, onNewOfficeRequest } from '@renderer/services/sidebarSlot'
+import { OfficeNavigator, type NavRowView } from '../components/modern/OfficeNavigator'
+import { looseAgents, liveLabel } from '../components/modern/navModel'
+import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
 import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
-import type { CharacterHandlers } from '../components/office/CharacterActions'
-import { parseViewMode, VIEW_MODES, type OfficeViewMode } from '../components/office/agentTableModel'
+import { CharacterActionBar, type CharacterHandlers } from '../components/office/CharacterActions'
+import { findLocal, indexLocal, type LocalIndex, type LocalRef } from '../components/office/localMatch'
+import { parseViewMode, characterStatus, VIEW_MODES, type OfficeViewMode } from '../components/office/agentTableModel'
 import { characterFolders } from '../components/office/characterFolderCache'
 import { CharacterSettingsModal } from '../components/office/CharacterSettingsModal'
 import { AddCharacterModal } from '../components/office/AddCharacterModal'
@@ -80,6 +87,9 @@ const EMPTY_AGENTS: OfficeAgent[] = []
 
 
 /** Shallow equality for the per-agent latest-event label map. */
+/** One tracked local workspace, as the Office view needs it (see rebuildLocal). */
+type LocalEntry = LocalRef & { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
+
 function sameStringMap(a: Map<string, string>, b: Map<string, string>): boolean {
   if (a === b) return true
   if (a.size !== b.size) return false
@@ -140,7 +150,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   //    Persisted per-viewer; anything else stored falls back to cards. localStorage
   //    is best-effort (private windows throw), mirroring the Events-panel toggle. ──
   const [officeViewMode, setOfficeViewMode] = useState<OfficeViewMode>(() => {
-    try { return parseViewMode(localStorage.getItem('autodev.officeViewMode')) } catch { return 'cards' }
+    try {
+      const stored = localStorage.getItem('autodev.officeViewMode')
+      // Modern is chat-first: with no choice saved yet an office opens on Chat.
+      if (stored == null && initialSkin() === 'modern') return 'chat'
+      return parseViewMode(stored)
+    } catch { return 'cards' }
   })
   // Cards and Table share the toolbar, the resizable list area and the panel below.
   const listMode = officeViewMode !== 'chat'
@@ -192,7 +207,29 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [showEvents, setShowEvents] = useState<boolean>(() => {
     try { return localStorage.getItem('autodev.showEvents') !== '0' } catch { return true }
   })
+  // ── Modern skin ──────────────────────────────────────────────────────────
+  // The office rail (cards) and the Chat view's character list are replaced by
+  // ONE navigator in the app sidebar (components/modern/OfficeNavigator), rendered
+  // from here through a portal so this view stays the single owner of the office
+  // data and actions. The header shrinks to the office name, one view switch and
+  // the primary action; the rest sits behind its ··· menu ("Office details").
+  const modern = useSkin().skin === 'modern'
+  const modernRef = useRef(modern)
+  modernRef.current = modern
+  const sidebar = useSidebar()
+  const [officeDetailsOpen, setOfficeDetailsOpen] = useState(false)
+  // Modern keeps its own Events choice: the panel is optional there and starts closed.
+  const [modernEvents, setModernEvents] = useState<boolean>(() => {
+    try { return localStorage.getItem('autodev.modern.showEvents') === '1' } catch { return false }
+  })
   const toggleEvents = useCallback(() => {
+    if (modernRef.current) {
+      setModernEvents((v) => {
+        try { localStorage.setItem('autodev.modern.showEvents', v ? '0' : '1') } catch { /* ignore */ }
+        return !v
+      })
+      return
+    }
     setShowEvents((v) => {
       const next = !v
       try { localStorage.setItem('autodev.showEvents', next ? '1' : '0') } catch { /* ignore */ }
@@ -235,6 +272,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [creatingOffice, setCreatingOffice] = useState(false)
 
   const [steerToast, setSteerToast] = useState('')
+  // The Modern sidebar's "+ → New office" opens the same form the rail button does.
+  useEffect(() => onNewOfficeRequest(() => setShowNewOffice(true)), [])
 
   // ── read-only live log stream (local buffer — reuses the SAME agent:log IPC the
   //    sidebar uses). NOT part of this stage's service migration; kept view-local so
@@ -313,7 +352,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // truthful "idle · Nm ago". A never-seen-transition agent (idle since app start) keeps
   // ts undefined → the card shows a plain "idle" with no fabricated time.
   const lastActivityRef = useRef<Map<string, { activity: string; ts?: number }>>(new Map())
-  const [localByKey, setLocalByKey] = useState<Map<string, { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }>>(new Map())
+  const [localByKey, setLocalByKey] = useState<LocalIndex<LocalEntry>>(new Map())
+  // The local entry for an office character. Office-aware (see localMatch): a slug
+  // is only unique inside its office, so this never hands a character the folder —
+  // and the chat recipient — of a same-named character in another office.
+  const localOf = useCallback((a: OfficeAgent): LocalEntry | undefined => findLocal(localByKey, a), [localByKey])
   // Same-host loop keys (Part A): office-agent slugs/ids of autodev loops RUNNING ON
   // THIS MACHINE that the app never spawned/added (a terminal `autodev office`, an
   // app office-spawn, a loop under another user, or an operated row dropped on
@@ -339,7 +382,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const localOfficeSlugs = localLoopsService.useLocalOfficeSlugs()
   const rebuildLocal = useCallback(() => {
     const now = Date.now()
-    const next = new Map<string, { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }>()
+    const next: LocalEntry[] = []
     for (const a of localAgentsRef.current) {
       // Track when each agent entered 'working' so the card can show elapsed when no
       // narration is available; clear it the moment it stops working.
@@ -350,7 +393,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       const prevAct = lastActivityRef.current.get(a.path)
       if (!prevAct) lastActivityRef.current.set(a.path, { activity: a.activity, ts: undefined })
       else if (prevAct.activity !== a.activity) lastActivityRef.current.set(a.path, { activity: a.activity, ts: now })
-      const entry = {
+      const entry: LocalEntry = {
         activity: a.activity,
         text: (a.currentTask || '').trim() || undefined,
         since: workingSinceRef.current.get(a.path),
@@ -360,14 +403,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         providerWait: a.activity === 'provider-wait' ? a.providerWait ?? providerWaitOf(a) : undefined,
         // The local workspace path (loop/operate cwd) so the Chat view can resolve
         // this office character to a ChatTab without a second fleet lookup.
-        path: a.path
+        path: a.path,
+        // What ties this folder to ONE office character (localMatch).
+        officeSlug: a.officeSlug,
+        officeAgentSlug: a.officeAgentSlug,
+        officeAgentId: a.officeAgentId
       }
-      const k1 = a.officeAgentSlug?.toLowerCase()
-      const k2 = a.officeAgentId?.toLowerCase()
-      if (k1) next.set(k1, entry)
-      if (k2) next.set(k2, entry)
+      if (a.officeAgentSlug || a.officeAgentId) next.push(entry)
     }
-    setLocalByKey(next)
+    setLocalByKey(indexLocal(next))
   }, [])
   // The local fleet now comes from the SHARED agentStore (ONE visibility-gated
   // listAgents poll + onAgentsChanged/onAgentUpdated subscription for the whole app)
@@ -397,7 +441,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       const busy = characterWorking(a)
       return { working: busy, text: busy ? workingText(a.status) : undefined, lastActivity: a.ownSession.lastMessageAt, needsAuth: false }
     }
-    const local = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+    const local = localOf(a)
     // Provider outage: the local hooks (works with no office at all) or the office's
     // own report (officeAgentProviderWait adapter). A waiting loop is not working.
     const wait = characterProviderWait(a, local)
@@ -417,7 +461,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const s = new Set<string>()
     for (const a of office.agents) {
       if (a.ownSession?.setUp) { if (characterWorking(a)) s.add(a.id); continue }
-      const local = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+      const local = localOf(a)
       if (!characterProviderWait(a, local) && characterWorking(a, local?.activity)) s.add(a.id)
     }
     return s
@@ -427,9 +471,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // officeService (the office-list poll, ticks while connected AND visible) and
   // localLoopsService (the /proc + fs footprint poll, ticks while active AND visible).
   useEffect(() => {
-    officeService.setVisible(visible)
-    localLoopsService.setVisible(visible)
-  }, [visible])
+    // Modern lists the offices in the app sidebar on every screen, so the list
+    // stays fresh while that sidebar shows — not only while the Office tab does.
+    officeService.setVisible(visible || modern)
+    localLoopsService.setVisible(visible || modern)
+  }, [visible, modern])
 
   // Seed the login form's Server URL / Email from the resolved connection ONCE (so a
   // known-but-not-connected session pre-fills the form). Never clobbers user typing.
@@ -615,7 +661,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const localPathById = useMemo(() => {
     const m = new Map<string, string>()
     for (const a of chatAgents) {
-      const e = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+      const e = localOf(a)
       if (e?.path) m.set(a.id, e.path)
     }
     return m
@@ -623,7 +669,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const lastActivityById = useMemo(() => {
     const m = new Map<string, number>()
     for (const a of chatAgents) {
-      const e = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+      const e = localOf(a)
       if (e?.lastActivity) m.set(a.id, e.lastActivity)
     }
     return m
@@ -644,7 +690,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // never asserting "another PC", for the truly-unknown case discovery can't place.
   const isLocalAgent = useCallback((a: OfficeAgent): boolean => {
     if (a.ownSession) return true // the user's own session, in a folder on this machine
-    const e = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+    const e = localOf(a)
     if (e?.path) return true
     // Also LOCAL when a same-host loop (Part A) is bound to this character — a loop
     // running on THIS machine that the app never spawned/added (terminal `autodev
@@ -661,7 +707,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // up but not online yet, a same-host loop, or one the hosted reconcile just
   // auto-started. "Spawn/Connect N more" never counts these.
   const isStartedHere = useCallback((a: OfficeAgent): boolean => {
-    const e = localByKey.get(a.slug?.toLowerCase() ?? '') ?? localByKey.get(String(a.id).toLowerCase())
+    const e = localOf(a)
     return startedHere({
       localActivity: e?.path ? e.activity : undefined,
       sameHostLoop: localLoopOwners.has(a.slug?.toLowerCase() ?? '') || localLoopOwners.has(String(a.id).toLowerCase()),
@@ -693,7 +739,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // sortedOffices; empty buckets are dropped at render (no header).
   const officeSections = useMemo(() => {
     const isTrackedLocal = (a: OfficeAgent): boolean =>
-      !!(a.ownSession || localByKey.get(a.slug?.toLowerCase() ?? '')?.path || localByKey.get(String(a.id).toLowerCase())?.path)
+      !!(a.ownSession || localOf(a)?.path)
     const loopOwnerFor = (a: OfficeAgent): LocalLoopOwner | undefined =>
       localLoopOwners.get(a.slug?.toLowerCase() ?? '') ?? localLoopOwners.get(String(a.id).toLowerCase())
 
@@ -1284,9 +1330,94 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // notice, and the registry's reap notice.
   const boxErr = actionErr || office.listError || notice
 
+  // ── Modern: the sidebar's office navigator (see the Modern note above) ──
+  const eventsOn = modern ? modernEvents : showEvents
+  const navOffices = officeSections.flatMap((sec) => sec.offices)
+  const navRowView = (a: OfficeAgent): NavRowView => {
+    const w = workingFor(a)
+    const st = characterStatus({ online: a.online, needsYou: false, needsAuth: w.needsAuth, working: w.working, waitingFor: w.wait?.label })
+    const tone = st.variant === 'warn' ? 'attention' : st.key === 'working' ? 'working' : st.key === 'offline' ? 'offline' : 'idle'
+    const preview = w.needsAuth
+      ? 'Sign-in needed'
+      : w.wait
+        ? waitDetail(w.wait)
+        : w.working && w.text
+          ? w.text
+          : a.role || ''
+    return { status: st.label, tone, preview }
+  }
+  const officeMenuFor = (g: OfficeGroup): ContextMenuEntry[] => {
+    const other = otherAccountOf.get(g.slug)
+    const can = officeActions({
+      running: g.onlineCount > 0 || spawnedOffices.has(g.slug),
+      liveElsewhere: g.agents.some((a) => a.online && !a.cloud) && !g.agents.some(isLocalAgent),
+      otherAccount: other,
+      toStart: spawnPending(g.agents, isStartedHere).length,
+      online: g.onlineCount,
+      localTotal: g.agents.filter((a) => !a.cloud).length,
+      // The sidebar always offers the map; the Classic card hides it in Basic.
+      advanced: true,
+      canRunAnyway: true
+    })
+    const items: ContextMenuEntry[] = [{ label: 'Open office', icon: 'office', onClick: () => openOfficeFromNav(g) }]
+    if (can.spawn) items.push({ label: spawningOffice === g.slug ? 'Spawning…' : can.spawnLabel, icon: 'play', disabled: spawningOffice === g.slug, onClick: () => void spawnOffice(g) })
+    if (can.runAnyway) items.push({ label: 'Run it here anyway…', icon: 'play', disabled: spawningOffice === g.slug, onClick: () => void spawnOffice(g, { anyway: true }) })
+    if (can.stop) items.push({ label: stoppingOffice === g.slug ? 'Stopping…' : 'Stop office', icon: 'stop', disabled: stoppingOffice === g.slug, onClick: () => void stopOffice(g) })
+    if (can.openMap) items.push({ label: 'Open map in browser', icon: 'external', onClick: () => openBrowser(g.slug) })
+    items.push({ separator: true })
+    items.push({ label: 'Add character…', icon: 'plus', onClick: () => { openOfficeFromNav(g); setShowAddChar(true) } })
+    if (advanced) items.push({ label: removingOffice === g.slug ? 'Removing…' : 'Remove office…', icon: 'trash', danger: true, disabled: removingOffice === g.slug, onClick: () => void removeOffice(g) })
+    return items
+  }
+  const officeNoteFor = (g: OfficeGroup): string => {
+    if (spawningOffice === g.slug) return 'Starting…'
+    if (stoppingOffice === g.slug) return 'Stopping…'
+    const other = otherAccountOf.get(g.slug)
+    if (other) return `${other}’s office`
+    return ''
+  }
+  const openOfficeFromNav = (g: OfficeGroup): void => {
+    selectOffice(g.slug)
+    actions.navigate('office')
+  }
+  const openCharacterFromNav = (a: OfficeAgent): void => {
+    // A character opens as a conversation: its office, the Chat layout, it in focus.
+    selectOffice(a.officeSlug)
+    setOfficeTab('team')
+    setViewMode('chat')
+    selectCharacter(a)
+    actions.navigate('office')
+  }
+  const claimedPaths = new Set<string>()
+  for (const a of office.agents) { const pth = localOf(a)?.path; if (pth) claimedPaths.add(pth) }
+  const navHasNotices = !!boxErr || (office.loading && !office.loaded) || (office.loaded && grouped.length === 0)
+  const navigator = (notices?: React.ReactNode): React.ReactNode =>
+    modern && sidebar.el
+      ? createPortal(
+          <OfficeNavigator
+            offices={office.connected ? navOffices : []}
+            selectedSlug={selectedGroup?.slug ?? ''}
+            focusedId={focusedChar?.id ?? ''}
+            rowView={navRowView}
+            officeMenu={officeMenuFor}
+            officeNote={officeNoteFor}
+            onSelectOffice={openOfficeFromNav}
+            onSelectCharacter={openCharacterFromNav}
+            loose={looseAgents(agents, office.connected ? claimedPaths : new Set())}
+            onOpenLoose={(path) => actions.openAgent({ path })}
+            connected={office.connected}
+            onConnect={() => actions.navigate('office')}
+            notices={notices}
+          />,
+          sidebar.el
+        )
+      : null
+
   // ── not connected: login (shared credential form — R11/R12) ──
   if (!office.connected) {
     return (
+      <>
+      {navigator()}
       <SignInForm
         title="Connect to a Pixel Office"
         description="A Pixel Office is an optional shared team server — a room of remote agents you and your teammates can watch and steer together. Sign in to list and operate them. You can also run local agents on this machine without one."
@@ -1304,6 +1435,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         error={office.authError}
         basePlaceholder={office.baseUrlPlaceholder && office.baseUrlPlaceholder !== 'https://…' ? office.baseUrlPlaceholder : undefined}
       />
+      </>
     )
   }
 
@@ -1314,6 +1446,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Offline characters AutoDev would start (not the ones the user's own session runs).
   const startableIn = (g: OfficeGroup): number => spawnPending(g.agents, isStartedHere).length
   const startable = selectedGroup ? startableIn(selectedGroup) : 0
+  // Modern folds the folder line, the leader picker and the leader switch behind
+  // the header's ··· → "Office details"; Classic always shows them.
+  const showOfficeDetails = !modern || officeDetailsOpen
   // Scope the operate pane to the SELECTED office (registry buckets by owning slug).
   const officeTerms = selectedGroup ? termRegistry.listForOffice(selectedGroup.slug) : []
   const operating = officeTerms.length > 0
@@ -1429,10 +1564,120 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     )
   }
 
+  // Shared by the Classic rail and the Modern sidebar / dialog (one copy of each).
+  const newOfficeForm = (
+            <form onSubmit={(e) => { e.preventDefault(); void createOffice() }} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+              <input
+                value={newOfficeName}
+                onChange={(e) => setNewOfficeName(e.target.value)}
+                placeholder="Office name…"
+                aria-label="New office name"
+                autoFocus
+                disabled={creatingOffice}
+                style={{
+                  minWidth: 0, padding: '6px 9px', background: 'var(--bg-input)',
+                  border: '1px solid var(--bd-1)', borderRadius: 'var(--r-input)', color: 'var(--tx-1)',
+                  fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-meta)'
+                }}
+              />
+              <textarea
+                value={newOfficeDesc}
+                onChange={(e) => setNewOfficeDesc(e.target.value)}
+                placeholder="What is this office for? (optional — used to generate a starter team)"
+                aria-label="New office description"
+                rows={2}
+                disabled={creatingOffice}
+                style={{
+                  minWidth: 0, padding: '6px 9px', background: 'var(--bg-input)', resize: 'vertical',
+                  border: '1px solid var(--bd-1)', borderRadius: 'var(--r-input)', color: 'var(--tx-1)',
+                  fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-meta)'
+                }}
+              />
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 7, fontSize: 'var(--fs-desc)', color: 'var(--tx-2)', cursor: creatingOffice ? 'default' : 'pointer' }}>
+                <input type="checkbox" checked={genStarter} disabled={creatingOffice || !(newOfficeDesc.trim() || newOfficeName.trim())} onChange={(e) => setGenStarter(e.target.checked)} style={{ marginTop: 2 }} />
+                <span>
+                  Generate a starter team
+                  <span style={{ display: 'block', color: 'var(--tx-dim)' }}>Otherwise the office starts empty. Uses your description, or the office name.</span>
+                </span>
+              </label>
+              {genStarter && (
+                <div style={{ paddingLeft: 20 }}>
+                  <LeaderToggle compact checked={starterLeader} onChange={setStarterLeader} disabled={creatingOffice} />
+                </div>
+              )}
+              <NewOfficeFolderHint onOpenSettings={() => actions.navigate('settings')} />
+              {createErr && (
+                <div role="alert" style={{ fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)', lineHeight: 1.45 }}>
+                  <Icon name="warn" size={11} style={{ verticalAlign: '-1px', marginRight: 4 }} />
+                  {localizeHint(createErr)}
+                  {isWorkspaceFolderError(createErr) && (
+                    <> <ChangeFolderLink onNavigate={() => actions.navigate('settings')} /></>
+                  )}
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 6 }}>
+                <Button variant="primary" size="sm" type="submit" disabled={creatingOffice || !newOfficeName.trim()}>
+                  {creatingOffice ? (genStarter ? 'Creating & generating…' : 'Creating…') : 'Create office'}
+                </Button>
+                <Button variant="secondary" size="sm" type="button" disabled={creatingOffice} onClick={() => { setShowNewOffice(false); setNewOfficeDesc(''); setGenStarter(false); setCreateErr('') }}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+  )
+  const railNotices = (
+    <>
+          {boxErr && (
+            <div role="alert" style={{ padding: '9px 11px', background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', borderRadius: 'var(--r-card)', color: 'var(--st-error-bright)', fontSize: 'var(--fs-meta)' }}>
+              {localizeHint(boxErr)}
+              {isWorkspaceFolderError(boxErr) ? (
+                // A workspace-folder problem (drive unplugged, folder unusable) — the fix
+                // is in Settings, not a reconnect.
+                <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, fontSize: 'var(--fs-desc)' }}>
+                  <ChangeFolderLink onNavigate={() => actions.navigate('settings')} strong />
+                  <Button variant="ghost" size="sm" onClick={() => setActionErr('')}>Dismiss</Button>
+                </div>
+              ) : (
+                <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
+                  <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
+                  <Button variant="secondary" size="sm" danger onClick={onReconnect}>Reconnect</Button>
+                </div>
+              )}
+            </div>
+          )}
+          {office.loading && !office.loaded && <div style={{ padding: 16, fontSize: 'var(--fs-meta)', color: 'var(--tx-4)' }}>Loading…</div>}
+          {office.loaded && grouped.length === 0 && !boxErr && (
+            <div
+              style={{
+                padding: '16px 14px',
+                background: 'var(--bg-input)',
+                border: '1px solid var(--bd-card)',
+                borderRadius: 'var(--r-card)',
+                textAlign: 'center'
+              }}
+            >
+              <div style={{ fontSize: 'var(--fs-meta)', fontWeight: 600, color: 'var(--tx-hi)' }}>No offices yet</div>
+              <div style={{ margin: '5px 0 12px', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
+                An office is a shared room your agents join as characters — they can see and message each other.
+              </div>
+              <Button variant="primary" size="sm" block onClick={() => setShowNewOffice(true)}>
+                <Icon name="plus" size={11} /> Create your first office
+              </Button>
+            </div>
+          )}
+    </>
+  )
+
   return (
     <div style={{ display: 'flex', height: '100%', minHeight: 0, background: 'var(--bg-0)', fontFamily: 'var(--font-sans)' }}>
-      {/* ── office rail ── */}
-      <div
+      {navigator(navHasNotices ? railNotices : undefined)}
+      {modern && (
+        <Modal open={showNewOffice} onClose={() => { if (!creatingOffice) { setShowNewOffice(false); setCreateErr('') } }} title="New office" subtitle="A shared room your agents join as a team." width={460}>
+          {newOfficeForm}
+        </Modal>
+      )}
+      {/* ── office rail ── (Classic; Modern lists the offices in the app sidebar) */}
+      {!modern && <div
         style={{
           width: railW,
           flex: 'none',
@@ -1498,107 +1743,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               </label>
             )}
           </div>
-          {showNewOffice && (
-            <form onSubmit={(e) => { e.preventDefault(); void createOffice() }} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
-              <input
-                value={newOfficeName}
-                onChange={(e) => setNewOfficeName(e.target.value)}
-                placeholder="Office name…"
-                aria-label="New office name"
-                autoFocus
-                disabled={creatingOffice}
-                style={{
-                  minWidth: 0, padding: '6px 9px', background: 'var(--bg-input)',
-                  border: '1px solid var(--bd-1)', borderRadius: 'var(--r-input)', color: 'var(--tx-1)',
-                  fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-meta)'
-                }}
-              />
-              <textarea
-                value={newOfficeDesc}
-                onChange={(e) => setNewOfficeDesc(e.target.value)}
-                placeholder="What is this office for? (optional — used to generate a starter team)"
-                aria-label="New office description"
-                rows={2}
-                disabled={creatingOffice}
-                style={{
-                  minWidth: 0, padding: '6px 9px', background: 'var(--bg-input)', resize: 'vertical',
-                  border: '1px solid var(--bd-1)', borderRadius: 'var(--r-input)', color: 'var(--tx-1)',
-                  fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-meta)'
-                }}
-              />
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 7, fontSize: 'var(--fs-desc)', color: 'var(--tx-2)', cursor: creatingOffice ? 'default' : 'pointer' }}>
-                <input type="checkbox" checked={genStarter} disabled={creatingOffice || !(newOfficeDesc.trim() || newOfficeName.trim())} onChange={(e) => setGenStarter(e.target.checked)} style={{ marginTop: 2 }} />
-                <span>
-                  Generate a starter team
-                  <span style={{ display: 'block', color: 'var(--tx-dim)' }}>Otherwise the office starts empty. Uses your description, or the office name.</span>
-                </span>
-              </label>
-              {genStarter && (
-                <div style={{ paddingLeft: 20 }}>
-                  <LeaderToggle compact checked={starterLeader} onChange={setStarterLeader} disabled={creatingOffice} />
-                </div>
-              )}
-              <NewOfficeFolderHint onOpenSettings={() => actions.navigate('settings')} />
-              {createErr && (
-                <div role="alert" style={{ fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)', lineHeight: 1.45 }}>
-                  <Icon name="warn" size={11} style={{ verticalAlign: '-1px', marginRight: 4 }} />
-                  {localizeHint(createErr)}
-                  {isWorkspaceFolderError(createErr) && (
-                    <> <ChangeFolderLink onNavigate={() => actions.navigate('settings')} /></>
-                  )}
-                </div>
-              )}
-              <div style={{ display: 'flex', gap: 6 }}>
-                <Button variant="primary" size="sm" type="submit" disabled={creatingOffice || !newOfficeName.trim()}>
-                  {creatingOffice ? (genStarter ? 'Creating & generating…' : 'Creating…') : 'Create office'}
-                </Button>
-                <Button variant="secondary" size="sm" type="button" disabled={creatingOffice} onClick={() => { setShowNewOffice(false); setNewOfficeDesc(''); setGenStarter(false); setCreateErr('') }}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          )}
+          {showNewOffice && newOfficeForm}
         </div>
 
         <div style={{ flex: 1, overflow: 'auto', padding: 'var(--pad-rail)', display: 'flex', flexDirection: 'column', gap: 'var(--gap-rail)', minHeight: 0 }}>
-          {boxErr && (
-            <div role="alert" style={{ padding: '9px 11px', background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', borderRadius: 'var(--r-card)', color: 'var(--st-error-bright)', fontSize: 'var(--fs-meta)' }}>
-              {localizeHint(boxErr)}
-              {isWorkspaceFolderError(boxErr) ? (
-                // A workspace-folder problem (drive unplugged, folder unusable) — the fix
-                // is in Settings, not a reconnect.
-                <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, fontSize: 'var(--fs-desc)' }}>
-                  <ChangeFolderLink onNavigate={() => actions.navigate('settings')} strong />
-                  <Button variant="ghost" size="sm" onClick={() => setActionErr('')}>Dismiss</Button>
-                </div>
-              ) : (
-                <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
-                  <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
-                  <Button variant="secondary" size="sm" danger onClick={onReconnect}>Reconnect</Button>
-                </div>
-              )}
-            </div>
-          )}
-          {office.loading && !office.loaded && <div style={{ padding: 16, fontSize: 'var(--fs-meta)', color: 'var(--tx-4)' }}>Loading…</div>}
-          {office.loaded && grouped.length === 0 && !boxErr && (
-            <div
-              style={{
-                padding: '16px 14px',
-                background: 'var(--bg-input)',
-                border: '1px solid var(--bd-card)',
-                borderRadius: 'var(--r-card)',
-                textAlign: 'center'
-              }}
-            >
-              <div style={{ fontSize: 'var(--fs-meta)', fontWeight: 600, color: 'var(--tx-hi)' }}>No offices yet</div>
-              <div style={{ margin: '5px 0 12px', fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
-                An office is a shared room your agents join as characters — they can see and message each other.
-              </div>
-              <Button variant="primary" size="sm" block onClick={() => setShowNewOffice(true)}>
-                <Icon name="plus" size={11} /> Create your first office
-              </Button>
-            </div>
-          )}
+          {railNotices}
           {/* Grouped rail: your offices on top (on this machine, then your other
               offices); offices run by another account or computer last, folded until
               their header is clicked — a fixed order the Sort control can't override. Within each
@@ -1658,9 +1807,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             )
           })}
         </div>
-      </div>
+      </div>}
 
-      <Splitter direction="col" label="Resize office list" getSize={() => railW} onResize={setRailW} defaultSize={282} />
+      {!modern && <Splitter direction="col" label="Resize office list" getSize={() => railW} onResize={setRailW} defaultSize={282} />}
 
       {/* ── office detail ── */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
@@ -1680,12 +1829,33 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 <div title={selectedGroup.name} style={{ minWidth: 0, fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {selectedGroup.name}
                 </div>
-                <div title={`${total} character${total === 1 ? '' : 's'} · ${online} connected`} style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>
-                  {online}/{total} connected
+                <div className={modern ? 'md-ohead__count' : undefined} title={`${total} character${total === 1 ? '' : 's'} · ${online} connected`} style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>
+                  {modern ? liveLabel(online, total) : `${online}/${total} connected`}
                 </div>
               </div>
+              {/* Modern: ONE switch for the four ways to look at an office (the Team |
+                  Room and Cards | Table | Chat toggles, merged; same two states). */}
+              {modern && (
+                <div role="tablist" aria-label="Office view" className="md-seg">
+                  {([['chat', 'Chat'], ['cards', 'Cards'], ['table', 'Table'], ['room', 'Room']] as const).map(([id, label]) => {
+                    const on = id === 'room' ? officeTab === 'room' : officeTab === 'team' && officeViewMode === id
+                    return (
+                      <button
+                        key={id}
+                        role="tab"
+                        aria-selected={on}
+                        className={'md-seg__item' + (on ? ' is-on' : '')}
+                        title={id === 'chat' ? 'One conversation at a time' : id === 'cards' ? 'Every character as a card' : id === 'table' ? 'Every character as a table row' : 'Everyone’s messages in one stream'}
+                        onClick={() => { if (id === 'room') setOfficeTab('room'); else { setOfficeTab('team'); setViewMode(id) } }}
+                      >
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
               {/* Team | Room sub-view toggle — Room is the unified all-character stream */}
-              <div role="tablist" aria-label="Office view" style={{ flex: 'none', display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
+              {!modern && <div role="tablist" aria-label="Office view" style={{ flex: 'none', display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
                 {(['team', 'room'] as const).map((t) => (
                   <button
                     key={t}
@@ -1708,13 +1878,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     {t === 'team' ? 'Team' : 'Room'}
                   </button>
                 ))}
-              </div>
+              </div>}
               {/* Cards | Table | Chat layout toggle — swaps the Team workspace between
                   the CharacterCard grid, the sortable agents table and the
                   chat-centric sidebar + large chat pane.
                   Only meaningful in the Team sub-view (Room is its own stream), so it
                   rides alongside the Team | Room toggle there. Choice persists. */}
-              {officeTab === 'team' && (
+              {!modern && officeTab === 'team' && (
                 <div role="tablist" aria-label="Team layout" style={{ flex: 'none', display: 'flex', gap: 2, padding: 2, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-card)' }}>
                   {VIEW_MODES.map((m) => (
                     <button
@@ -1782,26 +1952,43 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   full "Hide/Show events" meaning for hover + screen readers. */}
               {officeTab === 'team' && (
                 <IconButton
-                  label={showEvents ? 'Hide events' : 'Show events'}
-                  icon={showEvents ? 'eye' : 'eye-off'}
+                  label={eventsOn ? 'Hide events' : 'Show events'}
+                  icon={modern ? 'bolt' : eventsOn ? 'eye' : 'eye-off'}
                   size={28}
                   iconSize={13}
-                  active={showEvents}
+                  active={eventsOn}
                   onClick={toggleEvents}
                 />
               )}
-              <IconButton
+              {!modern && <IconButton
                 label="Open in browser"
                 icon="external"
                 size={28}
                 iconSize={13}
                 onClick={openBrowser}
-              />
+              />}
+              {/* Modern: the rest of the office-level actions, one click away. */}
+              {modern && (
+                <MenuButton
+                  label={`More actions for the office ${selectedGroup.name}`}
+                  size={28}
+                  iconSize={14}
+                  minWidth={220}
+                  items={() => [
+                    { label: officeDetailsOpen ? 'Hide office details' : 'Office details (folder, size, leader)', icon: 'gear', onClick: () => setOfficeDetailsOpen((v) => !v) },
+                    { label: 'Open map in browser', icon: 'external', onClick: () => openBrowser() },
+                    { label: 'Add character…', icon: 'plus', onClick: () => setShowAddChar(true) },
+                    ...(advanced
+                      ? ([{ separator: true }, { label: removingOffice === selectedGroup.slug ? 'Removing…' : 'Remove office…', icon: 'trash', danger: true, disabled: removingOffice === selectedGroup.slug, onClick: () => void removeOffice(selectedGroup) }] as ContextMenuEntry[])
+                      : [])
+                  ]}
+                />
+              )}
               {/* Destructive local cleanup — stops every character AND deletes their
                   local scratch workspaces for this office. De-emphasised (ghost +
                   danger) and gated to Advanced, matching how the other destructive /
                   power controls in this view are gated. */}
-              {advanced && (
+              {advanced && !modern && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1828,19 +2015,19 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 12px', padding: 'var(--pad-row-y) var(--pad-x) 0', minWidth: 0 }}>
             {/* Where this office's agent folders are / will be created (+ free space),
                 shown BEFORE Connect/Spawn creates them, with a link to change it. */}
-            <OfficeTargetLine
+            {showOfficeDetails && <OfficeTargetLine
               slug={selectedGroup.slug}
               visible={visible}
               refreshKey={`${targetRev}:${online}`}
               error={isWorkspaceFolderError(actionErr) ? actionErr : ''}
               onOpenSettings={() => actions.navigate('settings')}
-            />
-            <OfficeLeaderPicker group={selectedGroup} />
+            />}
+            {showOfficeDetails && <OfficeLeaderPicker group={selectedGroup} />}
 
             {/* Team leader for ⚡ Connect / Spawn — shown while there's someone left to
                 start (or a note from the last start). An existing leader is shown, never
                 offered for removal. The rail's ⚡ button follows the same choice. */}
-            {(startable > 0 || leaderNotes[selectedGroup.slug]) && (() => {
+            {showOfficeDetails && (startable > 0 || leaderNotes[selectedGroup.slug]) && (() => {
               const lead = selectedGroup.agents.find((a) => a.isLeader)
               const raw = leaderNotes[selectedGroup.slug]
               // Once the leader shows on the roster, "★ X leads the team" already says it;
@@ -2088,6 +2275,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   watchMessages={watchMessages}
                   advanced={advanced}
                   onOpenAgent={openAgentTab}
+                  // Modern: the characters are listed in the app sidebar, and the
+                  // pane's header carries the SAME controls the character's card has.
+                  hideList={modern}
+                  renderActions={modern ? (a) => (
+                    <CharacterActionBar agent={a} state={rowInfo(a)} handlers={characterHandlers(a)} advanced={advanced} onWatch={() => selectCharacter(a)} />
+                  ) : undefined}
+                  statusOf={(a) => { const st = navRowView(a); return { label: st.status, live: st.tone === 'working' || st.tone === 'idle' } }}
                   // Live instant-message to a watched character — routes through the
                   // office backend (officeService.steer → /api/agents/{id}/steer), so a
                   // character running on another PC is still messageable from here.
@@ -2112,7 +2306,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   Rendered LAST so this fixed 320px rail (flex:none, borderLeft) is the
                   rightmost flex child in BOTH Cards and Chat layouts. Shown in Team view
                   regardless of Cards/Chat mode whenever the user keeps events on. */}
-              {officeTab === 'team' && showEvents && (
+              {officeTab === 'team' && eventsOn && (
                 <>
                   <Splitter direction="col" sign={-1} label="Resize events panel" getSize={() => eventsW} onResize={setEventsW} defaultSize={320} />
                   <EventsPanel agent={focusedChar ?? null} officeSlug={selectedGroup.slug} active={visible && officeTab === 'team'} width={eventsW} />

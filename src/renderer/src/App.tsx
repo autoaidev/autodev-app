@@ -85,7 +85,7 @@ export default function App(): JSX.Element {
 }
 
 function AppBody(): JSX.Element {
-  const { skin, loaded: skinLoaded } = useSkin()
+  const { skin } = useSkin()
   const modern = skin === 'modern'
   const [nav, setNav] = useState<NavId>('office')
   // Lazy-mount + keep-alive: a view is added on first visit and never removed, so
@@ -118,16 +118,6 @@ function AppBody(): JSX.Element {
     setNav(id)
     setOpened((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
   }, [])
-
-  // Modern is chat-first: when the app STARTS in that skin it lands on the agent
-  // conversations instead of the Office. Decided once, when the saved skin is known
-  // — switching skin later (in Settings) never moves the user.
-  const [landed, setLanded] = useState(false)
-  useEffect(() => {
-    if (!skinLoaded || landed) return
-    setLanded(true)
-    if (modern) go('agents')
-  }, [skinLoaded, landed, modern, go])
 
   // The ⌘K command surface — nav destinations + primary actions, runnable from any
   // screen. Wired through the same `go` router + Make-app funnel the nav uses.
@@ -224,7 +214,8 @@ function AppBody(): JSX.Element {
   // No search box here: these screens (Office / Sessions / Make-app / Settings)
   // have no local list to filter, and focusing a box must never navigate. ⌘K
   // stays available as the global keyboard shortcut below.
-  const contentShell = (content: React.ReactNode): JSX.Element => (
+  // `bare` (Modern only): the screen brings its own header, so no page-title bar.
+  const contentShell = (content: React.ReactNode, bare = false): JSX.Element => (
     <AppShell
       activeNav={nav}
       nav={MAIN_NAV}
@@ -232,6 +223,7 @@ function AppBody(): JSX.Element {
       onNavChange={(id) => go(id as NavId)}
       running={running}
       needsYou={needsYou}
+      bare={bare}
       style={{ height: '100%' }}
     >
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>{content}</div>
@@ -302,7 +294,7 @@ function AppBody(): JSX.Element {
       {opened.has('office') && (
         <div style={officeLayer(nav === 'office')} aria-hidden={nav !== 'office' || undefined}>
           <ErrorBoundary resetKey={nav} label="Office">
-            {contentShell(<OfficeView visible={nav === 'office'} />)}
+            {contentShell(<OfficeView visible={nav === 'office'} />, true)}
           </ErrorBoundary>
         </div>
       )}
