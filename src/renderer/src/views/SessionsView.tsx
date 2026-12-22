@@ -350,7 +350,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
               onInterject={(text) => interject(sel.cwd, text)}
               interjectDisabled={workspace ? !workspace.exists : false}
               interjectHint={workspace && !workspace.exists
-                ? "This session ran in a folder that isn't set up as an agent workspace, so you can't send messages here. Open it as an agent to continue."
+                ? "This session ran in a folder that is not an AutoDev agent yet, so there is nobody here to take a message. Open the folder as an agent to carry on."
                 : undefined}
               interjectAction={workspace && !workspace.exists
                 ? {

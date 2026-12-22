@@ -314,7 +314,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
       if (!a.running) {
         return {
           kind: 'verb',
-          label: 'Add',
+          label: 'Add task',
           onClick: () => {
             setTaskText('')
             setTaskModal({ paths: [a.path] })

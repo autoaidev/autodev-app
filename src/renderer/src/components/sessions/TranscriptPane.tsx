@@ -229,7 +229,7 @@ export function TranscriptPane({
           value={draft}
           onChange={(e) => { setDraft(e.target.value); if (sendErr) setSendErr('') }}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }}
-          placeholder={interjectDisabled ? (interjectHint ?? 'Read-only session') : 'Interject in this session…'}
+          placeholder={interjectDisabled ? 'You can read this session, but not message it' : 'Message this session…'}
           aria-label="Interject in this session"
           disabled={interjectDisabled}
           title={interjectDisabled ? interjectHint : undefined}

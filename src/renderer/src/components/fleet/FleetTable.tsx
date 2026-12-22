@@ -48,7 +48,8 @@ function gridFor(showCheck: boolean, showModel: boolean, showElapsed: boolean): 
   // STATE fits the longest sentence-case status pill ("Needs you").
   cols.push('clamp(140px, 13vw, 180px)', 'clamp(72px, 8vw, 112px)', '104px')
   if (showModel) cols.push('clamp(96px, 9.5vw, 132px)')
-  cols.push('minmax(0,1fr)', '84px')
+  // TASKS fits the bar + a four-digit pair ("1011/1011"): at 84px it ran into ELAPSED.
+  cols.push('minmax(0,1fr)', '112px')
   if (showElapsed) cols.push('72px')
   // ACTION — widened to fit the explicit lifecycle cluster (Start/Stop + Restart)
   // ahead of the contextual action (Add task / ··· menu).

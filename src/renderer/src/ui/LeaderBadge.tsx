@@ -15,10 +15,14 @@ export const LEADER_TITLE = 'Team leader — gets Room messages and hands tasks 
 export interface LeaderBadgeProps {
   /** Tooltip override (defaults to LEADER_TITLE). */
   title?: string
+  /** ★ only, no word — for a narrow list (the Agents rail) where the pill left the
+   *  agent's NAME one letter wide ("L…"). Only where no "pinned" ★ can sit next to
+   *  it; the tooltip and the accessible name still say "Team leader". */
+  compact?: boolean
   style?: React.CSSProperties
 }
 
-export function LeaderBadge({ title = LEADER_TITLE, style }: LeaderBadgeProps): React.JSX.Element {
+export function LeaderBadge({ title = LEADER_TITLE, compact = false, style }: LeaderBadgeProps): React.JSX.Element {
   return (
     <span
       role="img"
@@ -33,7 +37,7 @@ export function LeaderBadge({ title = LEADER_TITLE, style }: LeaderBadgeProps): 
         // Fixed 16px tall so it never grows the row it sits in (table rows stay even).
         height: 16,
         boxSizing: 'border-box',
-        padding: '0 6px',
+        padding: compact ? '0 4px' : '0 6px',
         borderRadius: 'var(--r-chip)',
         background: 'var(--leader-tint)',
         border: '1px solid var(--leader-bd)',
@@ -48,7 +52,7 @@ export function LeaderBadge({ title = LEADER_TITLE, style }: LeaderBadgeProps): 
       }}
     >
       <span aria-hidden style={{ color: 'var(--leader)' }}>★</span>
-      Leader
+      {!compact && 'Leader'}
     </span>
   )
 }

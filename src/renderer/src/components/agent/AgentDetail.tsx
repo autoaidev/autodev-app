@@ -483,7 +483,8 @@ function AgentDetailView({
                 <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>done</span>
               </span>
             )}
-            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+            {/* Wraps: at 1024px the row clipped "Open in Pixel Office" and hid the ··· menu. */}
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, rowGap: 4, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0 }}>
               {/* ONE primary CTA per view — Start is the accent-gradient hero; every
                   other header action is demoted to ghost so the eye lands on Start.
                   Shared Start/Stop/Restart cluster (button variant) — same decision
