@@ -47,6 +47,9 @@ function dbg(...a: unknown[]): void {
  *  4xx/5xx or an auth failure. */
 const TIMEOUT_MSG = 'Network timeout — check your connection'
 
+/** `/api/auth/me` was 5xx, 429, or unreachable during re-auth. The saved token stays. */
+const AUTH_RETRY_MSG = 'Could not verify the sign-in — try again.'
+
 /**
  * fetch with a hard timeout (Node/undici's default body timeout is ~300s, so a
  * connected-then-stalled request would otherwise hang ~5 min and leave the UI on
@@ -1287,7 +1290,9 @@ export class PixelOfficeClient {
    * is the same self-heal the GET path relies on (the renderer retries via
    * officeAutoConnect on a 401); postJson calls it inline so a POST can recover
    * from a routine session-cookie rotation instead of dead-ending. Returns whether
-   * we're authenticated again.
+   * we're authenticated again. A transient /me (5xx, 429, network) throws
+   * AUTH_RETRY_MSG and keeps the saved token. Only a definite 401/403, or a 2xx
+   * that is not a signed-in user, clears a personal token.
    */
   private reauth(): Promise<boolean> {
     const epoch = this._epoch
@@ -1309,33 +1314,53 @@ export class PixelOfficeClient {
   }
 
   private async reauthOnce(): Promise<boolean> {
+    const ep = this._epoch
     try {
-      const ep = this._epoch
       if (this._pat) {
         if (!this.base) return false
-        const r = await fetchRetry(`${this.base}/api/auth/me`, {
-          headers: officeAuthHeaders({ pat: this._pat, cookie: '', xsrf: '', write: false }),
+        // Bind the probe to the session that started it. A sign-in switch during
+        // the await must not send this /me at the new server with the new token.
+        const pat = this._pat
+        const base = this.base
+        const r = await fetchRetry(`${base}/api/auth/me`, {
+          headers: officeAuthHeaders({ pat, cookie: '', xsrf: '', write: false }),
           redirect: 'error'
         })
         if (ep !== this._epoch) return false
         const j = (await r.json().catch(() => ({}))) as { success?: boolean; data?: { user?: unknown } }
-        const ok = !!(r.ok && j.success && authMeHasUser(j))
         if (ep !== this._epoch) return false
-        if (ok) this._authed = true
-        else if (ep === this._epoch) this.rejectPat()
-        return ok
+        const ok = !!(r.ok && j.success && authMeHasUser(j))
+        if (ok) { this._authed = true; return true }
+        // 401/403, or a 2xx with no user (revoked pat), is a definite rejection.
+        // 5xx and 429 are not: deleting the token here signs the user out because
+        // the office had a bad minute.
+        if (r.status === 401 || r.status === 403 || r.ok) {
+          if (ep === this._epoch) this.rejectPat()
+          return false
+        }
+        throw new Error(AUTH_RETRY_MSG)
       }
       if (!this.base || this.jar.size() === 0) return false // signed out — nothing to re-auth
       const before = this.jar.header()
-      const r = await fetchRetry(`${this.base}/api/auth/me`, { headers: { Accept: 'application/json', Cookie: before } })
+      const base = this.base
+      const r = await fetchRetry(`${base}/api/auth/me`, { headers: { Accept: 'application/json', Cookie: before } })
+      if (ep !== this._epoch) return false
+      const j = (await r.json().catch(() => ({}))) as { success?: boolean }
+      // Parse before touching the jar. A switch during the body read must not
+      // fold this response's Set-Cookie into the session that replaced us.
       if (ep !== this._epoch) return false
       this.jar.store(r)
-      const j = (await r.json().catch(() => ({}))) as { success?: boolean }
-      if (ep !== this._epoch) return false
       const ok = !!(r.ok && j.success)
-      if (ok) { this._authed = true; this.saveToken() }
-      return ok
-    } catch { return false }
+      if (ok) { this._authed = true; this.saveToken(); return true }
+      if (r.status === 401 || r.status === 403 || r.ok) return false
+      throw new Error(AUTH_RETRY_MSG)
+    } catch (e) {
+      // The newer session is not this probe's to fail. Network errors and the
+      // retry thrown above keep the token when this epoch is still current.
+      if (ep !== this._epoch) return false
+      if ((e as Error)?.message === AUTH_RETRY_MSG) throw e
+      throw new Error(AUTH_RETRY_MSG)
+    }
   }
 
   // The office draws every character from one of 7 pixel-art sprite SHEETS served
@@ -1403,12 +1428,25 @@ export class PixelOfficeClient {
     // A rotated session cookie 401s a GET the same way a POST does. Re-auth once
     // (remember_web or pat_) and retry before telling the UI to sign in again.
     // reauth() is single-flight: every concurrent 401 waits on one /api/auth/me.
-    if (r.status === 401 && ep === this._epoch && await this.reauth()) {
-      ;({ r, before, ep } = await once())
+    // `ep` is the epoch at send time. A 401 that lands after a sign-out or account
+    // switch is stale: do not re-auth, do not retry against the new server, and
+    // do not clear the new session. A transient /me throws and keeps the token.
+    if (r.status === 401 && ep === this._epoch) {
+      const again = await this.reauth()
+      if (ep !== this._epoch) throw new Error('Session expired — reconnect.')
+      // The semicolon-leading assignment must stay inside the block. A bare
+      // `if (again) ;({ ... })` is an empty if, and the retry would always run.
+      if (again) {
+        ;({ r, before, ep } = await once())
+      }
+    } else if (r.status === 401) {
+      throw new Error('Session expired — reconnect.')
     }
     if (r.status === 401) {
-      // Drop the in-memory personal token with the session. The file stays so
-      // autoConnect can try /api/auth/me again; a later call must not keep sending it.
+      // This 401 still belongs to the current session (a definite rejection, or
+      // the retry 401'd too). Drop the in-memory token. A personal token's file
+      // was already removed by reauth on 401/403; a cookie session's file stays
+      // so autoConnect can try /api/auth/me again.
       if (ep === this._epoch) { this._authed = false; this._pat = '' }
       throw new Error('Session expired — reconnect.')
     }
@@ -1417,81 +1455,91 @@ export class PixelOfficeClient {
     return r.json()
   }
 
-  /** One POST attempt with the jar's current CSRF token + cookies. */
-  private async doPost(path: string, body: unknown): Promise<Response> {
+  /** One write attempt. Epoch, server and credentials are the ones at send time,
+   *  so a session switch while the response is in flight cannot retarget it. */
+  private async doSend(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<{ r: Response; ep: number }> {
     const before = this.jar.header()
     const ep = this._epoch
-    const r = await fetchT(`${this.base}${path}`, {
-      method: 'POST',
-      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true, json: true }),
-      body: JSON.stringify(body),
-      ...(this._pat ? { redirect: 'error' as const } : {})
+    const base = this.base
+    const pat = this._pat
+    const xsrf = this.jar.xsrf()
+    const json = body !== undefined
+    const r = await fetchT(`${base}${path}`, {
+      method,
+      headers: officeAuthHeaders({ pat, cookie: before, xsrf, write: true, json }),
+      ...(json ? { body: JSON.stringify(body) } : {}),
+      ...(pat ? { redirect: 'error' as const } : {})
     })
     this.absorbCookies(before, r, ep)
-    return r
+    return { r, ep }
+  }
+
+  /** One POST attempt with the jar's current CSRF token + cookies. */
+  private doPost(path: string, body: unknown): Promise<{ r: Response; ep: number }> {
+    return this.doSend('POST', path, body)
   }
 
   /** One DELETE attempt with the jar's current CSRF token + cookies. */
-  private async doDelete(path: string): Promise<Response> {
-    const before = this.jar.header()
-    const ep = this._epoch
-    const r = await fetchT(`${this.base}${path}`, {
-      method: 'DELETE',
-      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true }),
-      ...(this._pat ? { redirect: 'error' as const } : {})
-    })
-    this.absorbCookies(before, r, ep)
-    return r
+  private doDelete(path: string): Promise<{ r: Response; ep: number }> {
+    return this.doSend('DELETE', path)
   }
 
   /** One PUT attempt with the jar's current CSRF token + cookies. */
-  private async doPut(path: string, body: unknown): Promise<Response> {
-    const before = this.jar.header()
-    const ep = this._epoch
-    const r = await fetchT(`${this.base}${path}`, {
-      method: 'PUT',
-      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true, json: true }),
-      body: JSON.stringify(body),
-      ...(this._pat ? { redirect: 'error' as const } : {})
-    })
-    this.absorbCookies(before, r, ep)
-    return r
+  private doPut(path: string, body: unknown): Promise<{ r: Response; ep: number }> {
+    return this.doSend('PUT', path, body)
   }
 
   /** One PATCH attempt with the jar's current CSRF token + cookies. */
-  private async doPatch(path: string, body: unknown): Promise<Response> {
-    const before = this.jar.header()
-    const ep = this._epoch
-    const r = await fetchT(`${this.base}${path}`, {
-      method: 'PATCH',
-      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true, json: true }),
-      body: JSON.stringify(body),
-      ...(this._pat ? { redirect: 'error' as const } : {})
-    })
-    this.absorbCookies(before, r, ep)
+  private doPatch(path: string, body: unknown): Promise<{ r: Response; ep: number }> {
+    return this.doSend('PATCH', path, body)
+  }
+
+  /**
+   * 419 (stale CSRF) + 401 (session) self-heal for a write. `ep` is the epoch
+   * captured when that attempt was sent, the same way getJson records it.
+   * A 401 or 419 that arrives after a sign-out or account switch is not retried
+   * and does not clear the new session: the old caller is signed-out/stale.
+   * Throws only on a dead session or a transient /me; other statuses are returned
+   * so the caller can read the error body.
+   */
+  private async healWrite(send: () => Promise<{ r: Response; ep: number }>): Promise<Response> {
+    let { r, ep } = await send()
+    // A Laravel 419 ("Page Expired") is a stale/mismatched XSRF token, NOT a dead
+    // session. Silently GET a fresh CSRF token once and retry — otherwise
+    // Make-app / Connect-to-office / Generate-team / the cloud-agent switches
+    // dead-end on an opaque "419" with no self-heal (e.g. after a durable-token
+    // re-auth rotated the session cookie). Never refresh CSRF on a newer session.
+    if (!this._pat && r.status === 419 && ep === this._epoch) {
+      try {
+        const before = this.jar.header()
+        const csrfEp = this._epoch
+        const base = this.base
+        const cr = await fetchRetry(`${base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
+        this.absorbCookies(before, cr, csrfEp)
+      } catch { /* keep the original 419 below */ }
+      if (ep === this._epoch) ({ r, ep } = await send())
+    }
+    // A 401 (vs 419) is an unauthenticated session, but the durable remember_web
+    // token can silently restore it. Re-auth via /api/auth/me once, then retry,
+    // before surfacing "Session expired". The retry uses the same epoch: a switch
+    // that landed while this write was in flight must not resend it.
+    if (r.status === 401 && ep === this._epoch) {
+      const again = await this.reauth()
+      if (ep !== this._epoch) throw new Error('Session expired — reconnect.')
+      if (again && ep === this._epoch) ({ r, ep } = await send())
+    } else if ((r.status === 401 || r.status === 419) && ep !== this._epoch) {
+      throw new Error('Session expired — reconnect.')
+    }
+    if (r.status === 401 || r.status === 419) {
+      if (ep === this._epoch) { this._authed = false; this._pat = '' }
+      throw new Error('Session expired — reconnect.')
+    }
     return r
   }
 
   /** PATCH mirror of postJson: same 419 (stale CSRF) + 401 (session) self-heal. */
   private async patchJson(path: string, body: unknown): Promise<any> {
-    let r = await this.doPatch(path, body)
-    if (!this._pat && r.status === 419) {
-      try {
-        const before = this.jar.header()
-        const ep = this._epoch
-        const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
-        this.absorbCookies(before, cr, ep)
-      } catch { /* keep the original 419 below */ }
-      r = await this.doPatch(path, body)
-    }
-    if (r.status === 401) {
-      if (await this.reauth()) r = await this.doPatch(path, body)
-    }
-    if (r.status === 401 || r.status === 419) {
-      this._authed = false
-      this._pat = ''
-      throw new Error('Session expired — reconnect.')
-    }
+    const r = await this.healWrite(() => this.doPatch(path, body))
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
     if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
@@ -1499,24 +1547,7 @@ export class PixelOfficeClient {
 
   /** DELETE mirror of postJson: same 419 (stale CSRF) + 401 (session) self-heal. */
   private async deleteJson(path: string): Promise<any> {
-    let r = await this.doDelete(path)
-    if (!this._pat && r.status === 419) {
-      try {
-        const before = this.jar.header()
-        const ep = this._epoch
-        const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
-        this.absorbCookies(before, cr, ep)
-      } catch { /* keep the original 419 below */ }
-      r = await this.doDelete(path)
-    }
-    if (r.status === 401) {
-      if (await this.reauth()) r = await this.doDelete(path)
-    }
-    if (r.status === 401 || r.status === 419) {
-      this._authed = false
-      this._pat = ''
-      throw new Error('Session expired — reconnect.')
-    }
+    const r = await this.healWrite(() => this.doDelete(path))
     if (!r.ok) throw new Error(`${path} → ${r.status}`)
     if (!/\/(steer|session-presence)$/.test(path)) this._afterWrite() // a roster/office may have changed
     return r.json().catch(() => ({}))
@@ -1532,35 +1563,8 @@ export class PixelOfficeClient {
   /** POST or PUT with the 419 (stale CSRF) + 401 (session) self-heal; returns the
    *  response whatever its status (throws only on a dead session), so a caller can
    *  read an error body. */
-  private async sendHealed(method: 'POST' | 'PUT', path: string, body: unknown): Promise<Response> {
-    const send = (): Promise<Response> => method === 'PUT' ? this.doPut(path, body) : this.doPost(path, body)
-    let r = await send()
-    // A Laravel 419 ("Page Expired") is a stale/mismatched XSRF token, NOT a dead
-    // session. Silently GET a fresh CSRF token once and retry — otherwise
-    // Make-app / Connect-to-office / Generate-team / the cloud-agent switches
-    // dead-end on an opaque "419" with no self-heal (e.g. after a durable-token
-    // re-auth rotated the session cookie).
-    if (!this._pat && r.status === 419) {
-      try {
-        const before = this.jar.header()
-        const ep = this._epoch
-        const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
-        this.absorbCookies(before, cr, ep)
-      } catch { /* keep the original 419 below */ }
-      r = await send()
-    }
-    // A 401 (vs 419) is an unauthenticated session, but the durable remember_web
-    // token can silently restore it. Re-auth via /api/auth/me once, then retry,
-    // before surfacing "Session expired".
-    if (r.status === 401) {
-      if (await this.reauth()) r = await send()
-    }
-    if (r.status === 401 || r.status === 419) {
-      this._authed = false
-      this._pat = ''
-      throw new Error('Session expired — reconnect.')
-    }
-    return r
+  private sendHealed(method: 'POST' | 'PUT', path: string, body: unknown): Promise<Response> {
+    return this.healWrite(() => method === 'PUT' ? this.doPut(path, body) : this.doPost(path, body))
   }
 
   private postHealed(path: string, body: unknown): Promise<Response> {
