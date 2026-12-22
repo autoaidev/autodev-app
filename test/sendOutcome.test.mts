@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { sendNoteFor, deliveredNote, isConfirmed, plainSendError, savedAsTaskText, sendNoteTtlMs } from '../src/renderer/src/components/agent/sendOutcome.ts'
 import { steerAnswerOf } from '../src/shared/steerAnswer.ts'
-import { classifyHookActivity, ORPHAN_PAUSE_MAX_AGE_MS } from '../src/main/hookActivity.ts'
+import { classifyHookActivity, unseenLoopActivity, ORPHAN_PAUSE_MAX_AGE_MS } from '../src/main/hookActivity.ts'
+import { hostPlaceOf, officeSignInOf } from '../src/main/machineIdentity.ts'
 import { importBundled } from './_bundle.mts'
 
 const { runsElsewhere } = await importBundled<typeof import('../src/renderer/src/services/model.ts')>('src/renderer/src/services/model.ts')
@@ -82,12 +83,16 @@ test('a sign-in pause with no loop here is believed only while it is recent', ()
   assert.match(read('src/main/agentManager.ts'), /since === undefined \? ORPHAN_PAUSE_MAX_AGE_MS : undefined/)
 })
 
-test('online in the office with no loop on this computer = it runs elsewhere; retry starts nothing', () => {
-  assert.equal(runsElsewhere({ online: true, localLoop: false }), true)
-  assert.equal(runsElsewhere({ online: true, localLoop: true }), false, 'it runs here')
-  assert.equal(runsElsewhere({ online: false, localLoop: false }), false, 'stopped: starting it here is fine')
-  assert.equal(runsElsewhere({ online: true, localLoop: false, officeOperate: true }), false, 'operated in a terminal here')
-  assert.equal(runsElsewhere({ online: true }), false, 'unknown is not "elsewhere"')
+test('"another computer" only when the office says so; an unseen local loop keeps the command and the retry', () => {
+  // The office's host report names another machine, online, no loop found here.
+  assert.equal(runsElsewhere({ online: true, localLoop: false, runsOn: 'elsewhere' }), true)
+  // macOS / Windows: a terminal `autodev start` on THIS computer is never found by the
+  // app (localLoop false). The office places it here, or says nothing: not elsewhere.
+  assert.equal(runsElsewhere({ online: true, localLoop: false, runsOn: 'here' }), false)
+  assert.equal(runsElsewhere({ online: true, localLoop: false }), false, 'cannot tell is not "elsewhere"')
+  assert.equal(runsElsewhere({ online: true, localLoop: true, runsOn: 'elsewhere' }), false, 'a loop found here wins over a stale host report')
+  assert.equal(runsElsewhere({ online: false, localLoop: false, runsOn: 'elsewhere' }), false, 'stopped: starting it here is fine')
+  assert.equal(runsElsewhere({ online: true, localLoop: false, runsOn: 'elsewhere', officeOperate: true }), false, 'operated in a terminal here')
   assert.equal(runsElsewhere(null), false)
   const store = read('src/renderer/src/services/agentStore.ts')
   const retry = store.slice(store.indexOf('async retryAfterSignIn'), store.indexOf('async remove('))
@@ -97,4 +102,53 @@ test('online in the office with no loop on this computer = it runs elsewhere; re
   for (const f of ['src/renderer/src/components/agent/AgentDetail.tsx', 'src/renderer/src/views/OfficeView.tsx', 'src/renderer/src/views/FleetView.tsx']) {
     assert.match(read(f), /retryAfterSignIn\(/, f)
   }
+})
+
+test('the office host report: here, elsewhere, or cannot tell', () => {
+  const self = { machineFp: 'aa11', osUser: 'me' }
+  assert.equal(hostPlaceOf({ machineFp: 'AA11', osUser: 'someone' }, self), 'here', 'this computer, any OS account')
+  assert.equal(hostPlaceOf({ machineFp: 'bb22', osUser: 'me' }, self), 'elsewhere')
+  assert.equal(hostPlaceOf(null, self), undefined, 'an old CLI reported nothing')
+  assert.equal(hostPlaceOf({ osUser: 'me' }, self), undefined)
+  assert.equal(hostPlaceOf({ machineFp: 'bb22' }, { osUser: 'me' }), undefined, 'this computer has no fingerprint')
+})
+
+test('the office sign-in signal: attention needs-auth / signIn', () => {
+  assert.deepEqual(officeSignInOf({ attention: 'needs-auth', signIn: { provider: 'claude', label: 'Claude', command: 'claude /login' } }), { provider: 'claude', command: 'claude /login' })
+  assert.deepEqual(officeSignInOf({ attention: 'needs-auth', signIn: null }), {})
+  assert.deepEqual(officeSignInOf({ attention: 'needs-auth', signIn: { provider: 'provider' } }), {}, 'the placeholder family is no provider')
+  assert.equal(officeSignInOf({ attention: null, signIn: null }), undefined)
+  assert.equal(officeSignInOf({ attention: 'provider-down' }), undefined)
+  assert.equal(officeSignInOf(undefined), undefined)
+})
+
+test('a paused loop the app cannot see never drops out: the office signal outlives the 15-minute cutoff', () => {
+  const NOW = 1_000_000_000_000
+  const tail = (ago: number): string => JSON.stringify({ hook_event_name: 'reauth_required', timestamp: new Date(NOW - ago).toISOString() })
+  const twoHours = 2 * 3600_000
+  // What main reads for a folder with no loop found here (macOS / Windows terminal loop).
+  const local = classifyHookActivity(tail(twoHours), NOW, NOW - twoHours, undefined, ORPHAN_PAUSE_MAX_AGE_MS)
+  assert.equal(local, 'idle', 'the local file alone ages out')
+  assert.equal(unseenLoopActivity(local, true), 'needs-auth', 'the office still says it waits for a sign-in')
+  assert.equal(unseenLoopActivity(local, false), null, 'no office signal and an old pause: the office status stands')
+  // Within 15 minutes the local file is enough, office silent (an older Pixel Office).
+  const recent = classifyHookActivity(tail(60_000), NOW, NOW - 60_000, undefined, ORPHAN_PAUSE_MAX_AGE_MS)
+  assert.equal(unseenLoopActivity(recent, false), 'needs-auth')
+  assert.equal(unseenLoopActivity(null, true), 'needs-auth', 'no folder file at all')
+  assert.equal(unseenLoopActivity('working', false), 'working')
+  // Wired: the roster's signal reaches readState, and it is asked before the local file.
+  const mgr = read('src/main/agentManager.ts')
+  assert.match(mgr, /unseenLoopActivity\(this\._localHookActivity\(path\), !!presence\?\.signIn\)/)
+  assert.match(mgr, /runsOn: presence\?\.hostPlace/)
+  assert.match(read('src/main/index.ts'), /hostPlace: a\.hostPlace, signIn: a\.signIn/)
+  assert.match(read('src/main/pixelOffice.ts'), /hostPlace: hostPlaceOf\(a\.host, machineSelf\(\)\),\s+signIn: officeSignInOf\(a\)/)
+})
+
+test('an unseen loop paused on this computer: the banner has the command and the retry', () => {
+  const office = read('src/renderer/src/views/OfficeView.tsx')
+  // "elsewhere" in the office needs the host report, never just "no loop found".
+  assert.match(office, /a\.hostPlace === 'elsewhere'/)
+  assert.doesNotMatch(office, /if \(a\.online\) return 'elsewhere'/, 'online without a folder is not proof of another computer')
+  const banner = read('src/renderer/src/components/agent/ReauthHint.tsx')
+  assert.match(banner, /away \? \(\s*<ElsewhereText/, 'the command is hidden only when it runs elsewhere')
 })

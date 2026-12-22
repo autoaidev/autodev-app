@@ -11,7 +11,7 @@ import { isValidSessionId, safeSeg, safeMcpUrl, safeWsUrl, isSecureBaseUrl } fro
 import { officeAuthHeaders, type AccountGrant } from './oauthPkce'
 import { revokeOAuthToken } from './oauthRevoke'
 import { humanizeFetchError } from './netError'
-import { machineHereOf, machineSelf, type MachineHere } from './machineIdentity'
+import { machineHereOf, hostPlaceOf, officeSignInOf, machineSelf, type MachineHere, type HostPlace, type OfficeSignIn } from './machineIdentity'
 // NOTE: appSettings imports DEFAULT_OFFICE_BASE from this module; the dependency
 // is only ever used inside function bodies (never at module top level) on both
 // sides, so the cycle resolves before either is called.
@@ -149,6 +149,10 @@ export interface OfficeAgent {
   /** Set when the office says this character last ran on THIS computer (salted
    *  machine hash match, see machineIdentity.ts); `sameUser` false = another OS account. */
   machineHere?: MachineHere
+  /** Which computer it runs on per the office's host report; absent = cannot tell. */
+  hostPlace?: HostPlace
+  /** The office says it waits for a provider sign-in (attention 'needs-auth' / signIn). */
+  signIn?: OfficeSignIn
   /** The office says this character is waiting out a provider outage (e.g. Grok
    *  down) — mapped from the raw row by shared/providerOutage officeAgentProviderWait. */
   providerWait?: ProviderWait
@@ -1856,6 +1860,8 @@ export class PixelOfficeClient {
         reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined,
         wake: wakeOf(a.wake),
         machineHere: machineHereOf(a.host, machineSelf()),
+        hostPlace: hostPlaceOf(a.host, machineSelf()),
+        signIn: officeSignInOf(a),
         providerWait: officeAgentProviderWait(a, Date.now()) ?? undefined
       }, this.ownSessions?.view(o.slug, String(a.id)) ?? null))
     }

@@ -58,6 +58,8 @@ export interface AgentState {
   external?: boolean
   /** A loop for this folder runs on THIS computer (main's readState). */
   localLoop?: boolean
+  /** Which computer the office's host report places it on; absent = cannot tell. */
+  runsOn?: 'here' | 'elsewhere'
   online?: boolean
   activity: Activity
   tasks: { total: number; remaining: number; done: number }
@@ -574,12 +576,18 @@ export function agentEqual(a: AgentState, b: AgentState): boolean {
 }
 
 /**
- * The office reports this character online, but no loop for it runs on this
- * computer: it runs on another one. Starting or restarting it here would make a
- * second copy that takes the office connection away from the first. Every "retry"
- * and "sign in" path asks this before it starts anything (agentStore.retryAfterSignIn).
+ * This character runs on ANOTHER computer — said only when the office's host report
+ * names a different machine (`runsOn: 'elsewhere'`) while it is online and no loop
+ * for it was found here. Starting it here would make a second copy that takes the
+ * office connection away from the first.
+ *
+ * "No loop found here" alone proves nothing: loops the app did not start are only
+ * detected on Linux for the same OS user. A terminal `autodev start` on macOS or
+ * Windows is on THIS computer and reads `localLoop: false`. When the office did not
+ * say where it runs, the answer is "can't tell" → false: the user gets the login
+ * command and the retry (on one machine the CLI's workspace lock refuses a second loop).
  */
-export function runsElsewhere(a: { online?: boolean; localLoop?: boolean; officeOperate?: boolean } | null | undefined): boolean {
-  return !!a && a.online === true && a.localLoop === false && !a.officeOperate
+export function runsElsewhere(a: { online?: boolean; localLoop?: boolean; officeOperate?: boolean; runsOn?: 'here' | 'elsewhere' } | null | undefined): boolean {
+  return !!a && a.online === true && a.localLoop === false && a.runsOn === 'elsewhere' && !a.officeOperate
 }
 export const RUNS_ELSEWHERE_NOTE = 'Running on another computer'

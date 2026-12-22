@@ -91,7 +91,7 @@ const EMPTY_AGENTS: OfficeAgent[] = []
 
 /** Shallow equality for the per-agent latest-event label map. */
 /** One tracked local workspace, as the Office view needs it (see rebuildLocal). */
-type LocalEntry = LocalRef & { /** Online in the office with no loop on this computer. */ elsewhere?: boolean; activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
+type LocalEntry = LocalRef & { /** The office places it on another computer, and no loop for it was found here. */ elsewhere?: boolean; /** A loop for it was found on this computer. */ hereLoop?: boolean; activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
 
 const NO_OFFICES: OfficeGroup[] = []
 
@@ -406,6 +406,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       const entry: LocalEntry = {
         activity: a.activity,
         elsewhere: runsElsewhere(a),
+        hereLoop: a.localLoop === true,
         text: (a.currentTask || '').trim() || undefined,
         since: workingSinceRef.current.get(a.path),
         lastActivity: lastActivityRef.current.get(a.path)?.ts,
@@ -458,14 +459,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // Provider outage: the local hooks (works with no office at all) or the office's
     // own report (officeAgentProviderWait adapter). A waiting loop is not working.
     const wait = characterProviderWait(a, local)
-    if (wait) return { working: false, lastActivity: local?.lastActivity, needsAuth: local?.activity === 'needs-auth', authMessage: local?.authMessage, authProvider: local?.authProvider, wait }
+    // Sign-in needed: a folder here answers through main (which already folds in the
+    // office's signal for a loop it cannot see); a character with no folder here has
+    // only the office's own attention / signIn to go by.
+    const needsAuth = local?.path ? local.activity === 'needs-auth' : !!a.signIn && a.online
+    const authProvider = local?.authProvider || a.signIn?.provider
+    if (wait) return { working: false, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider, wait }
     const working = characterWorking(a, local?.activity)
     // Prefer the office's own live narration (status) as the "what it's doing" line;
     // else the local current task. Never fabricated — undefined falls back to "Working…".
     const text = working ? workingText(a.status, local?.text) : undefined
-    // A locally-tracked agent paused for re-auth surfaces its provider sign-in action.
-    const needsAuth = local?.activity === 'needs-auth'
-    return { working, text, since: local?.since, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider: local?.authProvider }
+    return { working, text, since: local?.since, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider }
   }, [localByKey])
 
   // Office-agent ids that are working right now, for the rail's breathing segment
@@ -720,8 +724,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // confidently online AND confidently not-local; any uncertainty leaves it false →
   // Operate stays offered (fail open). The copy stays neutral ("not managed here"),
   // never asserting "another PC", for the truly-unknown case discovery can't place.
+  // The office's host report places this online character on ANOTHER computer, and
+  // nothing here runs it. A folder of it on this computer is then only a leftover:
+  // it must not make the character operable / stoppable here (Operate would take its
+  // session) or file its office under "On this machine". Absent host report = can't
+  // tell = not "another computer".
+  const onOtherMachine = useCallback((a: OfficeAgent): boolean =>
+    !!a.online && a.hostPlace === 'elsewhere' && !a.ownSession && !loopOf(a) && !localOf(a)?.hereLoop,
+  [localByKey, loopOf])
   const isLocalAgent = useCallback((a: OfficeAgent): boolean => {
     if (a.ownSession) return true // the user's own session, in a folder on this machine
+    if (onOtherMachine(a)) return false
     const e = localOf(a)
     if (e?.path) return true
     // Also LOCAL when a same-host loop (Part A) is bound to this character — a loop
@@ -730,7 +743,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // slug/id the card is matched on, so an untracked-but-local character flips from
     // "on another PC" to a normal, operable local character.
     return !!loopOf(a)
-  }, [localByKey, loopOf])
+  }, [localByKey, loopOf, onOtherMachine])
   const liveElsewhere = useCallback(
     (a: OfficeAgent): boolean => !!a.online && !isLocalAgent(a),
     [isLocalAgent]
@@ -771,7 +784,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // sortedOffices; empty buckets are dropped at render (no header).
   const officeSections = useMemo(() => {
     const isTrackedLocal = (a: OfficeAgent): boolean =>
-      !!(a.ownSession || localOf(a)?.path)
+      !!(a.ownSession || (localOf(a)?.path && !onOtherMachine(a)))
     const loopOwnerFor = (a: OfficeAgent): LocalLoopOwner | undefined => loopOf(a)
 
     const local: OfficeGroup[] = []
@@ -1554,6 +1567,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── connected: rail + detail ──
   const running = selectedGroup ? selectedGroup.onlineCount > 0 || spawnedOffices.has(selectedGroup.slug) : false
+  // Online, but nothing of it runs on this computer (e.g. every live character is on
+  // another machine): there is nothing here for "Stop all" to stop.
+  const watchOnlyHere = !!selectedGroup && !spawnedOffices.has(selectedGroup.slug)
+    && selectedGroup.agents.some((a) => a.online && !a.cloud) && !selectedGroup.agents.some(isLocalAgent)
   const total = selectedGroup?.agents.length ?? 0
   const online = selectedGroup?.onlineCount ?? 0
   // Offline characters AutoDev would start (not the ones the user's own session runs).
@@ -1584,13 +1601,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const retryCharacterSignIn = async (a: OfficeAgent): Promise<RetryOutcome> => {
     if (liveOpTermId(a.officeSlug, a.id)) { await restartCharacter(a); return 'restarted' }
     const local = localOf(a)
-    if (local?.elsewhere) return 'elsewhere'
-    if (!local?.path) {
-      // No folder of it here at all: online means it runs somewhere else.
-      if (a.online) return 'elsewhere'
-      await restartCharacter(a)
-      return 'restarted'
-    }
+    if (local?.elsewhere || onOtherMachine(a)) return 'elsewhere'
+    // No folder of it here: nothing of ours to restart (the banner offers no retry).
+    if (!local?.path) return 'resumed'
     const r = await agentActions.retryAfterSignIn(local.path)
     if (r === 'restarted') actions.toast(`Restarted ${a.name}`)
     return r
@@ -1601,20 +1614,28 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const w = workingFor(a)
     if (!w.needsAuth) return null
     const provider = w.authProvider || a.provider
-    const elsewhere = !!localOf(a)?.elsewhere && !liveOpTermId(a.officeSlug, a.id)
+    const here = !!liveOpTermId(a.officeSlug, a.id)
+    const elsewhere = !here && (!!localOf(a)?.elsewhere || onOtherMachine(a))
+    // Something of ours to restart: a terminal of this app, or a folder here.
+    const canRetry = here || !!localOf(a)?.path
     return (
       <ReauthBanner
         name={a.name}
         provider={provider}
         elsewhere={elsewhere}
         column={column}
-        onRetry={() => retryCharacterSignIn(a)}
-        onSignIn={!elsewhere && /grok/i.test(provider || '') ? () => setSignInAgent(a) : undefined}
+        onRetry={canRetry ? () => retryCharacterSignIn(a) : undefined}
+        onSignIn={!elsewhere && canRetry && /grok/i.test(provider || '') ? () => setSignInAgent(a) : undefined}
       />
     )
   }
   // (Not a hook: this runs after the signed-out early return.)
   const confirmedIds = new Set(messages.filter((m) => m.deliveredAt).map((m) => String(m.id).replace(/^m-/, '')))
+  // Your newest steer to the focused character, for the Cards stream's lasting mark.
+  const lastSteerRow = [...messages].reverse().find((m) => m.role === 'user' && (m.kind === 'steer' || m.kind === 'steer-queued'))
+  const lastSent = lastSteerRow
+    ? { text: lastSteerRow.text, at: lastSteerRow.at, state: lastSteerRow.kind === 'steer-queued' ? 'saved' as const : lastSteerRow.deliveredAt ? 'delivered' as const : 'sent' as const }
+    : undefined
   const watchMessages = messages.filter((m) => m.role === 'assistant' || m.role === 'system')
   const stream = focusedChar ? (
     <>
@@ -1625,6 +1646,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         disabled={!focusedChar.online}
         onSend={(t) => steer(focusedChar.id, t, true)}
         confirmedIds={confirmedIds}
+        lastSent={lastSent}
         onOpenAgent={() => openAgentTab(focusedChar)}
         advanced={advanced}
       />
@@ -2103,7 +2125,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   {spawningOffice === selectedGroup.slug ? 'Starting…' : 'Run it here anyway'}
                 </Button>
               )}
-              {running && !otherAccountOf.has(selectedGroup.slug) && (
+              {running && !watchOnlyHere && !otherAccountOf.has(selectedGroup.slug) && (
                 <Button variant="secondary" size="sm" danger disabled={stoppingOffice === selectedGroup.slug} onClick={() => stopOffice(selectedGroup)}>
                   {stoppingOffice === selectedGroup.slug ? 'Stopping…' : 'Stop all'}
                 </Button>

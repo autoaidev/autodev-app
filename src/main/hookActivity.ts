@@ -172,6 +172,24 @@ export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: n
  * at once. (This used to read "just started, so working" — which then stayed WORKING
  * for as long as no task came.)
  */
+/**
+ * Activity of a character the OFFICE has online while this app found no loop for it
+ * here — which is every loop the app did not start on macOS and Windows, a loop of
+ * another OS user on Linux, and a loop on another computer.
+ *
+ * The office's sign-in signal (`officeSignIn`: roster attention 'needs-auth' /
+ * signIn) comes first: it is set by the CLI's report, cleared on proof, and has no
+ * age limit — so a paused loop the app cannot see never drops out of "needs sign-in".
+ * `localHook` is the folder's own hooks reading, already age-limited by the caller
+ * (ORPHAN_PAUSE_MAX_AGE_MS) because with no loop here an old pause is history.
+ * Null = nothing to add: use the office's status.
+ */
+export function unseenLoopActivity(localHook: Activity | null, officeSignIn: boolean): 'needs-auth' | 'rate-limited' | 'working' | null {
+  if (officeSignIn) return 'needs-auth'
+  if (localHook === 'needs-auth' || localHook === 'rate-limited' || localHook === 'working') return localHook
+  return null
+}
+
 export function liveLoopActivity(hook: Activity | null): Activity {
   return hook ?? 'idle'
 }

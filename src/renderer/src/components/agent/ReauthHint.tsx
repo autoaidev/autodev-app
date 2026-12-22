@@ -56,8 +56,9 @@ export interface ReauthBannerProps {
   provider?: string
   /** It runs on another computer: explain, and offer nothing to start here. */
   elsewhere?: boolean
-  /** Restart the agent now that the user has signed in. */
-  onRetry: () => void | RetryOutcome | Promise<void | RetryOutcome>
+  /** Restart the agent now that the user has signed in. Leave out when nothing of
+   *  this app runs it (no folder here): the command is shown, with no button. */
+  onRetry?: () => void | RetryOutcome | Promise<void | RetryOutcome>
   /** A guided sign-in for this provider (grok's device-code terminal), when there is one. */
   onSignIn?: () => void
   /** Keep the content in the chat column (Modern: 860px, centred) instead of the full pane. */
@@ -70,7 +71,7 @@ function useRetry(onRetry: ReauthBannerProps['onRetry']): { busy: boolean; outco
   const retry = async (): Promise<void> => {
     if (busy) return
     setBusy(true)
-    try { setOutcome((await onRetry()) || null) } finally { setBusy(false) }
+    try { setOutcome((await onRetry?.()) || null) } finally { setBusy(false) }
   }
   return { busy, outcome, retry }
 }
@@ -125,9 +126,11 @@ export function ReauthBanner({ name, provider, elsewhere = false, onRetry, onSig
                 Sign in to {auth.label}…
               </Button>
             )}
-            <Button size="sm" variant={onSignIn ? 'secondary' : 'primary'} disabled={busy} onClick={() => void retry()}>
-              <Icon name="restart" size={11} color={onSignIn ? undefined : 'var(--tx-onaccent)'} /> {busy ? 'Checking…' : "I've signed in — retry"}
-            </Button>
+            {onRetry && (
+              <Button size="sm" variant={onSignIn ? 'secondary' : 'primary'} disabled={busy} onClick={() => void retry()}>
+                <Icon name="restart" size={11} color={onSignIn ? undefined : 'var(--tx-onaccent)'} /> {busy ? 'Checking…' : "I've signed in — retry"}
+              </Button>
+            )}
           </div>
         )}
       </div>

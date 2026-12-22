@@ -62,6 +62,39 @@ export function machineSelf(): MachineSelf {
  *  this computer. `sameUser` false = another OS account here (named by `user`). */
 export interface MachineHere { user: string; sameUser: boolean }
 
+/** Which computer a character runs on, as far as the office's host report can say. */
+export type HostPlace = 'here' | 'elsewhere'
+
+/**
+ * Pure: 'elsewhere' ONLY when the office reports a machine fingerprint and it is
+ * not this computer's; 'here' when it is this one (any OS account). Undefined when
+ * nothing was reported (old CLIs) or this computer has no fingerprint — then nobody
+ * can tell, and the app must not claim "another computer".
+ */
+export function hostPlaceOf(host: unknown, self: MachineSelf): HostPlace | undefined {
+  if (!host || typeof host !== 'object' || !self.machineFp) return undefined
+  const fp = (host as { machineFp?: unknown }).machineFp
+  if (typeof fp !== 'string' || !fp.trim()) return undefined
+  return fp.trim().toLowerCase() === self.machineFp ? 'here' : 'elsewhere'
+}
+
+/**
+ * Pure: the office's own "this character is waiting for a provider sign-in" signal
+ * (roster `attention: 'needs-auth'` + `signIn`, Pixel Office LoginNeeded). It is set
+ * on the CLI's report and cleared on proof, so it needs no file and no age limit —
+ * the one sign-in signal the app has for a loop it cannot see.
+ */
+export interface OfficeSignIn { provider?: string; command?: string }
+export function officeSignInOf(row: unknown): OfficeSignIn | undefined {
+  if (!row || typeof row !== 'object') return undefined
+  const r = row as { attention?: unknown; signIn?: unknown }
+  const s = r.signIn && typeof r.signIn === 'object' ? (r.signIn as { provider?: unknown; command?: unknown }) : null
+  if (r.attention !== 'needs-auth' && !s) return undefined
+  const provider = typeof s?.provider === 'string' && s.provider.trim() && s.provider !== 'provider' ? s.provider.trim() : undefined
+  const command = typeof s?.command === 'string' && s.command.trim() ? s.command.trim().slice(0, 200) : undefined
+  return { ...(provider ? { provider } : {}), ...(command ? { command } : {}) }
+}
+
 /** Pure: compare an agent's reported `host` (office agent list) with this machine.
  *  Undefined when nothing was reported (old CLIs), no local fingerprint, or another
  *  computer. Usernames compare case-insensitively on Windows/macOS only. */

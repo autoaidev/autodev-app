@@ -26,6 +26,9 @@ export interface AgentStreamProps {
   onOpenAgent: () => void
   /** Ids of this character's messages the receiver has confirmed (office `deliveredAt`). */
   confirmedIds?: ReadonlySet<string>
+  /** Your newest message to this character (the stream itself lists only what the
+   *  agent said), so it keeps a lasting Sent / Delivered / Saved-as-a-task mark here. */
+  lastSent?: { text: string; at?: string | number; state: 'sent' | 'delivered' | 'saved' }
   /**
    * Advanced shows the full scrolling timeline + live steer composer. Basic (false)
    * collapses this bottom feed to a compact 2–3 line "latest status" summary (the
@@ -53,6 +56,7 @@ export function AgentStream({
   onSend,
   onOpenAgent,
   confirmedIds,
+  lastSent,
   advanced = false,
   hideHeader = false
 }: AgentStreamProps): React.JSX.Element {
@@ -286,6 +290,21 @@ export function AgentStream({
           </div>
         ))}
       </div>
+
+      {/* Your newest message and what became of it — it stays after the note under
+          the composer has gone, like the mark on the Chat tab's bubble. */}
+      {lastSent && (
+        <div
+          data-last-sent={lastSent.state}
+          style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '0 16px 8px', fontSize: 'var(--fs-desc)', color: 'var(--tx-3)', minWidth: 0 }}
+        >
+          <span style={{ flex: 'none', color: 'var(--tx-4)' }}>You{lastSent.at ? ` · ${hhmm(lastSent.at)}` : ''}</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--tx-2)' }} title={lastSent.text}>{lastSent.text}</span>
+          <span style={{ flex: 'none', color: lastSent.state === 'delivered' ? 'var(--st-good-ink)' : 'var(--tx-3)' }}>
+            {lastSent.state === 'delivered' ? '✓ Delivered' : lastSent.state === 'saved' ? 'Saved as a task' : '↗ Sent'}
+          </span>
+        </div>
+      )}
 
       {/* composer — live steer to the focused character */}
       <form

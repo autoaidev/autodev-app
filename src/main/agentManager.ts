@@ -13,7 +13,7 @@ import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { parseBootTime, parseProcStat } from './runningAgents'
-import { classifyHookActivity, liveLoopActivity, STALE_MS, ORPHAN_PAUSE_MAX_AGE_MS, type Activity } from './hookActivity'
+import { classifyHookActivity, liveLoopActivity, unseenLoopActivity, STALE_MS, ORPHAN_PAUSE_MAX_AGE_MS, type Activity } from './hookActivity'
 import { providerWaitFromHooks, waitDetail, type ProviderWait } from '../shared/providerOutage'
 import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
@@ -296,6 +296,11 @@ export interface AgentState {
    *  by cwd). False while `running` is true means the office alone keeps it online:
    *  it runs somewhere else, and starting it here would make a second copy. */
   localLoop?: boolean
+  /** Which computer the office's host report places it on. Absent = the office did
+   *  not say (or this computer has no fingerprint): then nobody can tell. Loops the
+   *  app did not start are only found on Linux for the same OS user, so `localLoop:
+   *  false` alone is NOT "another computer". */
+  runsOn?: 'here' | 'elsewhere'
   /** Connected as a live character in the pixel office (presence WS open) — true
    *  even when this app can see no LOCAL loop (e.g. an mcp-operate bridge or a
    *  loop running on a remote VM keeps the office character online). */
@@ -1108,7 +1113,7 @@ export class AgentManager extends EventEmitter {
         const prev = this._officeOnline.get(k)
         // A leader swap is a change too, so Fleet/Agents re-order + re-badge on this poll.
         // …and so is a rename: the rows show the character's current name.
-        if (!prev || prev.online !== v.online || prev.status !== v.status || !!prev.isLeader !== !!v.isLeader || prev.name !== v.name) { changed = true; break }
+        if (!prev || prev.online !== v.online || prev.status !== v.status || !!prev.isLeader !== !!v.isLeader || prev.name !== v.name || prev.hostPlace !== v.hostPlace || !!prev.signIn !== !!v.signIn || prev.signIn?.provider !== v.signIn?.provider) { changed = true; break }
       }
     }
     this._officeOnline = next
@@ -1275,10 +1280,12 @@ export class AgentManager extends EventEmitter {
       // loop this app can't see in /proc), let its FRESH local 'working' / pause
       // signal win immediately — the office presence poll is up to 8s behind. A
       // remote / mcp-operate character has no local hooks (null) → office status.
-      const local = this._localHookActivity(path)
-      if (local === 'needs-auth') { activity = 'needs-auth'; error = 'Provider login expired — re-authenticate to resume.' }
-      else if (local === 'rate-limited') { activity = 'rate-limited'; error = 'Rate-limited by the provider — auto-resumes when the window clears.' }
-      else if (local === 'working') activity = 'working'
+      // The office's own sign-in signal comes first, then a RECENT local pause
+      // (see unseenLoopActivity); else the office's status.
+      const unseen = unseenLoopActivity(this._localHookActivity(path), !!presence?.signIn)
+      if (unseen === 'needs-auth') { activity = 'needs-auth'; error = 'Provider login expired — re-authenticate to resume.' }
+      else if (unseen === 'rate-limited') { activity = 'rate-limited'; error = 'Rate-limited by the provider — auto-resumes when the window clears.' }
+      else if (unseen === 'working') activity = 'working'
       else activity = this._officeActivity(presence?.status)
     } else {
       exitCode = this._lastExit.get(path)
@@ -1321,7 +1328,8 @@ export class AgentManager extends EventEmitter {
     if (activity === 'needs-auth') {
       const d = this._reauthDetail(path)
       if (d?.message) { authMessage = d.message; error = d.message }
-      authProvider = d?.provider || settings.provider || undefined
+      // No loop here to have written the reason: the office names the provider.
+      authProvider = (!localRunning && presence?.signIn?.provider) || d?.provider || presence?.signIn?.provider || settings.provider || undefined
     }
     return {
       path,
@@ -1332,6 +1340,7 @@ export class AgentManager extends EventEmitter {
       wsUrl: settings.wsUrl,
       running,
       localLoop: localRunning,
+      runsOn: presence?.hostPlace,
       online: officeOnline,
       activity,
       tasks: { total: todo.total, remaining: todo.remaining, done: todo.done },

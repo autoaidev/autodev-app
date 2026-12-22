@@ -407,7 +407,7 @@ async function refreshOfficePresence(maxAgeMs = 0): Promise<void> {
     const r = await office.listAgentsDetailed({ maxAgeMs })
     _lastPresenceSweepAt = Date.now()
     rosters = r.rosters
-    const changed = manager.setOfficeOnline(r.agents.map((a) => ({ slug: a.slug, id: a.id, online: a.online, status: a.status, officeSlug: a.officeSlug, avatarUrl: a.avatarUrl, color: a.color, isLeader: a.isLeader, name: a.name })))
+    const changed = manager.setOfficeOnline(r.agents.map((a) => ({ slug: a.slug, id: a.id, online: a.online, status: a.status, officeSlug: a.officeSlug, avatarUrl: a.avatarUrl, color: a.color, isLeader: a.isLeader, name: a.name, hostPlace: a.hostPlace, signIn: a.signIn })))
     if (changed) broadcast('agents:changed', null)
   } catch { /* not connected / offline — leave office presence empty */ }
   // Piggyback the hosted-office reconcile on the same roster fetch (no extra
