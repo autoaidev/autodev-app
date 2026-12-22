@@ -50,6 +50,10 @@ export interface OfficeAgent {
    *  the reported salted machine hash with its own). `sameUser` false = another OS
    *  account here, named by `user`. Absent for other computers and old CLIs. */
   machineHere?: { user: string; sameUser: boolean }
+  /** Which computer it runs on per the office's host report; absent = cannot tell. */
+  hostPlace?: 'here' | 'elsewhere'
+  /** The office says it waits for a provider sign-in (its attention / signIn fields). */
+  signIn?: { provider?: string; command?: string }
   /** The office says this character is waiting out a provider outage (Grok down…).
    *  Mapped main-side by shared/providerOutage officeAgentProviderWait. */
   providerWait?: ProviderWait
@@ -238,6 +242,8 @@ export interface ChatMessage {
   text: string
   kind?: string
   at?: string | number
+  /** Epoch ms the receiver confirmed it (steer rows); absent = sent, not confirmed. */
+  deliveredAt?: number
 }
 
 /** Per-character segment-tick state for the OfficeCard rail. */

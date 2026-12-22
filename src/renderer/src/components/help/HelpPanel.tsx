@@ -27,7 +27,6 @@ import { useAgents } from '@renderer/services/agentStore'
 
 interface Probe {
   cli: boolean | null
-  officeUrl: string
   connected: boolean | null
 }
 
@@ -43,7 +42,7 @@ export interface HelpPanelProps {
 export function HelpPanel({ open, onClose }: HelpPanelProps): React.JSX.Element | null {
   const app = useAppActions()
   const agents = useAgents()
-  const [probe, setProbe] = React.useState<Probe>({ cli: null, officeUrl: '', connected: null })
+  const [probe, setProbe] = React.useState<Probe>({ cli: null, connected: null })
 
   // Re-probe the real signals every time the panel opens so the checklist reflects
   // the live state (the user may have just set a URL / signed in and reopened it).
@@ -51,18 +50,12 @@ export function HelpPanel({ open, onClose }: HelpPanelProps): React.JSX.Element 
     if (!open) return
     let alive = true
     void (async () => {
-      const next: Probe = { cli: null, officeUrl: '', connected: null }
+      const next: Probe = { cli: null, connected: null }
       try {
         const c = (await window.api.cliCheck()) as { found: boolean }
         next.cli = !!c?.found
       } catch {
         next.cli = false
-      }
-      try {
-        const cfg = (await window.api.getSettings()) as { officeBaseUrl?: string }
-        next.officeUrl = cfg?.officeBaseUrl || ''
-      } catch {
-        next.officeUrl = ''
       }
       try {
         const s = (await window.api.officeStatus()) as { connected: boolean }
@@ -104,48 +97,49 @@ export function HelpPanel({ open, onClose }: HelpPanelProps): React.JSX.Element 
     /** Advisory steps can't be verified by the app (no provider-auth probe IPC), so
      *  they render as a neutral to-do with a command — never a false "done"/"missing". */
     advisory?: boolean
+    /** Nice to have, not part of "done": someone who only runs agents here never needs it. */
+    optional?: boolean
     action?: { label: string; run: () => void }
   }[] = [
+    // Ordered as a newcomer needs them: the two things an agent cannot run without,
+    // then the first agent, then the optional shared office. (There used to be a
+    // separate "Set your Pixel Office URL" step: the public server is the default,
+    // so it was a required-looking step with nothing to do.)
     {
       key: 'cli',
       title: 'Install the AutoDev CLI',
       done: probe.cli,
-      body: 'The runner that actually drives your agents on this machine. Everything else needs it.',
+      body: 'The engine that runs your agents on this computer. Everything else needs it.',
       action: { label: 'Get the CLI', run: () => openUrl(CLI_DOWNLOAD) }
     },
     {
-      key: 'url',
-      title: 'Set your Pixel Office URL',
-      done: probe.officeUrl ? true : false,
-      body: 'The server your agents connect to for shared offices, chat and A2A. Optional for local-only agents.',
-      action: { label: 'Open Settings', run: () => go(() => app.navigate('settings')) }
-    },
-    {
-      key: 'signin',
-      title: 'Sign in to your office',
-      done: probe.connected,
-      body: 'Connect with your office email + password to see characters, spawn teams and use office-backed flows.',
-      action: { label: 'Open Office', run: () => go(() => app.navigate('office')) }
-    },
-    {
       key: 'provider-auth',
-      title: 'Sign in to your provider',
+      title: 'Sign in to an AI provider',
       done: false,
       advisory: true,
-      body: 'Your agents run on a provider CLI (Claude, Grok, OpenCode, Copilot) that must be logged in on THIS machine. Run it once in a terminal and follow its login — otherwise a headless loop or “Connect all” fails at runtime with a needs-auth error. The app can’t verify this for you yet.',
-      action: { label: copiedCmd === 'claude' ? 'Copied' : 'Copy “claude”', run: () => copyCmd('claude') }
+      body: 'Agents think with Claude, Grok, OpenCode or Copilot. Sign in to at least one on this computer: open a terminal, run its command (for Claude: claude) and follow the login. When an agent later says “Needs you”, this is usually why. The app cannot check it for you yet.',
+      action: { label: copiedCmd === 'claude' ? 'Copied ✓' : 'Copy “claude”', run: () => copyCmd('claude') }
     },
     {
       key: 'agent',
       title: 'Create your first agent',
       done: agents.length > 0,
-      body: 'Add a single agent in a folder from the Agents tab, or describe what you want and let AutoDev generate a whole team.',
-      action: { label: 'Generate a team', run: () => go(() => app.newAgent()) }
+      body: 'Describe what you want and AutoDev proposes a whole team. Or add one agent to a folder yourself with “New agent” on the Agents tab.',
+      action: { label: 'Make a team', run: () => go(() => app.newAgent()) }
+    },
+    {
+      key: 'signin',
+      title: 'Optional: sign in to Pixel Office',
+      done: probe.connected,
+      optional: true,
+      body: 'A shared office for your team: watch agents work and message them from any computer. Not needed for agents that only run here. Using your own server? Set its address in Settings first.',
+      action: { label: 'Sign in', run: () => go(() => app.navigate('office')) }
     }
   ]
 
   // Advisory steps aren't verifiable, so they don't count toward the "X of N" tally.
-  const verifiable = steps.filter((s) => !s.advisory)
+  // Nor do optional ones: a local-only user would never reach "all done".
+  const verifiable = steps.filter((s) => !s.advisory && !s.optional)
   const doneCount = verifiable.filter((s) => s.done === true).length
 
   return (
@@ -153,7 +147,7 @@ export function HelpPanel({ open, onClose }: HelpPanelProps): React.JSX.Element 
       open={open}
       onClose={onClose}
       title="Help & getting started"
-      subtitle={`${doneCount} of ${verifiable.length} steps complete`}
+      subtitle={doneCount === verifiable.length ? 'You’re set up' : `${doneCount} of ${verifiable.length} steps complete`}
       width={560}
       footer={
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>

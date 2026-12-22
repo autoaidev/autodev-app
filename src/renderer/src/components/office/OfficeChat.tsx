@@ -63,6 +63,8 @@ export interface OfficeChatProps {
   /** The selected character's backend conversation (assistant/system turns) for the
    *  read-only watch view — the SAME stream the cards view shows, no local session. */
   watchMessages: ChatMessage[]
+  /** Ids of the selected character's messages its CLI has confirmed. */
+  confirmedIds?: ReadonlySet<string>
   /** Advanced shows the full watch timeline; Basic a compact summary (AgentStream). */
   advanced: boolean
   /** Jump the character into the Agents tab (AgentStream's "Open agent"). */
@@ -70,7 +72,7 @@ export interface OfficeChatProps {
   /** Live instant-message a character via the OFFICE BACKEND (officeService.steer),
    *  so a character not managed from this app is still messageable — only local
    *  Operate (takeover) is withheld for it. */
-  onSteer: (agentId: string, text: string) => void
+  onSteer: (agentId: string, text: string) => void | Promise<unknown>
   /**
    * Leave out the left character list. The Modern skin lists an office's characters
    * in the app sidebar, so the Chat view is the conversation alone.
@@ -82,6 +84,9 @@ export interface OfficeChatProps {
    * every state (chat, watch, your own session, not connected yet).
    */
   renderActions?: (a: OfficeAgent) => React.ReactNode
+  /** A strip under the selected character's header: what it is waiting for and the
+   *  button that fixes it (a provider sign-in). Null when there is nothing to say. */
+  renderNotice?: (a: OfficeAgent) => React.ReactNode
   /** The status word for that header (the cards' verdict); falls back to the office's. */
   statusOf?: (a: OfficeAgent) => { label: string; live: boolean }
 }
@@ -188,11 +193,13 @@ export function OfficeChat({
   operatingId,
   isLiveElsewhere,
   watchMessages,
+  confirmedIds,
   advanced,
   onOpenAgent,
   onSteer,
   hideList = false,
   renderActions,
+  renderNotice,
   statusOf
 }: OfficeChatProps): React.JSX.Element {
   // Resolve the focused character, defaulting to the first so the pane is never
@@ -296,6 +303,7 @@ export function OfficeChat({
       {/* RIGHT — the dominant chat pane (takes the rest of the width). */}
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--bg-detail)' }}>
         {selected && unifiedHeader}
+        {selected && unifiedHeader && renderNotice?.(selected)}
         {!selected ? (
           <div style={{ margin: 'auto', color: 'var(--tx-5)', fontSize: 'var(--fs-meta)' }}>
             {agents.length === 0 ? 'This office has no characters yet.' : 'Select a character to chat.'}
@@ -332,6 +340,7 @@ export function OfficeChat({
               messages={watchMessages}
               disabled={!selected.online}
               onSend={(t) => onSteer(selected.id, t)}
+              confirmedIds={confirmedIds}
               onOpenAgent={() => onOpenAgent(selected)}
               advanced={advanced}
               hideHeader={!!unifiedHeader}
@@ -375,12 +384,15 @@ export function OfficeChat({
                 >
                   {selected.name}
                 </div>
-                <div style={{ fontSize: 'var(--fs-tiny)', color: selected.online ? 'var(--st-running)' : 'var(--tx-5)', marginTop: 2 }}>
-                  {!selected.online ? 'Offline' : officeStatusWorking(selected.status) ? 'Working' : 'Idle'}
+                {/* The caller's verdict (the same word the cards use), so the header
+                    cannot say "Idle" above a "paused, sign in again" strip. */}
+                <div style={{ fontSize: 'var(--fs-tiny)', color: !selected.online ? 'var(--tx-5)' : st?.live ? 'var(--st-good-ink)' : 'var(--st-needsyou-ink)', marginTop: 2 }}>
+                  {st?.label}
                 </div>
               </div>
               {selected.provider && <ProviderChip provider={selected.provider} />}
             </div>}
+            {!unifiedHeader && renderNotice?.(selected)}
 
             {/* body — the reused ChatTab when a local session resolves, else the
                 Connect affordance (never a broken empty chat). Keyed by

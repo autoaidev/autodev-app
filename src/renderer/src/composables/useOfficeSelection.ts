@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAgents } from '../services/agentStore'
 import type { AgentState } from '../services/model'
+import { useOfficeConnection } from '../services/officeService'
 
 /** A pixel office as returned by the office API. */
 export interface Office {
@@ -82,6 +83,9 @@ export interface UseOfficeSelection {
   /** Whether we have a live pixel-office session (drives whether the selector shows). */
   connected: boolean
   setConnected: (v: boolean) => void
+  /** The connection state is known (the first probe has answered). Until then
+   *  `connected === false` means "not known yet", not "signed out". */
+  probed: boolean
   /** The user's offices (populated once connected). */
   offices: Office[]
   /** (Re)load the office list — safe to call after creating a new office. */
@@ -114,21 +118,17 @@ export function useOfficeSelection(opts?: {
   const [useOffice, setUseOffice] = useState(opts?.defaultUseOffice ?? false)
   const [selectedOfficeId, setSelectedOfficeId] = useState<string>(opts?.defaultSelection ?? NEW_OFFICE)
 
-  // Probe for a live session once on mount (reusing the app's shared office
-  // session — same one the Office view uses). autoConnect is a no-op if already up.
+  // Follow the app's ONE office session (services/officeService) instead of asking
+  // once at mount. This hook lives in keep-alive views: a mount-time probe kept
+  // saying "not connected" after the user signed in on the Office tab, and kept
+  // offering offices after a sign-out. The store runs the one-time probe itself.
+  const conn = useOfficeConnection()
+  const [probed, setProbed] = useState(false)
   useEffect(() => {
-    let alive = true
-    ;(async () => {
-      try {
-        const st = (await window.api.officeStatus()) as { connected: boolean }
-        const ok = st.connected || (await window.api.officeAutoConnect())
-        if (alive) setConnected(!!ok)
-      } catch {
-        if (alive) setConnected(false)
-      }
-    })()
-    return () => { alive = false }
-  }, [])
+    if (!conn.ready) return
+    setConnected(conn.connected)
+    setProbed(true)
+  }, [conn.ready, conn.connected])
 
   const loadOffices = useCallback(async () => {
     try {
@@ -152,6 +152,7 @@ export function useOfficeSelection(opts?: {
   return {
     connected,
     setConnected,
+    probed,
     offices,
     loadOffices,
     useOffice,

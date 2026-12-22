@@ -52,7 +52,9 @@ import * as termRegistry from '../services/termRegistry'
 import { setNote as setOfficeNote, useHostedNotes, isAutoStarting } from '../services/hostedOffice'
 import { spawnPending, startedHere, spawnOutcome, connectLabel, runHereAnywayBlock, runHereAnywayConfirm } from '../components/office/spawnCount'
 import { onPathRemap } from '../services/pathRemap'
-import { useAgents, useAgentsLoaded } from '@renderer/services/agentStore'
+import { useAgents, useAgentsLoaded, actions as agentActions } from '@renderer/services/agentStore'
+import { ReauthBanner, type RetryOutcome } from '@renderer/components/agent/ReauthHint'
+import { runsElsewhere } from '@renderer/services/model'
 import { useAppActions } from '../services/appActions'
 import { useAdvancedMode } from '../services/advancedMode'
 import { usePinnedAgents } from '../services/pinnedAgents'
@@ -89,7 +91,7 @@ const EMPTY_AGENTS: OfficeAgent[] = []
 
 /** Shallow equality for the per-agent latest-event label map. */
 /** One tracked local workspace, as the Office view needs it (see rebuildLocal). */
-type LocalEntry = LocalRef & { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
+type LocalEntry = LocalRef & { /** The office places it on another computer, and no loop for it was found here. */ elsewhere?: boolean; /** A loop for it was found on this computer. */ hereLoop?: boolean; activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
 
 const NO_OFFICES: OfficeGroup[] = []
 
@@ -403,6 +405,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       else if (prevAct.activity !== a.activity) lastActivityRef.current.set(a.path, { activity: a.activity, ts: now })
       const entry: LocalEntry = {
         activity: a.activity,
+        elsewhere: runsElsewhere(a),
+        hereLoop: a.localLoop === true,
         text: (a.currentTask || '').trim() || undefined,
         since: workingSinceRef.current.get(a.path),
         lastActivity: lastActivityRef.current.get(a.path)?.ts,
@@ -455,14 +459,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // Provider outage: the local hooks (works with no office at all) or the office's
     // own report (officeAgentProviderWait adapter). A waiting loop is not working.
     const wait = characterProviderWait(a, local)
-    if (wait) return { working: false, lastActivity: local?.lastActivity, needsAuth: local?.activity === 'needs-auth', authMessage: local?.authMessage, authProvider: local?.authProvider, wait }
+    // Sign-in needed: a folder here answers through main (which already folds in the
+    // office's signal for a loop it cannot see); a character with no folder here has
+    // only the office's own attention / signIn to go by.
+    const needsAuth = local?.path ? local.activity === 'needs-auth' : !!a.signIn && a.online
+    const authProvider = local?.authProvider || a.signIn?.provider
+    if (wait) return { working: false, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider, wait }
     const working = characterWorking(a, local?.activity)
     // Prefer the office's own live narration (status) as the "what it's doing" line;
     // else the local current task. Never fabricated — undefined falls back to "Working…".
     const text = working ? workingText(a.status, local?.text) : undefined
-    // A locally-tracked agent paused for re-auth surfaces its provider sign-in action.
-    const needsAuth = local?.activity === 'needs-auth'
-    return { working, text, since: local?.since, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider: local?.authProvider }
+    return { working, text, since: local?.since, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider }
   }, [localByKey])
 
   // Office-agent ids that are working right now, for the rail's breathing segment
@@ -717,8 +724,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // confidently online AND confidently not-local; any uncertainty leaves it false →
   // Operate stays offered (fail open). The copy stays neutral ("not managed here"),
   // never asserting "another PC", for the truly-unknown case discovery can't place.
+  // The office's host report places this online character on ANOTHER computer, and
+  // nothing here runs it. A folder of it on this computer is then only a leftover:
+  // it must not make the character operable / stoppable here (Operate would take its
+  // session) or file its office under "On this machine". Absent host report = can't
+  // tell = not "another computer".
+  const onOtherMachine = useCallback((a: OfficeAgent): boolean =>
+    !!a.online && a.hostPlace === 'elsewhere' && !a.ownSession && !loopOf(a) && !localOf(a)?.hereLoop,
+  [localByKey, loopOf])
   const isLocalAgent = useCallback((a: OfficeAgent): boolean => {
     if (a.ownSession) return true // the user's own session, in a folder on this machine
+    if (onOtherMachine(a)) return false
     const e = localOf(a)
     if (e?.path) return true
     // Also LOCAL when a same-host loop (Part A) is bound to this character — a loop
@@ -727,7 +743,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // slug/id the card is matched on, so an untracked-but-local character flips from
     // "on another PC" to a normal, operable local character.
     return !!loopOf(a)
-  }, [localByKey, loopOf])
+  }, [localByKey, loopOf, onOtherMachine])
   const liveElsewhere = useCallback(
     (a: OfficeAgent): boolean => !!a.online && !isLocalAgent(a),
     [isLocalAgent]
@@ -768,7 +784,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // sortedOffices; empty buckets are dropped at render (no header).
   const officeSections = useMemo(() => {
     const isTrackedLocal = (a: OfficeAgent): boolean =>
-      !!(a.ownSession || localOf(a)?.path)
+      !!(a.ownSession || (localOf(a)?.path && !onOtherMachine(a)))
     const loopOwnerFor = (a: OfficeAgent): LocalLoopOwner | undefined => loopOf(a)
 
     const local: OfficeGroup[] = []
@@ -873,15 +889,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const handleAuthExpiry = useCallback((): void => { void officeService.refresh() }, [])
 
   // ── connect ──
-  const connect = useCallback(async () => {
-    const r = await officeService.connect(base, email, password)
+  const connect = useCallback(async (server?: string) => {
+    const r = await officeService.connect(server || base, email, password)
     if (!('error' in r)) setPassword('')
   }, [base, email, password])
   const [browserBusy, setBrowserBusy] = useState(false)
-  const connectBrowser = useCallback(async () => {
+  const connectBrowser = useCallback(async (server?: string) => {
     setBrowserBusy(true)
     try {
-      await officeService.connectOAuth(base.trim() || 'https://app.pixeloffice.org')
+      await officeService.connectOAuth(server || base.trim() || 'https://app.pixeloffice.org')
     } finally {
       setBrowserBusy(false)
     }
@@ -1017,8 +1033,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // nudge a refresh so the paused loop's next task is re-attempted.
   const retrySignIn = useCallback(async (a: OfficeAgent) => {
     setSignInRetrying(true)
-    try { await restartCharacter(a) } finally { setSignInRetrying(false); setSignInAgent(null) }
-  }, [restartCharacter])
+    try {
+      const r = await retryCharacterSignInRef.current(a)
+      if (r === 'elsewhere') actions.toast(`${a.name} runs on another computer — sign in there.`)
+      else if (r === 'resumed') actions.toast(`${a.name} is already running again.`)
+    } finally { setSignInRetrying(false); setSignInAgent(null) }
+  }, [actions])
+  // Defined further down (it needs helpers declared after this point).
+  const retryCharacterSignInRef = useRef<(a: OfficeAgent) => Promise<RetryOutcome>>(async () => 'restarted')
 
   // Spawn the WHOLE office as tracked loops (block-if-any-online); the registry opens
   // read-only log panes for the returned loops.
@@ -1192,13 +1214,19 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // Live instant-message (steer) — NOT a queued TODO task. The service delivers it and
   // optimistically echoes our message into the shared conversation.
-  const steer = useCallback(async (agentId: string, text: string) => {
-    if (!agentId || !text) return
+  // `atComposer`: the caller's composer shows the answer itself, so the header note
+  // (for the terminal and Room composers, which have no line of their own) stays quiet.
+  const steer = useCallback(async (agentId: string, text: string, atComposer = false) => {
+    if (!agentId || !text) return undefined
     setSteerToast('')
     const r = await officeService.steer(agentId, text)
-    if ('ok' in r) setSteerToast(r.queued ? 'queued as a task' : 'delivered')
-    else setSteerToast(r.error || 'Could not deliver — is the character online?')
-    setTimeout(() => setSteerToast(''), 4000)
+    if (!atComposer) {
+      if ('ok' in r) setSteerToast(r.queued ? 'queued as a task' : 'delivered')
+      else setSteerToast(r.error || 'Could not deliver — is the character online?')
+      setTimeout(() => setSteerToast(''), 4000)
+    }
+    // Returned so a composer can say what happened next to itself (AgentStream).
+    return r
   }, [])
 
   const createOffice = useCallback(async () => {
@@ -1510,21 +1538,28 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       <>
       {navigator()}
       <SignInForm
-        title="Connect to a Pixel Office"
-        description="A Pixel Office is an optional shared team server — a room of remote agents you and your teammates can watch and steer together. Sign in to list and operate them. You can also run local agents on this machine without one."
+        title="Sign in to Pixel Office"
+        description="See your offices and their agents here, watch them work and message them from any computer. It is optional: agents also run on this computer without an account."
         base={base}
         email={email}
         password={password}
         onBase={setBase}
         onEmail={setEmail}
         onPassword={setPassword}
-        onSubmit={() => void connect()}
-        onBrowserConnect={() => void connectBrowser()}
+        onSubmit={(server) => void connect(server)}
+        onBrowserConnect={(server) => void connectBrowser(server)}
         onBrowserCancel={cancelBrowser}
         browserBusy={browserBusy}
         loading={office.loading}
         error={office.authError}
         basePlaceholder={office.baseUrlPlaceholder && office.baseUrlPlaceholder !== 'https://…' ? office.baseUrlPlaceholder : undefined}
+        footer={
+          // The way out for someone who only wants agents on this computer: the
+          // description says it is optional, so the next step has to be a button.
+          <Button variant="ghost" block onClick={() => actions.navigate('agents')}>
+            Not now — use agents on this computer only →
+          </Button>
+        }
       />
       </>
     )
@@ -1532,6 +1567,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── connected: rail + detail ──
   const running = selectedGroup ? selectedGroup.onlineCount > 0 || spawnedOffices.has(selectedGroup.slug) : false
+  // Online, but nothing of it runs on this computer (e.g. every live character is on
+  // another machine): there is nothing here for "Stop all" to stop.
+  const watchOnlyHere = !!selectedGroup && !spawnedOffices.has(selectedGroup.slug)
+    && selectedGroup.agents.some((a) => a.online && !a.cloud) && !selectedGroup.agents.some(isLocalAgent)
   const total = selectedGroup?.agents.length ?? 0
   const online = selectedGroup?.onlineCount ?? 0
   // Offline characters AutoDev would start (not the ones the user's own session runs).
@@ -1553,16 +1592,65 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // OFFICE BACKEND steer (officeService.steer → /api/agents/{id}/steer), delivered to
   // whichever PC runs it. Only local Operate (takeover) is withheld — see the card
   // gating. So the composer is disabled only when the character is genuinely offline.
+  // A character paused for a provider sign-in: say so IN its conversation, with the
+  // login command and the retry button. The card only had room for "Needs you".
+  // Retry after a sign-in, for one office character. A tracked loop goes through the
+  // shared, checked path (agentStore.retryAfterSignIn: it looks again, and never
+  // starts a character that runs on another computer). One operated in a terminal
+  // of this app is here by definition and is re-operated.
+  const retryCharacterSignIn = async (a: OfficeAgent): Promise<RetryOutcome> => {
+    if (liveOpTermId(a.officeSlug, a.id)) { await restartCharacter(a); return 'restarted' }
+    const local = localOf(a)
+    if (local?.elsewhere || onOtherMachine(a)) return 'elsewhere'
+    // No folder of it here: nothing of ours to restart (the banner offers no retry).
+    if (!local?.path) return 'resumed'
+    const r = await agentActions.retryAfterSignIn(local.path)
+    if (r === 'restarted') actions.toast(`Restarted ${a.name}`)
+    return r
+  }
+  retryCharacterSignInRef.current = retryCharacterSignIn
+  const reauthNotice = (a: OfficeAgent | undefined, column = false): React.ReactNode => {
+    if (!a) return null
+    const w = workingFor(a)
+    if (!w.needsAuth) return null
+    const provider = w.authProvider || a.provider
+    const here = !!liveOpTermId(a.officeSlug, a.id)
+    const elsewhere = !here && (!!localOf(a)?.elsewhere || onOtherMachine(a))
+    // Something of ours to restart: a terminal of this app, or a folder here.
+    const canRetry = here || !!localOf(a)?.path
+    return (
+      <ReauthBanner
+        name={a.name}
+        provider={provider}
+        elsewhere={elsewhere}
+        column={column}
+        onRetry={canRetry ? () => retryCharacterSignIn(a) : undefined}
+        onSignIn={!elsewhere && canRetry && /grok/i.test(provider || '') ? () => setSignInAgent(a) : undefined}
+      />
+    )
+  }
+  // (Not a hook: this runs after the signed-out early return.)
+  const confirmedIds = new Set(messages.filter((m) => m.deliveredAt).map((m) => String(m.id).replace(/^m-/, '')))
+  // Your newest steer to the focused character, for the Cards stream's lasting mark.
+  const lastSteerRow = [...messages].reverse().find((m) => m.role === 'user' && (m.kind === 'steer' || m.kind === 'steer-queued'))
+  const lastSent = lastSteerRow
+    ? { text: lastSteerRow.text, at: lastSteerRow.at, state: lastSteerRow.kind === 'steer-queued' ? 'saved' as const : lastSteerRow.deliveredAt ? 'delivered' as const : 'sent' as const }
+    : undefined
   const watchMessages = messages.filter((m) => m.role === 'assistant' || m.role === 'system')
   const stream = focusedChar ? (
-    <AgentStream
-      agent={focusedChar}
-      messages={watchMessages}
-      disabled={!focusedChar.online}
-      onSend={(t) => steer(focusedChar.id, t)}
-      onOpenAgent={() => openAgentTab(focusedChar)}
-      advanced={advanced}
-    />
+    <>
+      {reauthNotice(focusedChar)}
+      <AgentStream
+        agent={focusedChar}
+        messages={watchMessages}
+        disabled={!focusedChar.online}
+        onSend={(t) => steer(focusedChar.id, t, true)}
+        confirmedIds={confirmedIds}
+        lastSent={lastSent}
+        onOpenAgent={() => openAgentTab(focusedChar)}
+        advanced={advanced}
+      />
+    </>
   ) : (
     <div style={{ margin: 'auto', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>No character selected.</div>
   )
@@ -2037,7 +2125,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   {spawningOffice === selectedGroup.slug ? 'Starting…' : 'Run it here anyway'}
                 </Button>
               )}
-              {running && !otherAccountOf.has(selectedGroup.slug) && (
+              {running && !watchOnlyHere && !otherAccountOf.has(selectedGroup.slug) && (
                 <Button variant="secondary" size="sm" danger disabled={stoppingOffice === selectedGroup.slug} onClick={() => stopOffice(selectedGroup)}>
                   {stoppingOffice === selectedGroup.slug ? 'Stopping…' : 'Stop all'}
                 </Button>
@@ -2373,6 +2461,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   // character running on another PC — the SAME focused-character
                   // conversation the cards view streams.
                   watchMessages={watchMessages}
+                  confirmedIds={confirmedIds}
                   advanced={advanced}
                   onOpenAgent={openAgentTab}
                   // Modern: the characters are listed in the app sidebar, and the
@@ -2381,11 +2470,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   renderActions={modern ? (a) => (
                     <CharacterActionBar agent={a} state={rowInfo(a)} handlers={characterHandlers(a)} advanced={advanced} onWatch={() => selectCharacter(a)} />
                   ) : undefined}
-                  statusOf={(a) => { const st = navRowView(a); return { label: st.status, live: st.tone === 'working' || st.tone === 'idle' } }}
+                  renderNotice={(a) => reauthNotice(a, modern)}
+                  statusOf={(a) => { const st = navRowView(a); return { label: workingFor(a).needsAuth && a.online ? 'Needs sign-in' : st.status, live: st.tone === 'working' || st.tone === 'idle' } }}
                   // Live instant-message to a watched character — routes through the
                   // office backend (officeService.steer → /api/agents/{id}/steer), so a
                   // character running on another PC is still messageable from here.
-                  onSteer={steer}
+                  onSteer={(id, t) => steer(id, t, true)}
                 />
               )}
 
@@ -2395,7 +2485,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   agents={selectedGroup.agents}
                   entries={room.entries}
                   loading={room.loading}
-                  onSend={(agentId, t) => steer(agentId, t)}
+                  onSend={(agentId, t) => { void steer(agentId, t) }}
                 />
               )}
 

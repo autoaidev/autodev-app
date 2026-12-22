@@ -73,8 +73,18 @@
   font-size: var(--fs-tiny);
   letter-spacing: var(--ls-state);
   text-transform: uppercase;
-  white-space: nowrap;
+  /* A long line (the office's "Queued as a task. …" record) wraps inside the chat
+     column instead of pushing it into a horizontal scroll. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  min-width: 0;
+  max-width: min(72%, 640px);
 }
+.dv-chat__marker::before,
+.dv-chat__marker::after { min-width: 12px; }
+.dv-chat__marker time { flex: none; }
+.dv-chat__marker { min-width: 0; }
 .dv-chat__marker time {
   font-family: var(--font-mono);
   font-size: var(--fs-tiny);
@@ -185,6 +195,26 @@
 .dv-chat__row.is-own .dv-chat__more { color: var(--accent-ink2); }
 
 /* ---- composer dock ---- */
+/* Under YOUR newest message: Sent, then Delivered; or Saved as a task. */
+.dv-chat__delivery {
+  margin-top: 4px;
+  font-size: var(--fs-tiny);
+  line-height: 1.3;
+  text-align: right;
+  color: var(--tx-3);
+}
+.dv-chat__delivery.is-delivered { color: var(--st-good-ink); }
+
+/* What became of the last message — sits on the composer's left edge, right above it. */
+.dv-chat__sendnote {
+  margin: 4px 24px -4px;
+  font-size: var(--fs-desc);
+  line-height: 1.45;
+  animation: dv-sendnote-in .22s ease-out;
+}
+@keyframes dv-sendnote-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .dv-chat__sendnote { animation: none; } }
+
 .dv-chat__composer {
   display: flex;
   align-items: flex-end;

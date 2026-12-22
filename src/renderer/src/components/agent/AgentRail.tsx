@@ -397,14 +397,14 @@ function GroupHeader({
             icon="play"
             color="var(--st-running)"
             disabled={notRunning === 0}
-            label={notRunning === 0 ? 'All agents running' : `Run all (${notRunning})`}
-            text={notRunning === 0 ? 'All running' : `Run all (${notRunning})`}
+            label={notRunning === 0 ? 'All agents in this folder are running' : `Start the ${notRunning} stopped agent${notRunning === 1 ? '' : 's'} in this folder`}
+            text={notRunning === 0 ? 'All running' : `Start all (${notRunning})`}
             onClick={onRunFolder}
           />
           <HeaderAction
             icon="plus"
-            label="Spawn new agent in this folder"
-            text="Spawn new agent"
+            label="Add a new agent in this folder"
+            text="New agent here"
             onClick={onSpawnInFolder}
           />
         </div>

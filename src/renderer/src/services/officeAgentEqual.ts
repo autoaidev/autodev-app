@@ -37,6 +37,8 @@ export function agentEqual(a: OfficeAgent, b: OfficeAgent): boolean {
     JSON.stringify(a.wake ?? null) === JSON.stringify(b.wake ?? null) &&
     JSON.stringify(a.ownSession ?? null) === JSON.stringify(b.ownSession ?? null) &&
     JSON.stringify(a.machineHere ?? null) === JSON.stringify(b.machineHere ?? null) &&
+    a.hostPlace === b.hostPlace &&
+    JSON.stringify(a.signIn ?? null) === JSON.stringify(b.signIn ?? null) &&
     sameWait(a.providerWait, b.providerWait)
   )
 }

@@ -7,6 +7,7 @@ import type { ChatMessage } from '../office/officeTypes'
 import { renderMarkdown } from './useMarkdown'
 import { AttachButton, AttachChips } from './AttachControl'
 import { useAttachments } from './useAttachments'
+import { sendNoteFor, deliveredNote, isConfirmed, sendToneColor, sendNoteTtlMs, type SendNote } from './sendOutcome'
 import './ChatTab.css'
 import './markdown.css'
 import { formatHourMinute } from '@renderer/lib/dateFormat'
@@ -135,7 +136,16 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
   const [agent, setAgent] = useState<AgentLite | null>(null)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
-  const [sendError, setSendError] = useState('')
+  // What became of the last message, said AT the composer, in the words both
+  // composers share (sendOutcome): Sent, Delivered once the agent's CLI confirms it,
+  // Saved as a task, or Not sent and why. An error stays until the next edit.
+  const [note, setNote] = useState<SendNote | null>(null)
+  useEffect(() => {
+    const ttl = note ? sendNoteTtlMs(note.tone) : null
+    if (ttl == null) return
+    const id = window.setTimeout(() => setNote(null), ttl)
+    return () => window.clearTimeout(id)
+  }, [note])
   // Steer-composer attachments: saved into this agent's workspace and referenced
   // in the message ("see attached: attachments/…") so the agent can read them.
   const attach = useAttachments(agentPath)
@@ -175,7 +185,7 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
   // defense in depth so a draft can never carry to the wrong agent.
   useEffect(() => {
     setDraft('')
-    setSendError('')
+    setNote(null)
   }, [agentPath])
 
   // Resolve the office link off AgentState, then keep it fresh on updates.
@@ -248,20 +258,18 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
     if (!route?.ok) return
     const targetId = route.target
     if (resolvedAgentId && String(resolvedAgentId) !== String(targetId)) {
-      setSendError(`Not sent: this conversation is not ${shownName}’s. Reopen the character and try again.`)
+      setNote(sendNoteFor({ error: 'reopen the character' }, shownName))
       return
     }
     // Reference any attachments (saved into the workspace) in the steer text.
     const refs = attach.items.map((a) => a.relPath).join(', ')
     const text = hasAttach ? (t ? `${t}\n\nsee attached: ${refs}` : `see attached: ${refs}`) : t
     setSending(true)
-    setSendError('')
+    setNote(null)
     const r = await steer(targetId, text)
     setSending(false)
-    if ('error' in r) {
-      setSendError(r.error)
-      return
-    }
+    setNote(sendNoteFor(r, shownName))
+    if ('error' in r) return
     // Optimistic echo + reconcile is owned by the service: steer() pushes a `you`
     // message into every open conversation for this agent, and the next shared poll
     // reconciles it against the server record — no local message list to maintain.
@@ -394,9 +402,18 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
     )
   }
 
-  // The composer error is a send failure; the feed error is the service's initial
-  // load error. Show whichever is present (both are transient, at-bottom-safe).
-  const shownError = sendError || error
+  // The feed error is the service's load error. A send failure is shown at the
+  // composer instead (see note) — up here it was a screen away from the button.
+  const shownError = error
+  // The newest message this user steered — the one bubble that carries Sent / Delivered.
+  const lastSteerId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'user' && messages[i].kind === 'steer') return messages[i].id
+    return ''
+  }, [messages])
+  // The composer's "Sent" becomes "Delivered" when the office reports the confirmation.
+  useEffect(() => {
+    if (isConfirmed(note, messages)) setNote(deliveredNote(shownName))
+  }, [note, messages, shownName])
   // The route is not settled yet (the office list is still loading): show that, and
   // send nothing until it is.
   const routing = !!route && !route.ok
@@ -451,9 +468,19 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
                     // User-typed input stays LITERAL — never rendered as markdown
                     // (matches pixel-office; also avoids treating a user's `#`/`*`
                     // as formatting and keeps their exact text/whitespace).
-                    <Foldable candidate={mayNeedFold(m.text)}>
-                      <div className="dv-chat__text">{m.text}</div>
-                    </Foldable>
+                    <>
+                      <Foldable candidate={mayNeedFold(m.text)}>
+                        <div className="dv-chat__text">{m.text}</div>
+                      </Foldable>
+                      {/* What became of YOUR message, kept in the thread: the newest
+                          steer says Sent, then Delivered once the agent's CLI confirmed
+                          it; one that became a task says so. */}
+                      {m.kind === 'steer-queued' ? (
+                        <div className="dv-chat__delivery">Saved as a task</div>
+                      ) : m.id === lastSteerId ? (
+                        <div className={'dv-chat__delivery' + (m.deliveredAt ? ' is-delivered' : '')}>{m.deliveredAt ? '✓ Delivered' : '↗ Sent'}</div>
+                      ) : null}
+                    </>
                   ) : (
                     // Agent / A2A narration is LLM-authored markdown → render it via
                     // the SHARED `.dv-md` ruleset (markdown.css) as sanitized (DOMPurify)
@@ -479,6 +506,11 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
       <div style={{ margin: '0 12px' }}>
         <AttachChips attach={attach} />
       </div>
+      {note && (
+        <div role={note.tone === 'err' ? 'alert' : 'status'} className="dv-chat__sendnote" style={{ color: sendToneColor(note.tone) }}>
+          {note.text}
+        </div>
+      )}
       <div className="dv-chat__composer">
         <AttachButton attach={attach} />
         <textarea
@@ -490,12 +522,12 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
             modern
               ? agent?.online
                 ? `Message ${shownName}`
-                : `Message ${shownName} — offline, delivered when it reconnects`
+                : `Message ${shownName} — not running; saved as a task for when it starts`
               : agent?.online
               ? `Reply to ${shownName}…  (Enter to send · Shift+Enter for newline)`
-              : 'Agent is offline — your message will be queued and delivered when it reconnects'
+              : 'Not running — your message is saved as a task for when it starts'
           }
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => { setDraft(e.target.value); if (note?.tone === 'err') setNote(null) }}
           onKeyDown={onKey}
         />
         {modern ? (

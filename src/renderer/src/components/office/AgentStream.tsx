@@ -3,6 +3,7 @@ import { Pill, Button, Icon, AgentAvatar } from '@renderer/ui'
 import { OfficeAgent, ChatMessage, hhmm } from './officeTypes'
 import { renderMarkdown, renderMarkdownInline } from '../agent/useMarkdown'
 import '../agent/markdown.css'
+import { sendNoteFor, deliveredNote, sendToneColor, sendNoteTtlMs, type SendNote, type SteerResult } from '../agent/sendOutcome'
 
 /**
  * AgentStream — the focused character's read-only activity stream (2c, left of
@@ -19,8 +20,15 @@ export interface AgentStreamProps {
   disabled: boolean
   /** Leave out the stream's own header (the caller already shows who this is). */
   hideHeader?: boolean
-  onSend: (text: string) => void | Promise<void>
+  /** May resolve to the steer's answer (`{ ok, queued? }` or `{ error }`); the
+   *  composer then says what happened right under itself. */
+  onSend: (text: string) => void | Promise<unknown>
   onOpenAgent: () => void
+  /** Ids of this character's messages the receiver has confirmed (office `deliveredAt`). */
+  confirmedIds?: ReadonlySet<string>
+  /** Your newest message to this character (the stream itself lists only what the
+   *  agent said), so it keeps a lasting Sent / Delivered / Saved-as-a-task mark here. */
+  lastSent?: { text: string; at?: string | number; state: 'sent' | 'delivered' | 'saved' }
   /**
    * Advanced shows the full scrolling timeline + live steer composer. Basic (false)
    * collapses this bottom feed to a compact 2–3 line "latest status" summary (the
@@ -29,6 +37,10 @@ export interface AgentStreamProps {
    */
   advanced?: boolean
 }
+
+/** Unsent text and its "Not sent" line, per character id (see the draft note below). */
+const drafts = new Map<string, string>()
+const failures = new Map<string, SendNote>()
 
 function bodyColor(role: ChatMessage['role']): string {
   if (role === 'a2a') return 'var(--role-violet)'
@@ -43,10 +55,12 @@ export function AgentStream({
   disabled,
   onSend,
   onOpenAgent,
+  confirmedIds,
+  lastSent,
   advanced = false,
   hideHeader = false
 }: AgentStreamProps): React.JSX.Element {
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => drafts.get(agent.id) ?? '')
   const bodyRef = useRef<HTMLDivElement>(null)
   const atBottomRef = useRef(true)
 
@@ -71,11 +85,65 @@ export function AgentStream({
     if (atBottomRef.current) scrollToBottom()
   }, [messages.length])
 
+  // What became of the last message, shown under the composer (not in a far corner),
+  // in the words both composers share (sendOutcome).
+  const [note, setNote] = useState<SendNote | null>(null)
+  const [sending, setSending] = useState(false)
+  useEffect(() => {
+    const ttl = note ? sendNoteTtlMs(note.tone) : null
+    if (ttl == null) return
+    const id = window.setTimeout(() => setNote(null), ttl)
+    return () => window.clearTimeout(id)
+  }, [note])
+  // "Sent" becomes "Delivered" when the office reports the receiver's confirmation.
+  useEffect(() => {
+    if (note?.tone === 'sent' && note.messageId && confirmedIds?.has(note.messageId)) setNote(deliveredNote(agent.name))
+  }, [note, confirmedIds, agent.name])
+  // One draft PER CHARACTER. A message that failed for one character is handed back
+  // into ITS box; it used to stay in the shared box when another card was clicked,
+  // and Enter then sent it to that other character.
+  const agentIdRef = useRef(agent.id)
+  agentIdRef.current = agent.id
+  const setDraft = (v: string): void => {
+    if (v) drafts.set(agent.id, v)
+    else drafts.delete(agent.id)
+    setText(v)
+  }
+  useEffect(() => {
+    setText(drafts.get(agent.id) ?? '')
+    setNote(failures.get(agent.id) ?? null)
+    setSending(false)
+  }, [agent.id])
+
   const submit = (): void => {
     const t = text.trim()
-    if (!t || disabled) return
-    void onSend(t)
-    setText('')
+    if (!t || disabled || sending) return
+    const to = agent.id
+    const name = agent.name
+    setSending(true)
+    setNote(null)
+    failures.delete(to)
+    setDraft('')
+    const settle = (result: SteerResult | undefined): void => {
+      const n = result ? sendNoteFor(result, name) : null
+      if (n?.tone === 'err') {
+        // Not sent: hand the words back to the character they were for.
+        if (!drafts.get(to)) drafts.set(to, t)
+        failures.set(to, n)
+      }
+      // Still looking at that character? Then show it; otherwise it waits in its box.
+      if (agentIdRef.current !== to) return
+      if (n?.tone === 'err') setText(drafts.get(to) ?? t)
+      setNote(n)
+      setSending(false)
+    }
+    void Promise.resolve(onSend(t)).then(
+      (r) => {
+        const res = r as { ok?: boolean; error?: string } | undefined
+        settle(res && typeof res === 'object' && (res.ok || res.error) ? (r as SteerResult) : undefined)
+      },
+      (e) => settle({ error: String((e as Error)?.message ?? e) })
+    )
   }
 
   // BASIC — no bottom firehose. Collapse to a compact latest-status summary (the
@@ -223,6 +291,21 @@ export function AgentStream({
         ))}
       </div>
 
+      {/* Your newest message and what became of it — it stays after the note under
+          the composer has gone, like the mark on the Chat tab's bubble. */}
+      {lastSent && (
+        <div
+          data-last-sent={lastSent.state}
+          style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '0 16px 8px', fontSize: 'var(--fs-desc)', color: 'var(--tx-3)', minWidth: 0 }}
+        >
+          <span style={{ flex: 'none', color: 'var(--tx-4)' }}>You{lastSent.at ? ` · ${hhmm(lastSent.at)}` : ''}</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--tx-2)' }} title={lastSent.text}>{lastSent.text}</span>
+          <span style={{ flex: 'none', color: lastSent.state === 'delivered' ? 'var(--st-good-ink)' : 'var(--tx-3)' }}>
+            {lastSent.state === 'delivered' ? '✓ Delivered' : lastSent.state === 'saved' ? 'Saved as a task' : '↗ Sent'}
+          </span>
+        </div>
+      )}
+
       {/* composer — live steer to the focused character */}
       <form
         onSubmit={(e) => {
@@ -233,7 +316,7 @@ export function AgentStream({
           display: 'flex',
           alignItems: 'center',
           gap: 8,
-          margin: '0 14px 12px',
+          margin: note ? '0 14px 4px' : '0 14px 12px',
           padding: '9px 12px',
           background: 'var(--bg-input)',
           border: '1px solid var(--bd-1)',
@@ -243,7 +326,7 @@ export function AgentStream({
         <span title="Live instant-message (steer)" style={{ display: 'inline-flex', color: 'var(--role-violet)' }}><Icon name="bolt" size={13} /></span>
         <input
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => { setDraft(e.target.value); if (note?.tone === 'err') { setNote(null); failures.delete(agent.id) } }}
           disabled={disabled}
           // Disabled = this character can't receive a message right now (offline);
           // a character IS selected, so "Select a character…" was misleading.
@@ -260,8 +343,13 @@ export function AgentStream({
             fontSize: 'var(--fs-body)'
           }}
         />
-        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>⏎</span>
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>{sending ? '…' : '⏎'}</span>
       </form>
+      {note && (
+        <div role={note.tone === 'err' ? 'alert' : 'status'} style={{ margin: '0 16px 8px', fontSize: 'var(--fs-desc)', lineHeight: 1.45, color: sendToneColor(note.tone) }}>
+          {note.text}
+        </div>
+      )}
     </div>
   )
 }

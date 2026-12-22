@@ -10,7 +10,8 @@ import {
 } from '@renderer/components/fleet/StatTiles'
 import { FleetTable, RowAction } from '@renderer/components/fleet/FleetTable'
 import { FleetStatusBar, BulkVerb } from '@renderer/components/fleet/FleetStatusBar'
-import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed, agentHeadline } from '@renderer/services/model'
+import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed, agentHeadline, runsElsewhere } from '@renderer/services/model'
+import { SignInHelpModal } from '@renderer/components/agent/ReauthHint'
 import { useAgents, getAgents, getElapsedMs, actions } from '@renderer/services/agentStore'
 import { modelKeyFor } from '@renderer/lib/providers'
 import { isLeaderRow } from '@renderer/lib/leader'
@@ -204,10 +205,12 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
           // grok login is INTERACTIVE — a headless restart just re-hits the same
           // logged-out gate. For grok, open the provider-aware "Sign in to grok"
           // modal (device-code login / XAI_API_KEY + copy, with a headless retry).
-          // Non-grok providers keep the headless restart as the closest re-auth.
+          // Every other provider: a bare restart walks into the same expired login,
+          // so open the sign-in help right here — the provider, its login command
+          // with Copy, and the checked "I've signed in — retry".
           const isGrok = /grok/i.test(a.authProvider || a.provider || '')
           if (isGrok) return { label: 'Sign in', onClick: () => setSignInAgent(a) }
-          return { label: 'Re-auth', onClick: () => void restart(a.path) }
+          return { label: 'Sign in', onClick: () => setSignInHelp(a) }
         }
         case 'rate-limited':
           return { label: 'Retry', onClick: () => void restart(a.path) }
@@ -217,7 +220,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
           return { label: 'Retry', onClick: () => void restart(a.path) }
       }
     },
-    [restart]
+    [restart, appActions]
   )
 
   /* -------------------------- add-task / provider -------------------------- */
@@ -245,6 +248,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
   // The grok agent whose provider-aware "Sign in to grok" modal is open (item 2).
   const [signInAgent, setSignInAgent] = useState<AgentState | null>(null)
   const [signInRetrying, setSignInRetrying] = useState(false)
+  const [signInHelp, setSignInHelp] = useState<AgentState | null>(null)
 
   // Per-row model change (#10) — persist via the SAME `config set <vendorKey>` path
   // as Setup; the model takes hold on the agent's next loop.
@@ -314,7 +318,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
       if (!a.running) {
         return {
           kind: 'verb',
-          label: 'Add',
+          label: 'Add task',
           onClick: () => {
             setTaskText('')
             setTaskModal({ paths: [a.path] })
@@ -683,9 +687,23 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
         onRetry={() => {
           if (!signInAgent) return
           setSignInRetrying(true)
-          try { void restart(signInAgent.path) } finally { setSignInRetrying(false); setSignInAgent(null) }
+          const a = signInAgent
+          // The shared, checked retry: never starts a character that runs elsewhere.
+          void actions.retryAfterSignIn(a.path).then((r) => {
+            if (r === 'elsewhere') toast(`${a.name} runs on another computer — sign in there.`)
+            else if (r === 'resumed') toast(`${a.name} is already running again.`)
+          }).finally(() => { setSignInRetrying(false); setSignInAgent(null) })
         }}
         retrying={signInRetrying}
+      />
+      <SignInHelpModal
+        open={!!signInHelp}
+        onClose={() => setSignInHelp(null)}
+        name={signInHelp ? agentHeadline(signInHelp) : undefined}
+        provider={signInHelp?.authProvider || signInHelp?.provider}
+        elsewhere={runsElsewhere(signInHelp)}
+        onRetry={() => (signInHelp ? actions.retryAfterSignIn(signInHelp.path) : undefined)}
+        onOpenAgent={signInHelp ? () => { const p = signInHelp.path; setSignInHelp(null); appActions.openAgent({ path: p }) } : undefined}
       />
     </AppShell>
   )

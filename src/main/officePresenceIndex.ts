@@ -23,6 +23,10 @@ export interface PresenceEntry {
   isLeader?: boolean
   /** The character's CURRENT name in its office (a rename does not touch the slug). */
   name?: string
+  /** Which computer it runs on per the office's host report; absent = cannot tell. */
+  hostPlace?: 'here' | 'elsewhere'
+  /** The office says it waits for a provider sign-in. */
+  signIn?: { provider?: string; command?: string }
 }
 
 export interface PresenceInput {
@@ -36,6 +40,8 @@ export interface PresenceInput {
   isLeader?: boolean
   /** The character's CURRENT name in its office (a rename does not touch the slug). */
   name?: string
+  hostPlace?: 'here' | 'elsewhere'
+  signIn?: { provider?: string; command?: string }
 }
 
 const k = (s: unknown): string => String(s ?? '').trim().toLowerCase()
@@ -48,7 +54,9 @@ export function buildPresenceIndex(entries: readonly PresenceInput[]): Map<strin
       online: !!e.online, status: e.status, officeSlug: e.officeSlug,
       agentId: e.id === undefined || e.id === null || e.id === '' ? undefined : String(e.id),
       avatarUrl: e.avatarUrl, color: e.color, isLeader: e.isLeader === true,
-      name: typeof e.name === 'string' && e.name.trim() ? e.name.trim() : undefined
+      name: typeof e.name === 'string' && e.name.trim() ? e.name.trim() : undefined,
+      ...(e.hostPlace ? { hostPlace: e.hostPlace } : {}),
+      ...(e.signIn ? { signIn: e.signIn } : {})
     }
     if (v.agentId) idx.set(`id:${k(v.agentId)}`, v)
     const slug = k(e.slug)

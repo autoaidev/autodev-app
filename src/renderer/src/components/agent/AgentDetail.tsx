@@ -11,12 +11,13 @@ import {
   agentHeadline,
   dotStatus
 } from '@renderer/services/model'
-import { providerAuthFor } from '@renderer/lib/providers'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
-import { useAgentLastOutput } from '@renderer/services/agentStore'
+import { useAgentLastOutput, actions as agentActions } from '@renderer/services/agentStore'
+import { runsElsewhere, RUNS_ELSEWHERE_NOTE } from '@renderer/services/model'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { AgentLifecycleControls } from './AgentLifecycleControls'
+import { ReauthHint } from './ReauthHint'
 import { ActivityStream } from './ActivityStream'
 import { ChatTab } from './ChatTab'
 import { TerminalTab } from './TerminalTab'
@@ -43,36 +44,6 @@ import { chatRoute } from '@renderer/components/office/localMatch'
  */
 
 export type DetailTab = 'activity' | 'chat' | 'terminal'
-
-/** One-line "how to sign in" under a needs-auth banner: names the provider, shows
- *  the exact login command and copies it — feedback lands ON the button. */
-function ReauthHint({ provider }: { provider?: string }): React.JSX.Element {
-  const auth = providerAuthFor(provider || 'claude')
-  const [copied, setCopied] = React.useState<'idle' | 'ok' | 'fail'>('idle')
-  const copy = (): void => {
-    void navigator.clipboard?.writeText(auth.cmd).then(
-      () => { setCopied('ok'); setTimeout(() => setCopied('idle'), 1600) },
-      () => { setCopied('fail'); setTimeout(() => setCopied('idle'), 2400) }
-    )
-  }
-  return (
-    <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>
-      Sign in to {auth.label} on this computer: open a terminal, run{' '}
-      <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-desc)', padding: '1px 5px', borderRadius: 4, background: 'var(--bg-input)', border: '1px solid var(--bd-1)', color: 'var(--tx-1)' }}>
-        {auth.cmd}
-      </code>{' '}
-      <button
-        type="button"
-        onClick={copy}
-        aria-label={`Copy the ${auth.label} login command`}
-        style={{ all: 'unset', cursor: 'pointer', fontSize: 'var(--fs-desc)', fontWeight: 600, color: copied === 'ok' ? 'var(--st-running)' : copied === 'fail' ? 'var(--st-error)' : 'var(--accent)' }}
-      >
-        {copied === 'ok' ? 'Copied ✓' : copied === 'fail' ? 'Copy blocked — type it' : 'Copy'}
-      </button>
-      {' '}and follow the login. The agent resumes once you retry.
-    </span>
-  )
-}
 
 function FollowToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }): React.JSX.Element {
   return (
@@ -248,6 +219,20 @@ function AgentDetailView({
 
   const count = taskCount ?? { done: agent.tasks.done, total: agent.tasks.total }
   const attnSummary = attentionSummary(agent) // null unless attention (or a root-lock-busy stop)
+  // The office has it online and no loop runs here: it runs on another computer.
+  const away = runsElsewhere(agent)
+  // "I've signed in — retry" looks again before it starts anything (the shared path).
+  const [retrying, setRetrying] = React.useState(false)
+  const [retryNote, setRetryNote] = React.useState('')
+  React.useEffect(() => { setRetryNote('') }, [agent.path, agent.activity])
+  const retrySignIn = async (): Promise<void> => {
+    if (retrying) return
+    setRetrying(true)
+    try {
+      const r = await agentActions.retryAfterSignIn(agent.path)
+      setRetryNote(r === 'resumed' ? 'It is already running again. Nothing to restart.' : '')
+    } finally { setRetrying(false) }
+  }
 
   // Reconcile the office indicator with the ONE live session truth (R4 + R6): the
   // header, Chat, composer and Setup row all derive from deriveOfficeLinkStatus, so
@@ -513,7 +498,8 @@ function AgentDetailView({
                 <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>done</span>
               </span>
             )}
-            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+            {/* Wraps: at 1024px the row clipped "Open in Pixel Office" and hid the ··· menu. */}
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, rowGap: 4, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0 }}>
               {/* ONE primary CTA per view — Start is the accent-gradient hero; every
                   other header action is demoted to ghost so the eye lands on Start.
                   Shared Start/Stop/Restart cluster (button variant) — same decision
@@ -609,21 +595,28 @@ function AgentDetailView({
           }}
         >
           <StatusDot status="needs-you" size={6} />
-          <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)', fontWeight: 600 }}>
-            {attnSummary}
+          <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou-ink)', fontWeight: 600 }}>
+            {away && agent.activity === 'needs-auth' ? `${RUNS_ELSEWHERE_NOTE}: ${agentHeadline(agent)} is not started from this one.` : attnSummary}
             {/* needs-auth: say HOW to fix it, right here. Retry alone restarts into
                 the same expired login; the user needs the provider + its login
                 command (this hint existed pre-redesign and was lost). */}
-            {agent.activity === 'needs-auth' && <ReauthHint provider={agent.authProvider || agent.provider} />}
+            {agent.activity === 'needs-auth' && !away && <ReauthHint provider={agent.authProvider || agent.provider} />}
+            {agent.activity === 'needs-auth' && away && (
+              <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>
+                Sign in on the computer that runs it. There is nothing to restart here.
+              </span>
+            )}
+            {retryNote && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>{retryNote}</span>}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {/* A provider outage resolves itself — retrying would only hit it again. */}
-            {agent.activity !== 'provider-wait' && (
-              <Button size="sm" variant="primary" onClick={onRestart}>
-                <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? "I've signed in — retry" : 'Retry'}
+            {/* A provider outage resolves itself — retrying would only hit it again.
+                A character that runs on another computer is never (re)started here. */}
+            {agent.activity !== 'provider-wait' && !away && (
+              <Button size="sm" variant="primary" disabled={retrying} onClick={agent.activity === 'needs-auth' ? () => void retrySignIn() : onRestart}>
+                <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? (retrying ? 'Checking…' : "I've signed in — retry") : 'Retry'}
               </Button>
             )}
-            {!agent.running && (
+            {!agent.running && !away && (
               <Button size="sm" onClick={onStart}>
                 <Icon name="play" size={10} /> Start
               </Button>

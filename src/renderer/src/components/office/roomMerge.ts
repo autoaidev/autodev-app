@@ -35,7 +35,7 @@ export function atMs(at?: string | number): number {
 }
 
 const sameMsg = (a: ChatMessage, b: ChatMessage): boolean =>
-  a.id === b.id && a.text === b.text && a.role === b.role && a.kind === b.kind && a.author === b.author && atMs(a.at) === atMs(b.at)
+  a.id === b.id && a.text === b.text && a.role === b.role && a.kind === b.kind && a.author === b.author && atMs(a.at) === atMs(b.at) && a.deliveredAt === b.deliveredAt
 
 const byTime = (a: RoomRow, b: RoomRow): number => atMs(a.msg.at) - atMs(b.msg.at) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
 

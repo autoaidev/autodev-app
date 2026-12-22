@@ -407,7 +407,7 @@ async function refreshOfficePresence(maxAgeMs = 0): Promise<void> {
     const r = await office.listAgentsDetailed({ maxAgeMs })
     _lastPresenceSweepAt = Date.now()
     rosters = r.rosters
-    const changed = manager.setOfficeOnline(r.agents.map((a) => ({ slug: a.slug, id: a.id, online: a.online, status: a.status, officeSlug: a.officeSlug, avatarUrl: a.avatarUrl, color: a.color, isLeader: a.isLeader, name: a.name })))
+    const changed = manager.setOfficeOnline(r.agents.map((a) => ({ slug: a.slug, id: a.id, online: a.online, status: a.status, officeSlug: a.officeSlug, avatarUrl: a.avatarUrl, color: a.color, isLeader: a.isLeader, name: a.name, hostPlace: a.hostPlace, signIn: a.signIn })))
     if (changed) broadcast('agents:changed', null)
   } catch { /* not connected / offline — leave office presence empty */ }
   // Piggyback the hosted-office reconcile on the same roster fetch (no extra
@@ -819,6 +819,8 @@ ipcMain.handle('agent:start', async (_e, path: string, provider?: string) => {
   // A character run by the user's own session gets no AutoDev loop.
   const own = sessionOperatedAt(path)
   if (own) return { error: `${own.entry.name || 'This character'} is run by your own session in this folder, so AutoDev doesn’t start a loop here. To run one, turn on “Run an AutoDev loop here” in the character’s settings.` }
+  // The office places this character on another computer: starting a loop here would take its session away.
+  { const st = manager.readState(path); if (st.online && st.localLoop === false && st.runsOn === 'elsewhere') return { error: `${st.name} runs on another computer, so it is not started here. Stop it there first.` } }
   if (!manager.isRunning(path) && !manager.isOperating(path) && await loopWouldJoin(path, provider || manager.readState(path).provider || '')) return { error: LOOP_WOULD_JOIN }
   return manager.start(path, provider)
 })

@@ -272,10 +272,14 @@ function OfficeNavigatorView({
       {state === 'signedOut' && (
         <div className="md-hint">
           <div className="md-hint__title">Offices</div>
-          An office is a shared room where your agents work as a team. Sign in to a Pixel Office to see yours here.
-          <button type="button" className="md-hint__btn" onClick={onConnect}>
-            Connect a Pixel Office
-          </button>
+          An office is a shared room where your agents work as a team. Sign in to Pixel Office to see yours here.
+          {/* On the Office screen the sign-in card is already open beside this: a
+              button that goes there would do nothing when pressed. */}
+          {!inOffice && (
+            <button type="button" className="md-hint__btn" onClick={onConnect}>
+              Sign in to Pixel Office
+            </button>
+          )}
         </div>
       )}
 

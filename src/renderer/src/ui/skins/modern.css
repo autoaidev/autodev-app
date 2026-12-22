@@ -321,6 +321,13 @@
 :root[data-skin='modern'] .dv-chat__composer {
   margin: 10px max(24px, calc((100% - 860px) / 2)) 18px;
 }
+/* On the dark own-bubble the mark takes the bubble's ink, a step quieter. */
+:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__delivery,
+:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__delivery.is-delivered { color: var(--md-bubble-own-ink); opacity: .78; }
+/* Same column as the composer, inset to its rounded corner. */
+:root[data-skin='modern'] .dv-chat__sendnote {
+  margin: 4px calc(max(24px, (100% - 860px) / 2) + 20px) -4px;
+}
 :root[data-skin='modern'] .dv-chat__composer:focus-within,
 :root[data-skin='modern'] .ad-composer:focus-within { border-color: var(--bd-field) !important; }
 :root[data-skin='modern'] .dv-chat__composer textarea,

@@ -1,3 +1,4 @@
+import { steerAnswerOf, type SteerAnswer } from '../shared/steerAnswer'
 import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
 import { app, safeStorage } from 'electron'
 import { join, resolve, sep } from 'path'
@@ -10,7 +11,7 @@ import { isValidSessionId, safeSeg, safeMcpUrl, safeWsUrl, isSecureBaseUrl } fro
 import { officeAuthHeaders, type AccountGrant } from './oauthPkce'
 import { revokeOAuthToken } from './oauthRevoke'
 import { humanizeFetchError } from './netError'
-import { machineHereOf, machineSelf, type MachineHere } from './machineIdentity'
+import { machineHereOf, hostPlaceOf, officeSignInOf, machineSelf, type MachineHere, type HostPlace, type OfficeSignIn } from './machineIdentity'
 // NOTE: appSettings imports DEFAULT_OFFICE_BASE from this module; the dependency
 // is only ever used inside function bodies (never at module top level) on both
 // sides, so the cycle resolves before either is called.
@@ -148,6 +149,10 @@ export interface OfficeAgent {
   /** Set when the office says this character last ran on THIS computer (salted
    *  machine hash match, see machineIdentity.ts); `sameUser` false = another OS account. */
   machineHere?: MachineHere
+  /** Which computer it runs on per the office's host report; absent = cannot tell. */
+  hostPlace?: HostPlace
+  /** The office says it waits for a provider sign-in (attention 'needs-auth' / signIn). */
+  signIn?: OfficeSignIn
   /** The office says this character is waiting out a provider outage (e.g. Grok
    *  down) — mapped from the raw row by shared/providerOutage officeAgentProviderWait. */
   providerWait?: ProviderWait
@@ -166,6 +171,8 @@ export interface OfficeMessage {
   kind: string
   /** Epoch ms — the feed is sorted ascending (newest at the bottom). */
   at: number
+  /** Epoch ms the receiver confirmed the message (a steer / A2A row); absent until then. */
+  deliveredAt?: number
 }
 /** One compact row of an office character's SERVER-SIDE hook_events stream — the
  *  authoritative activity feed the pixel-office web "Events" tab renders (tool
@@ -640,7 +647,9 @@ function messageRowToChat(m: any, agentName: string): OfficeMessage | null {
     : type === 'steer' ? '⚡ Steer'
     : role === 'user' ? 'You'
     : agentName
-  return { id: `m-${m.id}`, role, author, text, kind: type, at: Date.parse(m.createdAt) || 0 }
+  // When the receiver confirmed it (agent-directed rows only; absent = sent, not confirmed).
+  const deliveredAt = typeof m?.deliveredAt === 'string' ? Date.parse(m.deliveredAt) || 0 : 0
+  return { id: `m-${m.id}`, role, author, text, kind: type, at: Date.parse(m.createdAt) || 0, ...(deliveredAt ? { deliveredAt } : {}) }
 }
 
 const NARRATION = new Set(['agent_message', 'notification', 'user_prompt_expansion'])
@@ -1851,6 +1860,8 @@ export class PixelOfficeClient {
         reach: ['loop', 'wake', 'check', 'offline'].includes(a.reach) ? a.reach : undefined,
         wake: wakeOf(a.wake),
         machineHere: machineHereOf(a.host, machineSelf()),
+        hostPlace: hostPlaceOf(a.host, machineSelf()),
+        signIn: officeSignInOf(a),
         providerWait: officeAgentProviderWait(a, Date.now()) ?? undefined
       }, this.ownSessions?.view(o.slug, String(a.id)) ?? null))
     }
@@ -1911,7 +1922,7 @@ export class PixelOfficeClient {
    * character reacts right away. A steer has no server-side queue: if the character
    * is offline it evaporates, which the caller should surface.
    */
-  async steer(agentId: string, text: string): Promise<{ ok: true; queued?: boolean } | { error: string }> {
+  async steer(agentId: string, text: string): Promise<SteerAnswer | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     const msg = String(text ?? '').replace(/\r?\n+/g, ' ').trim()
     if (!msg) return { error: 'Message is empty.' }
@@ -1919,7 +1930,7 @@ export class PixelOfficeClient {
       // The office says whether a live socket took it, or it became a task the
       // character picks up when it next asks for its tasks (TaskController::steer).
       const r = await this.postJson(`/api/agents/${encodeURIComponent(agentId)}/steer`, { text: msg })
-      return { ok: true, ...(r?.data?.queued === true ? { queued: true } : {}) }
+      return steerAnswerOf(r?.data)
     } catch (e) {
       return { error: String((e as Error)?.message ?? e) }
     }

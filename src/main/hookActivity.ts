@@ -87,9 +87,20 @@ export function eventAgeMs(ev: any, nowMs: number, mtimeMs: number): number {
   return nowMs - mtimeMs
 }
 
+/**
+ * How long a `reauth_required` stays believable when NO loop runs in the folder on
+ * this computer. With a live local loop the pause is its current state however old
+ * it is. Without one it is history: the folder's last loop died asking for a login,
+ * and the character may now run on another computer. Read as "needs sign-in" it put
+ * a "retry" button in front of the user that started a second loop here.
+ */
+export const ORPHAN_PAUSE_MAX_AGE_MS = 15 * 60_000
+
 /** `sinceMs`: when the running loop started, if known. What an earlier one left in the
- *  file (it may have been killed mid-turn) says nothing about this one. */
-export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: number, sinceMs?: number): Activity {
+ *  file (it may have been killed mid-turn) says nothing about this one.
+ *  `pauseMaxAgeMs`: pass it when no local loop is known — a sign-in pause older than
+ *  this is not reported (see ORPHAN_PAUSE_MAX_AGE_MS). */
+export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: number, sinceMs?: number, pauseMaxAgeMs?: number): Activity {
   const ageMs = nowMs - mtimeMs
   // Freshness verdict for a given AGE: fresh → working, quiet → idle (turn ended),
   // long-silent with work → stalled (a hang). STALE takes precedence over the idle
@@ -109,7 +120,10 @@ export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: n
     sawAny = true
     const name = ev.hook_event_name || ev.hook || ev.payload?.type || ev.type
     const et = ev.event_type || ev.event
-    if (name === 'reauth_required' || et === 'reauth_required') return 'needs-auth'
+    if (name === 'reauth_required' || et === 'reauth_required') {
+      if (pauseMaxAgeMs !== undefined && eventAgeMs(ev, nowMs, mtimeMs) > pauseMaxAgeMs) return 'idle'
+      return 'needs-auth'
+    }
     // Signed in again (here or from the office): whatever login was missing before is history.
     if (name === 'login_restored' || et === 'login_restored') return eventAgeMs(ev, nowMs, mtimeMs) <= HOOK_IDLE_MS ? 'working' : 'idle'
     if (name === 'rate_limit' || et === 'rate_limit' || name === 'rate_limited' || et === 'rate_limited') return 'rate-limited'
@@ -158,6 +172,24 @@ export function classifyHookActivity(tailText: string, nowMs: number, mtimeMs: n
  * at once. (This used to read "just started, so working" — which then stayed WORKING
  * for as long as no task came.)
  */
+/**
+ * Activity of a character the OFFICE has online while this app found no loop for it
+ * here — which is every loop the app did not start on macOS and Windows, a loop of
+ * another OS user on Linux, and a loop on another computer.
+ *
+ * The office's sign-in signal (`officeSignIn`: roster attention 'needs-auth' /
+ * signIn) comes first: it is set by the CLI's report, cleared on proof, and has no
+ * age limit — so a paused loop the app cannot see never drops out of "needs sign-in".
+ * `localHook` is the folder's own hooks reading, already age-limited by the caller
+ * (ORPHAN_PAUSE_MAX_AGE_MS) because with no loop here an old pause is history.
+ * Null = nothing to add: use the office's status.
+ */
+export function unseenLoopActivity(localHook: Activity | null, officeSignIn: boolean): 'needs-auth' | 'rate-limited' | 'working' | null {
+  if (officeSignIn) return 'needs-auth'
+  if (localHook === 'needs-auth' || localHook === 'rate-limited' || localHook === 'working') return localHook
+  return null
+}
+
 export function liveLoopActivity(hook: Activity | null): Activity {
   return hook ?? 'idle'
 }

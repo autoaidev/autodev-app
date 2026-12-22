@@ -237,7 +237,8 @@ function AgentRowView({ agent, selected, checked, onSelect, onToggleCheck, model
           >
             {agentHeadline(agent)}
           </span>
-          {agent.isLeader && <LeaderBadge />}
+          {/* ★ only: in this 260px rail the worded pill squeezed the name to one letter. */}
+          {agent.isLeader && <LeaderBadge compact />}
         </div>
         {meta.text && (
           <div
