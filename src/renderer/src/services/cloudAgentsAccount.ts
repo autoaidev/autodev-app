@@ -2,29 +2,21 @@
  * Shared renderer cache for GET/PUT /api/account/cloud-agents.
  * One fetch for Settings and every placement control. A save publishes the
  * server's response so the switches and the pickers move together.
+ *
+ * The first answer is not kept for the whole session: Settings, Add character
+ * and Run remotely call `refreshCloudAgents` when they open. A refresh keeps
+ * the previous view on screen. Concurrent loads of the same key share one GET.
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { useOfficeConnection } from './officeService'
-import type { CloudAgentsAccount, CloudAgentsFetch, CloudAgentsPrefs } from '../../../shared/cloudAgentsAccount'
+import { CloudAgentsCache, type CloudAgentsAccount, type CloudAgentsFetch, type CloudAgentsPrefs } from '../../../shared/cloudAgentsAccount'
 
-export type CloudAgentsView = CloudAgentsFetch | { state: 'loading' }
+export type { CloudAgentsView } from '../../../shared/cloudAgentsAccount'
 
-interface Store {
-  key: string
-  view: CloudAgentsView
-}
+const cache = new CloudAgentsCache()
 
-let store: Store = { key: '', view: { state: 'loading' } }
-let req = 0
-const listeners = new Set<() => void>()
-
-function emit(): void {
-  for (const l of listeners) l()
-}
-
-function subscribe(cb: () => void): () => void {
-  listeners.add(cb)
-  return () => { listeners.delete(cb) }
+function fetchAccount(): Promise<CloudAgentsFetch> {
+  return window.api.officeCloudAgents()
 }
 
 export function cloudAgentsKey(conn: { connected: boolean; base?: string; email?: string }): string {
@@ -33,26 +25,17 @@ export function cloudAgentsKey(conn: { connected: boolean; base?: string; email?
 
 /** Load (or reload) the account for this connection key. `''` is signed out. */
 export async function loadCloudAgents(key: string): Promise<void> {
-  const n = ++req
-  store = { key, view: key ? { state: 'loading' } : { state: 'signed-out' } }
-  emit()
-  if (!key) return
-  try {
-    const view = await window.api.officeCloudAgents()
-    if (n !== req) return
-    store = { key, view }
-  } catch (e) {
-    if (n !== req) return
-    store = { key, view: { state: 'error', message: String((e as Error)?.message ?? e) } }
-  }
-  emit()
+  await cache.load(key, fetchAccount, { fresh: true })
+}
+
+/** Re-read the current key without flipping a known answer back to loading. */
+export function refreshCloudAgents(): void {
+  void cache.load(cache.key, fetchAccount, { fresh: true })
 }
 
 /** Replace the cache with a PUT response so every open picker updates at once. */
 export function publishCloudAgents(account: CloudAgentsAccount, key: string): void {
-  req++
-  store = { key, view: { state: 'ok', account } }
-  emit()
+  cache.publish(account, key)
 }
 
 export async function saveCloudAgents(prefs: CloudAgentsPrefs, key: string): Promise<{ ok: true } | { error: string }> {
@@ -62,13 +45,12 @@ export async function saveCloudAgents(prefs: CloudAgentsPrefs, key: string): Pro
   return { ok: true }
 }
 
-export function useCloudAgentsAccount(): Store {
+export function useCloudAgentsAccount(): { key: string; view: CloudAgentsFetch | { state: 'loading' } } {
   const conn = useOfficeConnection()
   const key = cloudAgentsKey(conn)
   useEffect(() => {
     if (!conn.ready) return
-    if (store.key === key && store.view.state !== 'loading') return
-    void loadCloudAgents(key)
+    void cache.load(key, fetchAccount)
   }, [conn.ready, key])
-  return useSyncExternalStore(subscribe, () => store)
+  return useSyncExternalStore(cache.subscribe, cache.snapshot)
 }

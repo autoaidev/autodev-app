@@ -1868,7 +1868,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             title="Remote & ephemeral agents"
             subtitle="Whether remote and ephemeral cloud agents can run on your account. Saved on your Pixel Office account, and enforced for this app, the CLI, and team leaders."
           >
-            <CloudAgentsSection />
+            <CloudAgentsSection active={visible} />
           </Section>
 
           {/* ── MCP servers ────────────────────────────────────────────── */}
@@ -2663,15 +2663,16 @@ function WorkspaceFolderRow(): JSX.Element {
 
   // "Change in Settings" from the Office / Make-app screens lands here.
   useEffect(() => {
-    const go = (): void => {
-      takeSettingsFocus()
+    const go = (t?: string): void => {
+      if (t && t !== 'workspace-folder') return
+      takeSettingsFocus('workspace-folder')
       window.setTimeout(() => {
         rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
         setFlash(true)
         window.setTimeout(() => setFlash(false), 1800)
       }, 90)
     }
-    if (takeSettingsFocus()) go()
+    if (takeSettingsFocus('workspace-folder')) go()
     return onSettingsFocus(go)
   }, [])
 

@@ -176,7 +176,7 @@ export function ContextMenu({
         )
         if (it.disabled && it.title) {
           return (
-            <span key={it.label} title={it.title} style={{ display: 'block', cursor: 'not-allowed' }}>
+            <span key={it.label} role="none" title={it.title} style={{ display: 'block', cursor: 'not-allowed' }}>
               {button}
             </span>
           )

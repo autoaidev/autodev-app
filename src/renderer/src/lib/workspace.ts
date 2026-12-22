@@ -153,15 +153,17 @@ export function agoShort(ts: number): string {
  * is a keep-alive layer, so it both consumes a pending request on mount AND listens
  * for later ones.
  */
-type SettingsTarget = 'workspace-folder'
+export type SettingsTarget = 'workspace-folder' | 'cloud-agents'
 let pendingSettingsTarget: SettingsTarget | null = null
 const settingsListeners = new Set<(t: SettingsTarget) => void>()
 export function requestSettingsFocus(t: SettingsTarget): void {
   pendingSettingsTarget = t
   for (const fn of settingsListeners) fn(t)
 }
-export function takeSettingsFocus(): SettingsTarget | null {
+/** Consume a pending focus, only when it is `expect` (so one section cannot steal another's). */
+export function takeSettingsFocus(expect?: SettingsTarget): SettingsTarget | null {
   const t = pendingSettingsTarget
+  if (!t || (expect && t !== expect)) return null
   pendingSettingsTarget = null
   return t
 }

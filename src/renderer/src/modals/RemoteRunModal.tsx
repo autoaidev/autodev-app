@@ -6,8 +6,8 @@ import {
   useRemoteRun, startRemoteRun, cancelRemoteRun, clearRemoteRun,
   type RemotePlan, type RemoteRunRequest
 } from '@renderer/services/remoteRuns'
-import { useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
-import { remoteRunGate, SIGN_IN_REMOTE } from '../../../shared/cloudAgentsAccount'
+import { refreshCloudAgents, useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
+import { remoteCliSignInVisible, remoteRunGate, SIGN_IN_REMOTE } from '../../../shared/cloudAgentsAccount'
 import { useAppActions } from '@renderer/services/appActions'
 
 /**
@@ -63,8 +63,16 @@ type Auth =
 export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): React.JSX.Element | null {
   const run = useRemoteRun(agent.path)
   const actions = useAppActions()
-  const remoteGate = remoteRunGate(useCloudAgentsAccount().view)
+  const cloudView = useCloudAgentsAccount().view
+  const remoteGate = remoteRunGate(cloudView)
   const [auth, setAuth] = React.useState<Auth>({ state: 'checking' })
+
+  // The account can change while the app stays open (used time, a switch in the
+  // web UI). Re-read when the dialog opens; keep the previous answer on screen.
+  React.useEffect(() => {
+    if (!open) return
+    refreshCloudAgents()
+  }, [open])
 
   // ── form ───────────────────────────────────────────────────────────────────
   const [task, setTask] = React.useState('')
@@ -202,6 +210,8 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
   const finished = !!run && run.phase !== 'running'
   const needsOffice = !!plan.plan && !plan.plan.office
   const remoteBlocked = remoteGate.blocked && !running
+  // The CLI has its own login. Not being connected in the app must not hide this form.
+  const showCliSignIn = remoteCliSignInVisible(cloudView, auth.state === 'signin', running)
   const canStart = auth.state === 'ready' && !!task.trim() && !!plan.plan && !needsOffice && !plan.loading && !running && !remoteBlocked
 
   // ── footer (feedback sits next to the button that was pressed) ────────────
@@ -275,7 +285,7 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
           </div>
         )}
 
-        {auth.state === 'signin' && !running && !remoteBlocked && (
+        {showCliSignIn && auth.state === 'signin' && (
           <form
             onSubmit={(e) => { e.preventDefault(); if (!siBusy) void signIn() }}
             style={{ display: 'flex', flexDirection: 'column', gap: 11 }}

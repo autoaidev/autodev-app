@@ -6,9 +6,11 @@ import { useDefaultModels, defaultModelFor, vendorOf } from '@renderer/lib/provi
 import * as officeService from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { CharacterFolderPicker, type FolderChoice } from './CharacterFolderPicker'
-import { useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
+import { refreshCloudAgents, useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
+import { unsupportedAccount } from '../../../../shared/cloudAgentsAccount'
+import { requestSettingsFocus } from '@renderer/lib/workspace'
 import {
-  placementWithAccount, buildCloudPayload, cloudCostNote, cloudOptsForSubmit, maxMinutesFor, CLOUD_LABELS, MIN_MINUTES,
+  placementWithAccount, buildCloudPayload, cloudCostNote, cloudOptsForSubmit, maxMinutesFor, noteParts, CLOUD_LABELS, MIN_MINUTES,
   type CloudTeammateOptions, type Placement, type CloudKind
 } from '../../../../shared/cloudTeammate'
 
@@ -111,6 +113,10 @@ export function AddCharacterModal({
   const [cloudOpts, setCloudOpts] = useState<CloudTeammateOptions | null>(null)
   const [optsReady, setOptsReady] = useState(false)
   const cloudAcct = useCloudAgentsAccount()
+  useEffect(() => {
+    if (!open) return
+    refreshCloudAgents()
+  }, [open])
   const [placement, setPlacement] = useState<Placement>('local')
   const [cloudRole, setCloudRole] = useState('')
   const [brief, setBrief] = useState('')
@@ -130,7 +136,12 @@ export function AddCharacterModal({
     }).catch(() => { if (live) { setCloudOpts(null); setOptsReady(true) } })
     return () => { live = false }
   }, [open, officeSlug])
-  const accountArg = cloudAcct.view.state === 'ok' ? cloudAcct.view.account : cloudAcct.view.state === 'signed-out' ? 'signed-out' as const : null
+  const accountForPlacement = cloudAcct.view.state === 'ok'
+    ? cloudAcct.view.account
+    : cloudAcct.view.state === 'unsupported'
+      ? unsupportedAccount()
+      : null
+  const accountArg = cloudAcct.view.state === 'signed-out' ? 'signed-out' as const : accountForPlacement
   const view = useMemo(() => placementWithAccount(cloudOpts, accountArg, optsReady), [cloudOpts, accountArg, optsReady])
   const onCloud = placement !== 'local' && !!cloudOpts
   // A cloud choice the options no longer allow falls back to Local.
@@ -228,7 +239,7 @@ export function AddCharacterModal({
     const built = buildCloudPayload({
       placement: placement as CloudKind, name, role: cloudRole, brief, provider: family, model,
       cloud, maxMinutes: maxMinutes === '' ? null : maxMinutes, repo, baseBranch
-    }, cloudOptsForSubmit(cloudOpts, placement as CloudKind, cloudAcct.view.state === 'ok' ? cloudAcct.view.account : null))
+    }, cloudOptsForSubmit(cloudOpts, placement as CloudKind, accountForPlacement))
     if ('error' in built) { setStatus(built.error); return }
     setBusy(true)
     setStatus('')
@@ -469,7 +480,16 @@ export function AddCharacterModal({
           <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 6 }}>
             {view.note && (
               <div style={{ color: 'var(--tx-3)' }}>
-                {view.note}
+                {noteParts(view.note).map((part, i) => part.settingsLink ? (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => { actions.navigate('settings'); requestSettingsFocus('cloud-agents') }}
+                    style={{ background: 'none', border: 'none', padding: 0, color: 'var(--accent)', cursor: 'pointer', font: 'inherit', textDecoration: 'underline' }}
+                  >
+                    {part.text}
+                  </button>
+                ) : <span key={i}>{part.text}</span>)}
                 {view.upgradeUrl && (
                   <> · <a href={view.upgradeUrl} onClick={(e) => { e.preventDefault(); void window.api.openExternal(view.upgradeUrl!) }} style={{ color: 'var(--accent)' }}>Upgrade</a></>
                 )}
