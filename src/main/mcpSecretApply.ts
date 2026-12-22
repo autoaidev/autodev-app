@@ -76,6 +76,12 @@ export function scrubSecrets(text: string, secrets: readonly string[]): string {
 /**
  * Fixed child. Reads AUTODEV_MCP_SPEC_FILE (0600) and AUTODEV_CLI_JS.
  * No secret is interpolated into this source.
+ *
+ * Prefers the CLI's public entry `autodev-cli/mcp-secrets` (resolved by package
+ * self-reference from the CLI beside AUTODEV_CLI_JS, never from some other
+ * install). CLIs older than that export lack it: then it falls back to the
+ * deep out/ modules it used before. Drop the fallback once the app's bundled
+ * CLI pin (package.json devDependencies "autodev-cli") ships the export.
  */
 export const MCP_ADD_OFF_ARGV_JS = `
 'use strict'
@@ -93,6 +99,33 @@ try { spec = JSON.parse(fs.readFileSync(specFile, 'utf8')) }
 catch (e) { fail('mcp spec unreadable') }
 if (!spec || typeof spec.workspace !== 'string' || typeof spec.name !== 'string' || !spec.server || typeof spec.server !== 'object' || Array.isArray(spec.server)) fail('mcp spec invalid')
 const root = path.resolve(path.dirname(cliJs), '..')
+let api = null
+// Node resolves to a realpath, so compare against the CLI root's realpath (a
+// symlinked CLI would otherwise be rejected silently).
+let realRoot = root
+try { realRoot = fs.realpathSync(root) } catch (e) { realRoot = root }
+let resolved = null
+try {
+  resolved = require('module').createRequire(path.join(root, 'package.json')).resolve('autodev-cli/mcp-secrets')
+} catch (e) { resolved = null }
+if (resolved) {
+  const rel = path.relative(realRoot, resolved)
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    try {
+      const m = require(resolved)
+      if (m && typeof m.addProjectMcpServerFromSpec === 'function') api = m
+      else process.stderr.write('warning: autodev-cli/mcp-secrets has no addProjectMcpServerFromSpec; using the CLI internals\\n')
+    } catch (e) {
+      process.stderr.write('warning: autodev-cli/mcp-secrets failed to load (' + String(e && e.message ? e.message : e).slice(0, 200) + '); using the CLI internals\\n')
+    }
+  }
+}
+if (api) {
+  try { api.addProjectMcpServerFromSpec(spec, function () {}) }
+  catch (e) { fail(e && e.message ? e.message : 'mcp add failed') }
+  process.stdout.write('added\\n')
+  process.exit(0)
+}
 let projectMcp, ConfigManager, builtinAddRefusal
 try {
   projectMcp = require(path.join(root, 'out', 'core', 'projectMcp.js'))
@@ -129,6 +162,8 @@ export interface SecretAddOptions {
   baseEnv?: NodeJS.ProcessEnv
   execFileImpl?: ExecFn
   beforeSpawn?: (info: { specFile: string; args: readonly string[]; env: NodeJS.ProcessEnv }) => void
+  /** Warnings from the child (e.g. the CLI export failed to load and the fallback ran). Default console.warn. */
+  onWarning?: (msg: string) => void
 }
 
 function writeSpecFile(payload: unknown): string {
@@ -183,6 +218,11 @@ export async function runSecretMcpAdd(opts: SecretAddOptions): Promise<{ ok: tru
         secrets
       ).trim()
       return { ok: false, error: error || 'mcp add failed' }
+    }
+    const warnings = result.stderr.split(/\r?\n/).filter((l) => l.startsWith('warning: '))
+    if (warnings.length) {
+      const warn = opts.onWarning ?? ((m: string) => console.warn(`[mcp secret add] ${m}`))
+      for (const w of warnings) warn(scrubSecrets(w, secrets))
     }
     return { ok: true, stdout: 'Added MCP server.' }
   } catch (e) {
