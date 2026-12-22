@@ -213,16 +213,21 @@ stays in the loop for the irreversible steps. (`--skip-build` reuses the existin
   autodev-cli is a partial install (an interrupted first start), npx silently runs
   whichever `autodev` is on PATH instead — an old global install then fails with
   `unknown option '--no-worker'`. The app asks the bundled CLI (`autodev mcp doctor
-  --json`, in a child process with a timeout; the answer is kept a minute per folder,
-  never polled) when you pick a folder for a character, in the character's folder
-  settings, and next to its own session. A problem shows there with the reason and,
-  when the fix is deleting that broken npx copy, a **Repair** button (`--repair`, which
-  touches nothing else). Character settings → MCP servers → **Check MCP setup** runs the
-  full check on demand, including how long each npx server takes to start. Claude Code
-  gives MCP servers 30 s to start; on a busy machine raise it once in
-  `~/.claude/settings.json` with `"env": {"MCP_TIMEOUT": "120000"}` (Claude Code ignores
-  it in a project's `.claude/settings*.json`). It needs a bundled CLI that has
-  `mcp doctor` (newer than 1.10.20); with an older one the check stays silent.
+  --json`) in a child process when you pick a folder for a character, in the
+  character's folder settings, and next to its own session. That check only reads
+  files (`--no-version-probe`: the npx cache, PATH, Claude Code's logs) and starts
+  nothing from the folder. A problem shows there with the reason and, when the fix is
+  deleting that broken npx copy, a **Repair** button (`--repair`, which touches nothing
+  else and leaves a copy npx may still be writing alone). Character settings → MCP
+  servers → **Check MCP setup** runs the full check, which also runs AutoDev's own CLI
+  with `--version`; third-party MCP servers are never started. The answer is kept until
+  the app rewrites the folder's office entries or you check again — nothing polls. The
+  app owns the timeout and kills the CLI's whole process tree (its probes too) on
+  timeout and on quit. Claude Code gives MCP servers 30 s to start; on a busy machine
+  raise it once in `~/.claude/settings.json` with `"env": {"MCP_TIMEOUT": "120000"}`
+  (Claude Code ignores it in a project's `.claude/settings*.json`). It needs a bundled
+  CLI that has `mcp doctor` (newer than 1.10.20); with an older one the check stays
+  silent.
 - **A fresh clone can't package yet.** `vendor/` and `out/` are gitignored, so run
   `npm run bundle:cli && npm run build` (or just `npm run pack` / `npm run dist`, which
   do both) before packaging.

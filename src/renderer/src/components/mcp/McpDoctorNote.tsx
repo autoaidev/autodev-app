@@ -11,15 +11,17 @@ function Text({ children }: { children: string }): React.JSX.Element {
 
 /**
  * McpDoctorNote — will this folder's AutoDev / npx MCP servers start? Asks the CLI's
- * `mcp doctor` (window.api.mcpDoctor: a child process in main, with a timeout, the
- * answer kept a minute per folder) and shows its reason and fix, with one-click
- * Repair when the fix is deleting a broken npx copy of AutoDev.
+ * `mcp doctor` (window.api.mcpDoctor: a child process in main, with a timeout; the
+ * answer is kept until the app rewrites the folder's office entries or the user asks
+ * again) and shows its reason and fix, with one-click Repair when the fix is deleting
+ * a broken npx copy of AutoDev.
  *
- *   passive (default) — runs once when shown for a folder, says nothing while all is
- *                       well. At the connect UI: folder picker, the character's
- *                       folder, next to its own session.
- *   onDemand          — a "Check MCP setup" button that runs the full check (also
- *                       times each server's start) and always answers.
+ *   passive (default) — reads files only (starts nothing from the folder) once when
+ *                       shown for a folder; says nothing while all is well. At the
+ *                       connect UI: folder picker, the character's folder, next to its
+ *                       own session.
+ *   onDemand          — a "Check MCP setup" button: the full check, which also runs
+ *                       AutoDev's own CLI with --version; always answers.
  * Never polls.
  */
 export function McpDoctorNote({ dir, onDemand = false, style }: { dir: string | null | undefined; onDemand?: boolean; style?: React.CSSProperties }): React.JSX.Element | null {
@@ -71,9 +73,9 @@ export function McpDoctorNote({ dir, onDemand = false, style }: { dir: string | 
       {onDemand && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <Button variant="secondary" size="sm" disabled={busy} onClick={() => void check(true)}>
-            <Icon name="check" size={11} /> {checking ? 'Checking… (this starts each server once)' : 'Check MCP setup'}
+            <Icon name="check" size={11} /> {checking ? 'Checking…' : 'Check MCP setup'}
           </Button>
-          {!summary && !checking && <span style={{ color: 'var(--tx-5)' }}>Will its MCP servers start? Finds a broken npx copy of AutoDev, an old global install, and slow servers.</span>}
+          {!summary && !checking && <span style={{ color: 'var(--tx-5)' }}>Will its MCP servers start? Finds a broken npx copy of AutoDev, an old global install and Claude Code timeouts. Runs only AutoDev’s own CLI.</span>}
         </div>
       )}
       {note && <span style={{ color: 'var(--st-running)' }}>{note}</span>}

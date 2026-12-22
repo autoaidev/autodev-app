@@ -1,7 +1,8 @@
 // The app's MCP setup check: it runs the CLI's `mcp doctor --json` through the
-// bundled CLI in a child (never in-process), with a timeout, keeps the answer a
-// minute per folder, re-asks after a repair, and treats a CLI without the command
-// as "unavailable" (the passive note then shows nothing). The view model words it.
+// bundled CLI in a child (never in-process); the passive check reads files only;
+// the app owns the timeout and kills the CLI's whole tree (also on quit); the
+// answer is kept until a rewrite or an explicit re-check; runs for one folder never
+// overlap; a CLI without the command is "unavailable". The view model words it.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,14 +30,22 @@ const REPORT = {
 }
 
 type Call = { cmd: string; args: string[]; opts: Record<string, unknown> }
-function fakeExec(answers: Array<{ stdout?: string; stderr?: string; err?: unknown }>, calls: Call[]) {
+type Answer = { stdout?: string; stderr?: string; err?: unknown; hang?: boolean; delay?: number }
+let nextPid = 4000
+function fakeExec(answers: Answer[], calls: Call[]) {
   return ((cmd: string, args: string[], opts: Record<string, unknown>, cb: (e: unknown, out: string, err: string) => void) => {
     calls.push({ cmd, args, opts })
     const a = answers.shift() ?? { stdout: JSON.stringify({ ...REPORT, status: 'ok', entries: [], findings: [] }) }
-    setImmediate(() => cb(a.err ?? null, a.stdout ?? '', a.stderr ?? ''))
+    const child = { pid: nextPid++, killed: false, kill() { this.killed = true } }
+    if (!a.hang) setTimeout(() => cb(a.err ?? null, a.stdout ?? '', a.stderr ?? ''), a.delay ?? 0)
+    return child
   }) as never
 }
-const deps = (exec: unknown, now = () => 1000) => ({ cliJs: () => '/b/autodev.js', runner: () => ({ cmd: '/usr/bin/node', baseEnv: { PATH: '/usr/bin', AUTODEV_ATTACHED: '1', HOME: '/h' } }), execFile: exec as never, now })
+const killed: Array<number | undefined> = []
+const deps = (exec: unknown, extra: Record<string, unknown> = {}) => ({
+  cliJs: () => '/b/autodev.js', runner: () => ({ cmd: '/usr/bin/node', baseEnv: { PATH: '/usr/bin', AUTODEV_ATTACHED: '1', HOME: '/h' } }),
+  execFile: exec as never, now: () => 1000, killTree: (pid: number | undefined) => { killed.push(pid) }, ...extra
+})
 
 test('summarize: problems from entries + machine findings, errors first, repairable flagged', () => {
   const s = m.summarizeDoctorReport(REPORT, 5)
@@ -51,40 +60,66 @@ test('summarize: problems from entries + machine findings, errors first, repaira
   assert.equal(m.summarizeDoctorReport({ status: 'weird' }).ok, false)
 })
 
-test('runs the bundled CLI in a child: quick check by default, AUTODEV_* dropped, timeout set', async () => {
+test('passive check: bundled CLI in a child, files only (--no-version-probe), AUTODEV_* dropped, no execFile timeout', async () => {
   const calls: Call[] = []
   const s = await m.runMcpDoctor(dir, { force: true }, deps(fakeExec([{ stdout: JSON.stringify(REPORT), err: Object.assign(new Error('exit 1'), { code: 1 }) }], calls)))
   assert.equal(s.ok && s.status, 'error', 'exit code 1 still carries the report')
   assert.equal(calls.length, 1)
   const c = calls[0]
   assert.equal(c.cmd, '/usr/bin/node')
-  assert.deepEqual(c.args, ['/b/autodev.js', 'mcp', 'doctor', '--json', '--timeout', '30', '--no-start-probe', dir])
+  assert.deepEqual(c.args, ['/b/autodev.js', 'mcp', 'doctor', '--json', '--no-version-probe', '--deadline', '60', dir])
   assert.equal((c.opts.env as Record<string, string>).AUTODEV_ATTACHED, undefined)
   assert.equal((c.opts.env as Record<string, string>).HOME, '/h')
-  assert.ok(Number(c.opts.timeout) > 0 && Number(c.opts.timeout) <= 120_000)
+  assert.equal(c.opts.timeout, undefined, 'the app owns the timeout (execFile would SIGTERM the CLI alone)')
   assert.equal(c.opts.windowsHide, true)
+  const full = await m.runMcpDoctor(dir, { full: true, force: true }, deps(fakeExec([], calls)))
+  assert.equal(full.ok, true)
+  assert.deepEqual(calls[1].args, ['/b/autodev.js', 'mcp', 'doctor', '--json', '--timeout', '30', '--deadline', '120', dir], 'the explicit check runs AutoDev\'s CLI, never third-party servers')
+  assert.ok(!calls[1].args.includes('--probe-third-party'))
 })
 
-test('answer kept a minute per folder; full and quick are separate; repair re-asks and clears', async () => {
+test('timeout and quit kill the CLI\'s whole tree with killTree', async () => {
   const calls: Call[] = []
-  let t = 10_000
-  const d = deps(fakeExec([], calls), () => t)
+  killed.length = 0
+  const s = await m.runMcpDoctor(dir, { force: true }, deps(fakeExec([{ hang: true }], calls), { timeoutMs: 30 }))
+  assert.deepEqual(s, { ok: false, error: 'The MCP check took too long and was stopped.' })
+  assert.equal(killed.length, 1)
+  assert.equal(typeof killed[0], 'number')
+  // In flight at quit → reaped.
+  const pending = m.runMcpDoctor(dir, { force: true, full: true }, deps(fakeExec([{ hang: true }], calls), { timeoutMs: 60_000 }))
+  await new Promise((r) => setTimeout(r, 20))
+  m.reapMcpDoctors()
+  assert.equal(killed.length, 2)
+  assert.deepEqual(await pending, { ok: false, error: 'The MCP check was stopped.' })
+})
+
+test('answer kept until forgotten or forced; full and quick separate; runs for a folder never overlap', async () => {
+  const calls: Call[] = []
+  const d = deps(fakeExec([], calls))
   await m.runMcpDoctor(dir, { force: true }, d)
   await m.runMcpDoctor(dir, {}, d)
-  assert.equal(calls.length, 1, 'cached')
+  await m.runMcpDoctor(dir, {}, d)
+  assert.equal(calls.length, 1, 'no re-run on mount: kept until forgotten')
   await m.runMcpDoctor(dir, { full: true }, d)
   assert.equal(calls.length, 2, 'full check is its own')
-  assert.ok(!calls[1].args.includes('--no-start-probe'))
-  t += m.DOCTOR_CACHE_MS + 1
-  await m.runMcpDoctor(dir, {}, d)
-  assert.equal(calls.length, 3, 'expired')
   await m.runMcpDoctor(dir, { repair: true }, d)
-  assert.ok(calls[3].args.includes('--repair'))
+  assert.ok(calls[2].args.includes('--repair'))
   await m.runMcpDoctor(dir, { full: true }, d)
-  assert.equal(calls.length, 5, 'a repair drops the other cached answer too')
+  assert.equal(calls.length, 4, 'a repair drops the other cached answer too')
   m.forgetMcpDoctor(dir)
   await m.runMcpDoctor(dir, {}, d)
-  assert.equal(calls.length, 6, 'forget (office entry rewritten) drops it')
+  assert.equal(calls.length, 5, 'forget (office entry rewritten) drops it')
+  // A Repair clicked while a check is still running waits for it.
+  const slowCalls: Call[] = []
+  const order: string[] = []
+  const slow = deps(fakeExec([{ delay: 60, stdout: JSON.stringify(REPORT) }, { stdout: JSON.stringify({ ...REPORT, status: 'ok', repaired: [] }) }], slowCalls))
+  const a = m.runMcpDoctor(dir, { force: true }, slow).then(() => order.push('check'))
+  const b = m.runMcpDoctor(dir, { repair: true }, slow).then(() => order.push('repair'))
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(slowCalls.length, 1, 'the repair has not started yet')
+  await Promise.all([a, b])
+  assert.deepEqual(order, ['check', 'repair'])
+  assert.equal(slowCalls.length, 2)
 })
 
 test('a CLI without the doctor is "unavailable"; failures are scrubbed and not cached', async () => {
@@ -96,8 +131,6 @@ test('a CLI without the doctor is "unavailable"; failures are scrubbed and not c
   assert.ok(!bad.ok && !bad.error.includes('agt_abcdefghijklmnop'))
   await m.runMcpDoctor(dir, {}, deps(fakeExec([], calls)))
   assert.equal(calls.length, 3, 'the failure was not cached')
-  const slow = await m.runMcpDoctor(dir, { force: true }, deps(fakeExec([{ err: Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM' }) }], calls)))
-  assert.deepEqual(slow, { ok: false, error: 'The MCP check took too long and was stopped.' })
   assert.deepEqual(await m.runMcpDoctor('relative/dir', {}, deps(fakeExec([], calls))), { ok: false, error: 'No folder to check.' })
   assert.deepEqual(await m.runMcpDoctor(join(dir, 'missing'), {}, deps(fakeExec([], calls))), { ok: false, error: 'That folder doesn’t exist.' })
   const none = await m.runMcpDoctor(dir, { force: true }, { ...deps(fakeExec([], calls)), cliJs: () => null })
