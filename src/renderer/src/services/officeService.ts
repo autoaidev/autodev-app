@@ -83,6 +83,7 @@ import {
   type RawOfficeAgent
 } from '../components/office/officeTypes'
 import * as termRegistry from './termRegistry'
+import type { SteerReach, SteerResult } from '../components/agent/sendOutcome'
 import { agentEqual, reuseUnchanged } from './officeAgentEqual'
 import { leaderFirst, isLeaderRow } from '../lib/leader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../../../shared/leaderGuard'
@@ -145,7 +146,7 @@ type Api = {
     | { ok: true; leaderAgentId: string | null; changed: boolean; lostRace: boolean; withLeader: boolean | null }
     | { error: string; status?: number; unsupported?: boolean }
   >
-  officeSteer: (agentId: string, text: string) => Promise<{ ok?: boolean; queued?: boolean; error?: string }>
+  officeSteer: (agentId: string, text: string) => Promise<{ ok?: boolean; queued?: boolean; reach?: SteerReach; messageId?: string; error?: string }>
   officeUpdateCharacter: (
     agentId: string,
     patch: { provider?: string; model?: string; name?: string; fileBrowserEnabled?: boolean }
@@ -1093,7 +1094,7 @@ function messagesEqual(a: ChatMessage[], b: ChatMessage[]): boolean {
     const y = b[i]
     if (x === y) continue
     if (
-      x.id !== y.id || x.text !== y.text || x.role !== y.role ||
+      x.id !== y.id || x.text !== y.text || x.role !== y.role || x.deliveredAt !== y.deliveredAt ||
       x.kind !== y.kind || x.author !== y.author || x.at !== y.at
     ) {
       return false
@@ -1460,9 +1461,9 @@ subscribeWindowActive(() => {
 export async function steer(
   agentId: string,
   text: string
-): Promise<{ ok: true; queued?: boolean } | { error: string }> {
+): Promise<SteerResult> {
   if (!agentId || !text) return { error: 'Nothing to send' }
-  let r: { ok?: boolean; queued?: boolean; error?: string }
+  let r: { ok?: boolean; queued?: boolean; reach?: SteerReach; messageId?: string; error?: string }
   try {
     r = await api().officeSteer(agentId, text)
   } catch (e) {
@@ -1475,7 +1476,9 @@ export async function steer(
     role: 'user',
     author: 'you',
     text,
-    kind: 'steer',
+    // A queued one is a task now, not a live steer: the thread says so until the
+    // office's own "Queued as a task" line replaces this echo.
+    kind: queued ? 'steer-queued' : 'steer',
     at: Date.now()
   }
   for (const e of entries.values()) {
@@ -1489,5 +1492,5 @@ export async function steer(
     // The server copy may already be held (a poll landed during the steer call).
     publishRoom(r, reconcileEchoes(withEcho, [], Date.now()), r.loaded)
   }
-  return { ok: true, ...(queued ? { queued: true } : {}) }
+  return { ok: true, ...(queued ? { queued: true } : {}), ...(r?.reach ? { reach: r.reach } : {}), ...(r?.messageId ? { messageId: r.messageId } : {}) }
 }

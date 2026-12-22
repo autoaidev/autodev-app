@@ -1,3 +1,4 @@
+import { steerAnswerOf, type SteerAnswer } from '../shared/steerAnswer'
 import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
 import { app, safeStorage } from 'electron'
 import { join, resolve, sep } from 'path'
@@ -166,6 +167,8 @@ export interface OfficeMessage {
   kind: string
   /** Epoch ms — the feed is sorted ascending (newest at the bottom). */
   at: number
+  /** Epoch ms the receiver confirmed the message (a steer / A2A row); absent until then. */
+  deliveredAt?: number
 }
 /** One compact row of an office character's SERVER-SIDE hook_events stream — the
  *  authoritative activity feed the pixel-office web "Events" tab renders (tool
@@ -640,7 +643,9 @@ function messageRowToChat(m: any, agentName: string): OfficeMessage | null {
     : type === 'steer' ? '⚡ Steer'
     : role === 'user' ? 'You'
     : agentName
-  return { id: `m-${m.id}`, role, author, text, kind: type, at: Date.parse(m.createdAt) || 0 }
+  // When the receiver confirmed it (agent-directed rows only; absent = sent, not confirmed).
+  const deliveredAt = typeof m?.deliveredAt === 'string' ? Date.parse(m.deliveredAt) || 0 : 0
+  return { id: `m-${m.id}`, role, author, text, kind: type, at: Date.parse(m.createdAt) || 0, ...(deliveredAt ? { deliveredAt } : {}) }
 }
 
 const NARRATION = new Set(['agent_message', 'notification', 'user_prompt_expansion'])
@@ -1911,7 +1916,7 @@ export class PixelOfficeClient {
    * character reacts right away. A steer has no server-side queue: if the character
    * is offline it evaporates, which the caller should surface.
    */
-  async steer(agentId: string, text: string): Promise<{ ok: true; queued?: boolean } | { error: string }> {
+  async steer(agentId: string, text: string): Promise<SteerAnswer | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     const msg = String(text ?? '').replace(/\r?\n+/g, ' ').trim()
     if (!msg) return { error: 'Message is empty.' }
@@ -1919,7 +1924,7 @@ export class PixelOfficeClient {
       // The office says whether a live socket took it, or it became a task the
       // character picks up when it next asks for its tasks (TaskController::steer).
       const r = await this.postJson(`/api/agents/${encodeURIComponent(agentId)}/steer`, { text: msg })
-      return { ok: true, ...(r?.data?.queued === true ? { queued: true } : {}) }
+      return steerAnswerOf(r?.data)
     } catch (e) {
       return { error: String((e as Error)?.message ?? e) }
     }

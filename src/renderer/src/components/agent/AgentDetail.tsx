@@ -13,7 +13,8 @@ import {
 } from '@renderer/services/model'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
-import { useAgentLastOutput } from '@renderer/services/agentStore'
+import { useAgentLastOutput, actions as agentActions } from '@renderer/services/agentStore'
+import { runsElsewhere, RUNS_ELSEWHERE_NOTE } from '@renderer/services/model'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { AgentLifecycleControls } from './AgentLifecycleControls'
 import { ReauthHint } from './ReauthHint'
@@ -218,6 +219,20 @@ function AgentDetailView({
 
   const count = taskCount ?? { done: agent.tasks.done, total: agent.tasks.total }
   const attnSummary = attentionSummary(agent) // null unless attention (or a root-lock-busy stop)
+  // The office has it online and no loop runs here: it runs on another computer.
+  const away = runsElsewhere(agent)
+  // "I've signed in — retry" looks again before it starts anything (the shared path).
+  const [retrying, setRetrying] = React.useState(false)
+  const [retryNote, setRetryNote] = React.useState('')
+  React.useEffect(() => { setRetryNote('') }, [agent.path, agent.activity])
+  const retrySignIn = async (): Promise<void> => {
+    if (retrying) return
+    setRetrying(true)
+    try {
+      const r = await agentActions.retryAfterSignIn(agent.path)
+      setRetryNote(r === 'resumed' ? 'It is already running again. Nothing to restart.' : '')
+    } finally { setRetrying(false) }
+  }
 
   // Reconcile the office indicator with the ONE live session truth (R4 + R6): the
   // header, Chat, composer and Setup row all derive from deriveOfficeLinkStatus, so
@@ -581,20 +596,27 @@ function AgentDetailView({
         >
           <StatusDot status="needs-you" size={6} />
           <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou-ink)', fontWeight: 600 }}>
-            {attnSummary}
+            {away && agent.activity === 'needs-auth' ? `${RUNS_ELSEWHERE_NOTE}: ${agentHeadline(agent)} is not started from this one.` : attnSummary}
             {/* needs-auth: say HOW to fix it, right here. Retry alone restarts into
                 the same expired login; the user needs the provider + its login
                 command (this hint existed pre-redesign and was lost). */}
-            {agent.activity === 'needs-auth' && <ReauthHint provider={agent.authProvider || agent.provider} />}
+            {agent.activity === 'needs-auth' && !away && <ReauthHint provider={agent.authProvider || agent.provider} />}
+            {agent.activity === 'needs-auth' && away && (
+              <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>
+                Sign in on the computer that runs it. There is nothing to restart here.
+              </span>
+            )}
+            {retryNote && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>{retryNote}</span>}
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {/* A provider outage resolves itself — retrying would only hit it again. */}
-            {agent.activity !== 'provider-wait' && (
-              <Button size="sm" variant="primary" onClick={onRestart}>
-                <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? "I've signed in — retry" : 'Retry'}
+            {/* A provider outage resolves itself — retrying would only hit it again.
+                A character that runs on another computer is never (re)started here. */}
+            {agent.activity !== 'provider-wait' && !away && (
+              <Button size="sm" variant="primary" disabled={retrying} onClick={agent.activity === 'needs-auth' ? () => void retrySignIn() : onRestart}>
+                <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? (retrying ? 'Checking…' : "I've signed in — retry") : 'Retry'}
               </Button>
             )}
-            {!agent.running && (
+            {!agent.running && !away && (
               <Button size="sm" onClick={onStart}>
                 <Icon name="play" size={10} /> Start
               </Button>

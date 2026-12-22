@@ -42,7 +42,7 @@
  * logStore can mirror this pattern; the AgentState loop each view ran is replaced.
  */
 import { useEffect, useSyncExternalStore } from 'react'
-import { needsUserAttention, agentEqual, type AgentState } from './model'
+import { needsUserAttention, agentEqual, runsElsewhere, type AgentState } from './model'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 import { OutputWatch, type OutputSnapshot } from './outputWatch'
 
@@ -55,6 +55,7 @@ const RESTART_GAP_MS = 400 // let a child fully exit before respawn (AgentsView 
 /** Minimal shape of the preload bridge this store touches. */
 type Api = {
   listAgents: () => Promise<AgentState[]>
+  agentState: (path: string) => Promise<unknown>
   startAgent: (path: string, provider?: string) => Promise<unknown>
   stopAgent: (path: string, keepLeader?: boolean) => Promise<unknown>
   removeAgentFolder: (path: string) => Promise<unknown>
@@ -439,6 +440,24 @@ export const actions = {
       /* surfaced via state on the next reload */
     }
     void reload()
+  },
+  /**
+   * "I've signed in — retry", for every screen (Agents banner, office banner, Fleet).
+   * Looks again before it starts anything:
+   *  - 'elsewhere' — the office has the character online and no loop runs here:
+   *    nothing is started (a second copy would steal its office connection).
+   *  - 'resumed'   — it is no longer waiting for a sign-in (a recent CLI carries on
+   *    by itself once the login is back): nothing to restart.
+   *  - 'restarted' — it runs here and still waits: stop and start it.
+   */
+  async retryAfterSignIn(path: string): Promise<'restarted' | 'resumed' | 'elsewhere'> {
+    let fresh: AgentState | null = null
+    try { fresh = ((await api().agentState(path)) as AgentState | undefined) ?? null } catch { /* fall through to the last known state */ }
+    const a = fresh ?? getAgent(path)
+    if (runsElsewhere(a)) { void reload(); return 'elsewhere' }
+    if (a && a.activity !== 'needs-auth') { void reload(); return 'resumed' }
+    await actions.restart(path)
+    return 'restarted'
   },
   async remove(path: string): Promise<void> {
     await api().removeAgentFolder(path)

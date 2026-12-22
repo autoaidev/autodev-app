@@ -53,7 +53,8 @@ import { setNote as setOfficeNote, useHostedNotes, isAutoStarting } from '../ser
 import { spawnPending, startedHere, spawnOutcome, connectLabel, runHereAnywayBlock, runHereAnywayConfirm } from '../components/office/spawnCount'
 import { onPathRemap } from '../services/pathRemap'
 import { useAgents, useAgentsLoaded, actions as agentActions } from '@renderer/services/agentStore'
-import { ReauthBanner } from '@renderer/components/agent/ReauthHint'
+import { ReauthBanner, type RetryOutcome } from '@renderer/components/agent/ReauthHint'
+import { runsElsewhere } from '@renderer/services/model'
 import { useAppActions } from '../services/appActions'
 import { useAdvancedMode } from '../services/advancedMode'
 import { usePinnedAgents } from '../services/pinnedAgents'
@@ -90,7 +91,7 @@ const EMPTY_AGENTS: OfficeAgent[] = []
 
 /** Shallow equality for the per-agent latest-event label map. */
 /** One tracked local workspace, as the Office view needs it (see rebuildLocal). */
-type LocalEntry = LocalRef & { activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
+type LocalEntry = LocalRef & { /** Online in the office with no loop on this computer. */ elsewhere?: boolean; activity: string; text?: string; since?: number; lastActivity?: number; authMessage?: string; authProvider?: string; path?: string; providerWait?: ProviderWait }
 
 const NO_OFFICES: OfficeGroup[] = []
 
@@ -404,6 +405,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       else if (prevAct.activity !== a.activity) lastActivityRef.current.set(a.path, { activity: a.activity, ts: now })
       const entry: LocalEntry = {
         activity: a.activity,
+        elsewhere: runsElsewhere(a),
         text: (a.currentTask || '').trim() || undefined,
         since: workingSinceRef.current.get(a.path),
         lastActivity: lastActivityRef.current.get(a.path)?.ts,
@@ -1018,8 +1020,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // nudge a refresh so the paused loop's next task is re-attempted.
   const retrySignIn = useCallback(async (a: OfficeAgent) => {
     setSignInRetrying(true)
-    try { await restartCharacter(a) } finally { setSignInRetrying(false); setSignInAgent(null) }
-  }, [restartCharacter])
+    try {
+      const r = await retryCharacterSignInRef.current(a)
+      if (r === 'elsewhere') actions.toast(`${a.name} runs on another computer — sign in there.`)
+      else if (r === 'resumed') actions.toast(`${a.name} is already running again.`)
+    } finally { setSignInRetrying(false); setSignInAgent(null) }
+  }, [actions])
+  // Defined further down (it needs helpers declared after this point).
+  const retryCharacterSignInRef = useRef<(a: OfficeAgent) => Promise<RetryOutcome>>(async () => 'restarted')
 
   // Spawn the WHOLE office as tracked loops (block-if-any-online); the registry opens
   // read-only log panes for the returned loops.
@@ -1569,19 +1577,44 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // gating. So the composer is disabled only when the character is genuinely offline.
   // A character paused for a provider sign-in: say so IN its conversation, with the
   // login command and the retry button. The card only had room for "Needs you".
-  const reauthNotice = (a: OfficeAgent | undefined): React.ReactNode => {
+  // Retry after a sign-in, for one office character. A tracked loop goes through the
+  // shared, checked path (agentStore.retryAfterSignIn: it looks again, and never
+  // starts a character that runs on another computer). One operated in a terminal
+  // of this app is here by definition and is re-operated.
+  const retryCharacterSignIn = async (a: OfficeAgent): Promise<RetryOutcome> => {
+    if (liveOpTermId(a.officeSlug, a.id)) { await restartCharacter(a); return 'restarted' }
+    const local = localOf(a)
+    if (local?.elsewhere) return 'elsewhere'
+    if (!local?.path) {
+      // No folder of it here at all: online means it runs somewhere else.
+      if (a.online) return 'elsewhere'
+      await restartCharacter(a)
+      return 'restarted'
+    }
+    const r = await agentActions.retryAfterSignIn(local.path)
+    if (r === 'restarted') actions.toast(`Restarted ${a.name}`)
+    return r
+  }
+  retryCharacterSignInRef.current = retryCharacterSignIn
+  const reauthNotice = (a: OfficeAgent | undefined, column = false): React.ReactNode => {
     if (!a) return null
     const w = workingFor(a)
     if (!w.needsAuth) return null
     const provider = w.authProvider || a.provider
-    const retry = async (): Promise<void> => {
-      // A tracked loop restarts in place (what the Agents tab's retry does); a
-      // character operated in a terminal here is re-operated.
-      const loopPath = liveOpTermId(a.officeSlug, a.id) ? undefined : localOf(a)?.path
-      if (loopPath) { await agentActions.restart(loopPath); actions.toast(`Restarted ${a.name}`) } else await restartCharacter(a)
-    }
-    return <ReauthBanner name={a.name} provider={provider} onRetry={retry} onSignIn={/grok/i.test(provider || '') ? () => setSignInAgent(a) : undefined} />
+    const elsewhere = !!localOf(a)?.elsewhere && !liveOpTermId(a.officeSlug, a.id)
+    return (
+      <ReauthBanner
+        name={a.name}
+        provider={provider}
+        elsewhere={elsewhere}
+        column={column}
+        onRetry={() => retryCharacterSignIn(a)}
+        onSignIn={!elsewhere && /grok/i.test(provider || '') ? () => setSignInAgent(a) : undefined}
+      />
+    )
   }
+  // (Not a hook: this runs after the signed-out early return.)
+  const confirmedIds = new Set(messages.filter((m) => m.deliveredAt).map((m) => String(m.id).replace(/^m-/, '')))
   const watchMessages = messages.filter((m) => m.role === 'assistant' || m.role === 'system')
   const stream = focusedChar ? (
     <>
@@ -1591,6 +1624,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         messages={watchMessages}
         disabled={!focusedChar.online}
         onSend={(t) => steer(focusedChar.id, t, true)}
+        confirmedIds={confirmedIds}
         onOpenAgent={() => openAgentTab(focusedChar)}
         advanced={advanced}
       />
@@ -2405,6 +2439,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   // character running on another PC — the SAME focused-character
                   // conversation the cards view streams.
                   watchMessages={watchMessages}
+                  confirmedIds={confirmedIds}
                   advanced={advanced}
                   onOpenAgent={openAgentTab}
                   // Modern: the characters are listed in the app sidebar, and the
@@ -2413,8 +2448,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   renderActions={modern ? (a) => (
                     <CharacterActionBar agent={a} state={rowInfo(a)} handlers={characterHandlers(a)} advanced={advanced} onWatch={() => selectCharacter(a)} />
                   ) : undefined}
-                  renderNotice={reauthNotice}
-                  statusOf={(a) => { const st = navRowView(a); return { label: st.status, live: st.tone === 'working' || st.tone === 'idle' } }}
+                  renderNotice={(a) => reauthNotice(a, modern)}
+                  statusOf={(a) => { const st = navRowView(a); return { label: workingFor(a).needsAuth && a.online ? 'Needs sign-in' : st.status, live: st.tone === 'working' || st.tone === 'idle' } }}
                   // Live instant-message to a watched character — routes through the
                   // office backend (officeService.steer → /api/agents/{id}/steer), so a
                   // character running on another PC is still messageable from here.

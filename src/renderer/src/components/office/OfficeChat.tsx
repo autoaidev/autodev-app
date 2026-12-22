@@ -63,6 +63,8 @@ export interface OfficeChatProps {
   /** The selected character's backend conversation (assistant/system turns) for the
    *  read-only watch view — the SAME stream the cards view shows, no local session. */
   watchMessages: ChatMessage[]
+  /** Ids of the selected character's messages its CLI has confirmed. */
+  confirmedIds?: ReadonlySet<string>
   /** Advanced shows the full watch timeline; Basic a compact summary (AgentStream). */
   advanced: boolean
   /** Jump the character into the Agents tab (AgentStream's "Open agent"). */
@@ -191,6 +193,7 @@ export function OfficeChat({
   operatingId,
   isLiveElsewhere,
   watchMessages,
+  confirmedIds,
   advanced,
   onOpenAgent,
   onSteer,
@@ -337,6 +340,7 @@ export function OfficeChat({
               messages={watchMessages}
               disabled={!selected.online}
               onSend={(t) => onSteer(selected.id, t)}
+              confirmedIds={confirmedIds}
               onOpenAgent={() => onOpenAgent(selected)}
               advanced={advanced}
               hideHeader={!!unifiedHeader}
@@ -380,8 +384,10 @@ export function OfficeChat({
                 >
                   {selected.name}
                 </div>
-                <div style={{ fontSize: 'var(--fs-tiny)', color: selected.online ? 'var(--st-running)' : 'var(--tx-5)', marginTop: 2 }}>
-                  {!selected.online ? 'Offline' : officeStatusWorking(selected.status) ? 'Working' : 'Idle'}
+                {/* The caller's verdict (the same word the cards use), so the header
+                    cannot say "Idle" above a "paused, sign in again" strip. */}
+                <div style={{ fontSize: 'var(--fs-tiny)', color: !selected.online ? 'var(--tx-5)' : st?.live ? 'var(--st-good-ink)' : 'var(--st-needsyou-ink)', marginTop: 2 }}>
+                  {st?.label}
                 </div>
               </div>
               {selected.provider && <ProviderChip provider={selected.provider} />}

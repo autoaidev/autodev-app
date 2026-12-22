@@ -56,6 +56,8 @@ export interface AgentState {
   wsUrl?: string
   running: boolean
   external?: boolean
+  /** A loop for this folder runs on THIS computer (main's readState). */
+  localLoop?: boolean
   online?: boolean
   activity: Activity
   tasks: { total: number; remaining: number; done: number }
@@ -570,3 +572,14 @@ export function agentEqual(a: AgentState, b: AgentState): boolean {
     sameWait(a.providerWait, b.providerWait)
   )
 }
+
+/**
+ * The office reports this character online, but no loop for it runs on this
+ * computer: it runs on another one. Starting or restarting it here would make a
+ * second copy that takes the office connection away from the first. Every "retry"
+ * and "sign in" path asks this before it starts anything (agentStore.retryAfterSignIn).
+ */
+export function runsElsewhere(a: { online?: boolean; localLoop?: boolean; officeOperate?: boolean } | null | undefined): boolean {
+  return !!a && a.online === true && a.localLoop === false && !a.officeOperate
+}
+export const RUNS_ELSEWHERE_NOTE = 'Running on another computer'

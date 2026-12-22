@@ -238,6 +238,8 @@ export interface ChatMessage {
   text: string
   kind?: string
   at?: string | number
+  /** Epoch ms the receiver confirmed it (steer rows); absent = sent, not confirmed. */
+  deliveredAt?: number
 }
 
 /** Per-character segment-tick state for the OfficeCard rail. */

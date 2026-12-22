@@ -13,7 +13,7 @@ import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { parseBootTime, parseProcStat } from './runningAgents'
-import { classifyHookActivity, liveLoopActivity, STALE_MS, type Activity } from './hookActivity'
+import { classifyHookActivity, liveLoopActivity, STALE_MS, ORPHAN_PAUSE_MAX_AGE_MS, type Activity } from './hookActivity'
 import { providerWaitFromHooks, waitDetail, type ProviderWait } from '../shared/providerOutage'
 import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
@@ -292,6 +292,10 @@ export interface AgentState {
    *  bridge. The app must not spawn a duplicate or surface a stale local
    *  'crashed' for these — the live external loop supersedes it. */
   external?: boolean
+  /** A loop for this workspace runs ON THIS COMPUTER (our own child, or a pid found
+   *  by cwd). False while `running` is true means the office alone keeps it online:
+   *  it runs somewhere else, and starting it here would make a second copy. */
+  localLoop?: boolean
   /** Connected as a live character in the pixel office (presence WS open) — true
    *  even when this app can see no LOCAL loop (e.g. an mcp-operate bridge or a
    *  loop running on a remote VM keeps the office character online). */
@@ -1169,6 +1173,8 @@ export class AgentManager extends EventEmitter {
       provider: op.provider,
       running: true,
       external: true,
+      // Operated in a terminal of this app: it is here.
+      localLoop: true,
       online: officeOnline,
       officeOperate: true,
       // A fresh LOCAL 'working' hook wins immediately (the operate PTY writes its
@@ -1325,6 +1331,7 @@ export class AgentManager extends EventEmitter {
       sessionName: settings.sessionName,
       wsUrl: settings.wsUrl,
       running,
+      localLoop: localRunning,
       online: officeOnline,
       activity,
       tasks: { total: todo.total, remaining: todo.remaining, done: todo.done },
@@ -1423,7 +1430,9 @@ export class AgentManager extends EventEmitter {
       const wait = providerWaitFromHooks(text, now, since)
       if (wait) this._hookWait.set(path, wait)
       else this._hookWait.delete(path)
-      return classifyHookActivity(text, now, st.mtimeMs, since)
+      // No loop of ours and none found on this computer: an old sign-in pause in
+      // the file is not this character's state any more (it may run elsewhere).
+      return classifyHookActivity(text, now, st.mtimeMs, since, since === undefined ? ORPHAN_PAUSE_MAX_AGE_MS : undefined)
     } catch { return null }
   }
 
