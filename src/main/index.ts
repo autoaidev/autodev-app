@@ -49,6 +49,7 @@ import { removeOfficeFolders, forgetCharacter, removalDecision } from './folderR
 import { readTodoStatus } from './todoStatus'
 import { installFileLog, fileLogInfo } from './logFile'
 import type { CloudPayload } from '../shared/cloudTeammate'
+import type { CloudAgentsPrefs } from '../shared/cloudAgentsAccount'
 import { getDiskUsage, cancelDiskUsage, clearDiskUsageCache, type DiskUsageResult } from './diskUsage'
 import {
   runWorkspaceMove, recoverInterruptedMove, waitForProcessesGone, migrateProviderSessions, processesWithCwdInside, forceRemove,
@@ -1352,6 +1353,8 @@ ipcMain.handle('office:ensureWorkspace', officeOp((_e: unknown, officeSlug: stri
   office.ensureWorkspace(officeSlug, agentId, agentSlug, provider)))
 // Remote/ephemeral characters on their own cloud VM (the office creates character + VM).
 ipcMain.handle('office:cloudTeammateOptions', (_e, officeSlug: string) => office.cloudTeammateOptions(String(officeSlug ?? '')))
+ipcMain.handle('office:cloudAgents', () => office.cloudAgents())
+ipcMain.handle('office:setCloudAgents', (_e, body: CloudAgentsPrefs) => office.setCloudAgents(body))
 ipcMain.handle('office:createCloudTeammate', (_e, officeSlug: string, body: CloudPayload) => office.createCloudTeammate(String(officeSlug ?? ''), body))
 ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => office.createCharacter(officeId, name, opts))
 ipcMain.handle('office:offices', () => office.offices())

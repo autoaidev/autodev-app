@@ -3,8 +3,16 @@
  * Ephemeral. Remote/ephemeral characters run on their own cloud VM, created by the
  * office (pixel-office `POST /api/offices/{slug}/cloud-teammates`, the same path the
  * team leader's spawn_agent placement uses), billed to the office owner and never
- * started on this computer. Pure and import-free so it is unit tested
- * (test/cloudTeammate.test.mts) and shared by main (normalize) and the renderer (view).
+ * started on this computer. Pure so it is unit tested (test/cloudTeammate.test.mts)
+ * and shared by main (normalize) and the renderer (view).
+ *
+ * The account contract decides whether Remote and Ephemeral are selectable. Those
+ * choices stay visible when they are not available — disabled, with the server's
+ * reason. The stricter of the account answer and an office-level "setting off"
+ * wins: a kind the server will refuse is never shown as enabled. `placementView`
+ * is the older office-options matrix (hide when the office says nothing);
+ * `placementWithAccount` is what the dialog uses. This file stays import-free
+ * so `node --test` can load it directly.
  */
 
 export type CloudKind = 'remote' | 'ephemeral'
@@ -58,7 +66,13 @@ export function normalizeCloudOptions(raw: unknown): CloudTeammateOptions | null
   }
 }
 
-export interface PlacementOption { value: Placement; label: string; enabled: boolean }
+export interface PlacementOption {
+  value: Placement
+  label: string
+  enabled: boolean
+  /** Why this choice is disabled. Shown as the hint; absent on Local and on enabled kinds. */
+  reason?: string | null
+}
 export interface PlacementView {
   /** false = no "Where it runs" choice at all: today's Local-only dialog. */
   show: boolean
@@ -92,6 +106,117 @@ export function placementView(o: CloudTeammateOptions | null | undefined): Place
   if (reason === 'premium_required') note = 'Available on Premium'
   else if (reason === 'hours_exhausted') note = o.entitlement.message || 'This month’s cloud hours are used up.'
   return { show: true, options: [{ value: 'local', label: LABEL.local, enabled: true }, ...cloud], note, upgradeUrl: reason === 'premium_required' ? o.entitlement.upgradeUrl : null }
+}
+
+/** The account contract's per-kind gate. Structural so this file stays import-free (node --test). */
+export interface AccountKindGate {
+  available: boolean
+  reason: string | null
+}
+
+const SIGN_IN_REMOTE = 'Sign in to Pixel Office to use remote agents'
+const SIGN_IN_EPHEMERAL = 'Sign in to Pixel Office to use ephemeral agents'
+const OFFICE_UNSUPPORTED = 'This office doesn’t support cloud agents yet.'
+const OFFICE_MEMBER = 'You can’t add cloud agents in this office.'
+
+/** The account switch's own sentence. The Add character note links this phrase to Settings. */
+export const TURNED_OFF_IN_SETTINGS = 'Turned off in settings'
+
+function uniqueNotes(options: PlacementOption[]): string | null {
+  const parts = options
+    .filter((o) => o.value !== 'local' && !o.enabled && o.reason)
+    .map((o) => `${LABEL[o.value]}: ${o.reason}`)
+  return parts.length ? parts.join(' · ') : null
+}
+
+export interface NotePart {
+  text: string
+  /** This slice is the "Turned off in settings" phrase and should open Settings. */
+  settingsLink: boolean
+}
+
+/** Split a placement note so "Turned off in settings" can be a Settings link. */
+export function noteParts(note: string | null | undefined): NotePart[] {
+  if (!note) return []
+  const phrase = TURNED_OFF_IN_SETTINGS
+  const bits = note.split(phrase)
+  const out: NotePart[] = []
+  bits.forEach((bit, i) => {
+    if (bit) out.push({ text: bit, settingsLink: false })
+    if (i < bits.length - 1) out.push({ text: phrase, settingsLink: true })
+  })
+  return out
+}
+
+/**
+ * "Where it runs" once the account contract is known.
+ *
+ * Remote and Ephemeral are always shown (not hidden). Each is selectable only
+ * when that kind's `available` is true AND this office lets the user create it.
+ * An office that still says `setting_off` disables the kind even when the
+ * account says it is available — the server refuses that spawn. A hard office
+ * block (premium, hours, not a member, kind not offered) still disables the
+ * choice, with that reason.
+ *
+ * `account === null` (still loading, or a failed fetch with no answer yet)
+ * keeps `placementView`. A 404 is not null: the caller passes
+ * `unsupportedAccount()`, so both kinds stay available and agree with Settings.
+ */
+export function placementWithAccount(
+  o: CloudTeammateOptions | null | undefined,
+  account: { remote: AccountKindGate; ephemeral: AccountKindGate } | 'signed-out' | null,
+  officeReady = true
+): PlacementView {
+  if (account == null) return placementView(o)
+  const acct = account === 'signed-out'
+    ? {
+        remote: { available: false, reason: SIGN_IN_REMOTE },
+        ephemeral: { available: false, reason: SIGN_IN_EPHEMERAL }
+      }
+    : account
+  const upgradeUrl = o && !o.entitlement.allowed && o.entitlement.reason === 'premium_required' ? o.entitlement.upgradeUrl : null
+  const cloud = (kind: CloudKind): PlacementOption => {
+    const gate = acct[kind]
+    if (!gate.available) return { value: kind, label: LABEL[kind], enabled: false, reason: gate.reason || 'Not available' }
+    if (!officeReady) return { value: kind, label: LABEL[kind], enabled: false, reason: null }
+    if (!o) return { value: kind, label: LABEL[kind], enabled: false, reason: OFFICE_UNSUPPORTED }
+    if (!o.canCreate) return { value: kind, label: LABEL[kind], enabled: false, reason: OFFICE_MEMBER }
+    if (!o.entitlement.allowed && o.entitlement.reason === 'setting_off') {
+      return { value: kind, label: LABEL[kind], enabled: false, reason: o.entitlement.message || TURNED_OFF_IN_SETTINGS }
+    }
+    const hard = !o.entitlement.allowed && (o.entitlement.reason === 'premium_required' || o.entitlement.reason === 'hours_exhausted')
+    if (hard) {
+      const reason = o.entitlement.reason === 'premium_required'
+        ? 'Available on Premium'
+        : (o.entitlement.message || 'This month’s cloud hours are used up.')
+      return { value: kind, label: LABEL[kind], enabled: false, reason }
+    }
+    if (o.entitlement.allowed && o.kinds.length > 0 && !o.kinds.includes(kind)) {
+      return { value: kind, label: LABEL[kind], enabled: false, reason: `${LABEL[kind]} agents aren’t offered for this office.` }
+    }
+    return { value: kind, label: LABEL[kind], enabled: true, reason: null }
+  }
+  const options: PlacementOption[] = [
+    { value: 'local', label: LABEL.local, enabled: true },
+    cloud('remote'),
+    cloud('ephemeral')
+  ]
+  return { show: true, options, note: uniqueNotes(options), upgradeUrl }
+}
+
+/**
+ * Office options to validate a create against, after the account said this kind
+ * is available. Premium, exhausted hours, and an office-level `setting_off` stay
+ * in place — the server still refuses those. Only a payload that is not a hard
+ * block is opened up so an empty kinds list cannot reject a kind both sides allow.
+ */
+export function cloudOptsForSubmit(o: CloudTeammateOptions, kind: CloudKind, account: { remote: AccountKindGate; ephemeral: AccountKindGate } | null): CloudTeammateOptions {
+  if (!account?.[kind].available) return o
+  const kinds = o.kinds.includes(kind) ? o.kinds : [...o.kinds, kind]
+  const reason = o.entitlement.reason
+  const hard = !o.entitlement.allowed && (reason === 'premium_required' || reason === 'hours_exhausted' || reason === 'setting_off')
+  if (hard) return { ...o, kinds }
+  return { ...o, kinds, entitlement: { ...o.entitlement, allowed: true, reason: null, message: null } }
 }
 
 /** Highest max-minutes for a kind (ephemeral: its own cap; remote: hours × 60). */

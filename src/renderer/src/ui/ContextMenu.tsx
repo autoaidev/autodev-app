@@ -21,6 +21,8 @@ export interface ContextMenuItem {
   kbd?: string
   danger?: boolean
   disabled?: boolean
+  /** Hover hint. Used for the reason a disabled action can't run. */
+  title?: string
   /** highlighted (accent-soft) row — the primary action */
   active?: boolean
   onClick?: () => void
@@ -110,13 +112,17 @@ export function ContextMenu({
           )
         }
         const it = entry
-        return (
+        // A disabled <button> does not receive hover in Chromium, so its title
+        // never shows. The reason lives on a wrapper, and the button lets the
+        // pointer through.
+        const button = (
           <button
-            key={it.label}
             type="button"
             role="menuitem"
             className={it.danger ? 'ad-menuitem ad-menuitem-danger' : 'ad-menuitem'}
             disabled={it.disabled}
+            title={it.disabled ? undefined : it.title}
+            aria-label={it.disabled && it.title ? `${it.label}. ${it.title}` : undefined}
             onClick={() => {
               if (it.disabled) return
               it.onClick?.()
@@ -141,6 +147,7 @@ export function ContextMenu({
                   : 'var(--tx-2)',
               opacity: it.disabled ? 0.45 : 1,
               cursor: it.disabled ? 'default' : 'pointer',
+              pointerEvents: it.disabled && it.title ? 'none' : undefined,
               fontFamily: 'var(--font-sans)',
               fontSize: 'var(--fs-meta)'
             }}
@@ -167,6 +174,14 @@ export function ContextMenu({
             )}
           </button>
         )
+        if (it.disabled && it.title) {
+          return (
+            <span key={it.label} role="none" title={it.title} style={{ display: 'block', cursor: 'not-allowed' }}>
+              {button}
+            </span>
+          )
+        }
+        return <React.Fragment key={it.label}>{button}</React.Fragment>
       })}
     </div>
   )

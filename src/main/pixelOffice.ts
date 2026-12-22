@@ -33,6 +33,7 @@ import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
 import { officeAgentProviderWait, type ProviderWait } from '../shared/providerOutage'
 import { isCloudOfficeRow, isCloudRefusal, CLOUD_SKIP_REASON } from '../shared/cloudAgent'
 import { normalizeCloudOptions, type CloudTeammateOptions, type CloudPayload } from '../shared/cloudTeammate'
+import { normalizeCloudAgentsAccount, type CloudAgentsAccount, type CloudAgentsFetch, type CloudAgentsPrefs, type CloudAgentsSave } from '../shared/cloudAgentsAccount'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
@@ -1364,12 +1365,21 @@ export class PixelOfficeClient {
   }
 
   private async getJson(path: string): Promise<any> {
-    const before = this.jar.header()
-    const ep = this._epoch
-    const r = await fetchRetry(`${this.base}${path}`, {
-      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: '', write: false }),
-      ...(this._pat ? { redirect: 'error' as const } : {})
-    })
+    const once = async (): Promise<{ r: Response; before: string; ep: number }> => {
+      const before = this.jar.header()
+      const ep = this._epoch
+      const r = await fetchRetry(`${this.base}${path}`, {
+        headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: '', write: false }),
+        ...(this._pat ? { redirect: 'error' as const } : {})
+      })
+      return { r, before, ep }
+    }
+    let { r, before, ep } = await once()
+    // A rotated session cookie 401s a GET the same way a POST does. Re-auth once
+    // (remember_web or pat_) and retry before telling the UI to sign in again.
+    if (r.status === 401 && ep === this._epoch && await this.reauth()) {
+      ;({ r, before, ep } = await once())
+    }
     if (r.status === 401) {
       // Drop the in-memory personal token with the session. The file stays so
       // autoConnect can try /api/auth/me again; a later call must not keep sending it.
@@ -1402,6 +1412,20 @@ export class PixelOfficeClient {
     const r = await fetchT(`${this.base}${path}`, {
       method: 'DELETE',
       headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true }),
+      ...(this._pat ? { redirect: 'error' as const } : {})
+    })
+    this.absorbCookies(before, r, ep)
+    return r
+  }
+
+  /** One PUT attempt with the jar's current CSRF token + cookies. */
+  private async doPut(path: string, body: unknown): Promise<Response> {
+    const before = this.jar.header()
+    const ep = this._epoch
+    const r = await fetchT(`${this.base}${path}`, {
+      method: 'PUT',
+      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true, json: true }),
+      body: JSON.stringify(body),
       ...(this._pat ? { redirect: 'error' as const } : {})
     })
     this.absorbCookies(before, r, ep)
@@ -1479,15 +1503,17 @@ export class PixelOfficeClient {
     return r.json()
   }
 
-  /** POST with the 419 (stale CSRF) + 401 (session) self-heal; returns the response
-   *  whatever its status (throws only on a dead session), so a caller can read an
-   *  error body. */
-  private async postHealed(path: string, body: unknown): Promise<Response> {
-    let r = await this.doPost(path, body)
+  /** POST or PUT with the 419 (stale CSRF) + 401 (session) self-heal; returns the
+   *  response whatever its status (throws only on a dead session), so a caller can
+   *  read an error body. */
+  private async sendHealed(method: 'POST' | 'PUT', path: string, body: unknown): Promise<Response> {
+    const send = (): Promise<Response> => method === 'PUT' ? this.doPut(path, body) : this.doPost(path, body)
+    let r = await send()
     // A Laravel 419 ("Page Expired") is a stale/mismatched XSRF token, NOT a dead
-    // session. Silently GET a fresh CSRF token once and retry the POST — otherwise
-    // Make-app / Connect-to-office / Generate-team dead-end on an opaque "419" with
-    // no self-heal (e.g. after a durable-token re-auth rotated the session cookie).
+    // session. Silently GET a fresh CSRF token once and retry — otherwise
+    // Make-app / Connect-to-office / Generate-team / the cloud-agent switches
+    // dead-end on an opaque "419" with no self-heal (e.g. after a durable-token
+    // re-auth rotated the session cookie).
     if (!this._pat && r.status === 419) {
       try {
         const before = this.jar.header()
@@ -1495,15 +1521,13 @@ export class PixelOfficeClient {
         const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
         this.absorbCookies(before, cr, ep)
       } catch { /* keep the original 419 below */ }
-      r = await this.doPost(path, body)
+      r = await send()
     }
     // A 401 (vs 419) is an unauthenticated session, but the durable remember_web
-    // token can silently restore it. Mirror the GET path's recovery: re-auth via
-    // /api/auth/me once, then retry the POST, before surfacing "Session expired" —
-    // otherwise Make-app / Connect-session / Generate-team dead-end after a routine
-    // session-cookie rotation that one /api/auth/me would have fixed.
+    // token can silently restore it. Re-auth via /api/auth/me once, then retry,
+    // before surfacing "Session expired".
     if (r.status === 401) {
-      if (await this.reauth()) r = await this.doPost(path, body)
+      if (await this.reauth()) r = await send()
     }
     if (r.status === 401 || r.status === 419) {
       this._authed = false
@@ -1511,6 +1535,14 @@ export class PixelOfficeClient {
       throw new Error('Session expired — reconnect.')
     }
     return r
+  }
+
+  private postHealed(path: string, body: unknown): Promise<Response> {
+    return this.sendHealed('POST', path, body)
+  }
+
+  private putHealed(path: string, body: unknown): Promise<Response> {
+    return this.sendHealed('PUT', path, body)
   }
 
   /**
@@ -1559,6 +1591,57 @@ export class PixelOfficeClient {
       const agent = d.agent && typeof d.agent === 'object' ? (d.agent as Record<string, unknown>) : {}
       if (agent.id == null) return { error: 'The office did not return the new character.' }
       return { ok: true, agent, taskId: d.taskId != null ? String(d.taskId) : null, message: typeof d.message === 'string' ? d.message : '' }
+    } catch (e) {
+      return { error: String((e as Error)?.message ?? e) }
+    }
+  }
+
+  /**
+   * The signed-in account's remote/ephemeral preference and included time
+   * (`GET /api/account/cloud-agents`). Not signed in → `signed-out` (no request).
+   * 404/405 → `unsupported` (older server: both kinds stay available, no credit).
+   * Anything else fails soft as `error`.
+   */
+  async cloudAgents(): Promise<CloudAgentsFetch> {
+    if (!this._authed) return { state: 'signed-out' }
+    try {
+      const account = normalizeCloudAgentsAccount(await this.getJson('/api/account/cloud-agents'))
+      if (!account) return { state: 'error', message: 'Pixel Office returned an unexpected cloud-agents response.' }
+      return { state: 'ok', account }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e)
+      if (/→ 404\b/.test(msg) || /→ 405\b/.test(msg)) return { state: 'unsupported' }
+      if (/Session expired|Not connected/.test(msg)) return { state: 'signed-out' }
+      dbg('cloudAgents', e)
+      return { state: 'error', message: msg }
+    }
+  }
+
+  /**
+   * Save the account preference (`PUT /api/account/cloud-agents`). Both switches
+   * go together. The response is the same shape as GET.
+   */
+  async setCloudAgents(body: CloudAgentsPrefs): Promise<CloudAgentsSave> {
+    if (!this._authed) return { error: 'Sign in to Pixel Office first.' }
+    if (typeof body?.remote_enabled !== 'boolean' || typeof body?.ephemeral_enabled !== 'boolean') {
+      return { error: 'Both remote and ephemeral preferences are required.' }
+    }
+    try {
+      const r = await this.putHealed('/api/account/cloud-agents', {
+        remote_enabled: body.remote_enabled,
+        ephemeral_enabled: body.ephemeral_enabled
+      })
+      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>
+      if (!r.ok) {
+        const err = typeof j.error === 'string' && j.error ? j.error
+          : typeof j.message === 'string' && j.message ? j.message
+            : r.status === 404 || r.status === 405 ? "Your Pixel Office doesn't report cloud-agent settings yet."
+              : `Couldn’t save (${r.status}).`
+        return { error: err }
+      }
+      const account: CloudAgentsAccount | null = normalizeCloudAgentsAccount(j)
+      if (!account) return { error: 'Pixel Office returned an unexpected cloud-agents response.' }
+      return { ok: true, account }
     } catch (e) {
       return { error: String((e as Error)?.message ?? e) }
     }

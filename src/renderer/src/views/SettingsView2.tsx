@@ -21,6 +21,7 @@ import { useAgents } from '@renderer/services/agentStore'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
 import { useSkin, SKINS } from '@renderer/services/skin'
 import { TailPath } from '@renderer/components/TailPath'
+import { CloudAgentsSection } from '@renderer/components/settings/CloudAgentsSection'
 import { applyPathRemap } from '@renderer/services/pathRemap'
 import {
   localizeHint,
@@ -64,6 +65,7 @@ type SectionId =
   | 'providers'
   | 'default-models'
   | 'pixel-office'
+  | 'cloud-agents'
   | 'mcp'
   | 'storage'
   | 'about'
@@ -75,6 +77,7 @@ const NAV_ALL: { id: SectionId; label: string; advancedOnly?: boolean }[] = [
   { id: 'providers', label: 'Providers' },
   { id: 'default-models', label: 'Default runner & model' },
   { id: 'pixel-office', label: 'Pixel Office' },
+  { id: 'cloud-agents', label: 'Remote & ephemeral agents' },
   { id: 'mcp', label: 'MCP servers' },
   { id: 'storage', label: 'Storage & logs' },
   { id: 'about', label: 'About' }
@@ -1858,6 +1861,16 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             </div>
           </Section>
 
+          {/* ── Remote & ephemeral agents (account preference) ─────────── */}
+          <Section
+            id="cloud-agents"
+            innerRef={setRef('cloud-agents')}
+            title="Remote & ephemeral agents"
+            subtitle="Whether remote and ephemeral cloud agents can run on your account. Saved on your Pixel Office account, and enforced for this app, the CLI, and team leaders."
+          >
+            <CloudAgentsSection active={visible} />
+          </Section>
+
           {/* ── MCP servers ────────────────────────────────────────────── */}
           {/* Always reachable from Settings: view/add/remove/enable-disable custom
               MCP servers; the 4 built-ins (Memory, Playwright, Sequential Thinking,
@@ -2650,15 +2663,16 @@ function WorkspaceFolderRow(): JSX.Element {
 
   // "Change in Settings" from the Office / Make-app screens lands here.
   useEffect(() => {
-    const go = (): void => {
-      takeSettingsFocus()
+    const go = (t?: string): void => {
+      if (t && t !== 'workspace-folder') return
+      takeSettingsFocus('workspace-folder')
       window.setTimeout(() => {
         rowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
         setFlash(true)
         window.setTimeout(() => setFlash(false), 1800)
       }, 90)
     }
-    if (takeSettingsFocus()) go()
+    if (takeSettingsFocus('workspace-folder')) go()
     return onSettingsFocus(go)
   }, [])
 

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { CloudTeammateOptions, CloudPayload } from '../shared/cloudTeammate'
+import type { CloudAgentsFetch, CloudAgentsPrefs, CloudAgentsSave } from '../shared/cloudAgentsAccount'
 
 /** "Run remotely" (AUT-54) — mirrors main/remoteRunArgs.ts (CLI `autodev remote run` contract). */
 export interface RemoteRunRequest {
@@ -543,6 +544,10 @@ const api = {
   officeEnsureWorkspace: (officeSlug: string, agentId: string, agentSlug: string, provider?: string): Promise<{ ok: true; cwd: string } | { error: string }> => ipcRenderer.invoke('office:ensureWorkspace', officeSlug, agentId, agentSlug, provider),
   /** "Where it runs" options for an office (null = Local only). */
   officeCloudTeammateOptions: (officeSlug: string): Promise<CloudTeammateOptions | null> => ipcRenderer.invoke('office:cloudTeammateOptions', officeSlug),
+  /** Account remote/ephemeral preference + credit (`GET /api/account/cloud-agents`). */
+  officeCloudAgents: (): Promise<CloudAgentsFetch> => ipcRenderer.invoke('office:cloudAgents'),
+  /** Save both switches (`PUT /api/account/cloud-agents`). Returns the same shape as the GET. */
+  officeSetCloudAgents: (body: CloudAgentsPrefs): Promise<CloudAgentsSave> => ipcRenderer.invoke('office:setCloudAgents', body),
   /** Create a remote/ephemeral character on its own cloud VM — never started here. */
   officeCreateCloudTeammate: (officeSlug: string, body: CloudPayload): Promise<{ ok: true; agent: Record<string, unknown>; taskId: string | null; message: string } | { error: string; code?: string }> =>
     ipcRenderer.invoke('office:createCloudTeammate', officeSlug, body),

@@ -19,6 +19,9 @@ import { remapPath } from '@renderer/lib/workspace'
 import { useSkin } from '@renderer/services/skin'
 import { setSelectedAgentPath, onNewAgentRequest } from '@renderer/services/agentSelection'
 import { resolveOpen } from '@renderer/components/office/localMatch'
+import { useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
+import { remoteRunGate } from '../../../shared/cloudAgentsAccount'
+import { getRemoteRun } from '@renderer/services/remoteRuns'
 
 /**
  * AgentsView — screen 2a. Three columns: the AgentRail (262), the AgentDetail
@@ -84,6 +87,7 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
   selectedRef.current = selected
   // The Modern ··· menu's "Run remotely…" opens the dialog AgentDetail owns.
   const [remoteRunRequest, setRemoteRunRequest] = React.useState(0)
+  const remoteGate = remoteRunGate(useCloudAgentsAccount().view)
   // Chat-first: the first agent Modern shows opens on its conversation when it has
   // one (an office character). Once — after that the tab is the user's choice.
   const modernTabbed = React.useRef(false)
@@ -391,7 +395,13 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
     { label: 'Restart', icon: 'restart', onClick: () => void onAction('restart', a) },
     // Modern keeps one action in the header (Start/Stop); this one moves here.
     ...(modern
-      ? ([{ label: 'Run remotely…', icon: 'office', onClick: () => setRemoteRunRequest((n) => n + 1) }] as ContextMenuEntry[])
+      ? ([{
+          label: 'Run remotely…',
+          icon: 'office' as const,
+          disabled: remoteGate.blocked && !['running', 'succeeded'].includes(getRemoteRun(a.path)?.phase ?? ''),
+          title: remoteGate.blocked && !['running', 'succeeded'].includes(getRemoteRun(a.path)?.phase ?? '') ? (remoteGate.reason ?? undefined) : undefined,
+          onClick: () => setRemoteRunRequest((n) => n + 1)
+        }] as ContextMenuEntry[])
       : []),
     // Watching the raw live session is an expert probe — Advanced only.
     ...(advanced
