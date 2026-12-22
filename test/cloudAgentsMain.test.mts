@@ -24,6 +24,8 @@ const srv = {
   meStatus: 200,
   /** First N GETs of cloud-agents answer 401, then getStatus/getBody. */
   unauthorizedGets: 0,
+  /** When set, /api/auth/me does not answer until the promise resolves. */
+  meHold: null as Promise<void> | null,
   gets: 0,
   puts: [] as unknown[],
   me: 0
@@ -40,9 +42,12 @@ const server = http.createServer((req, res) => {
     const p = new URL(req.url ?? '/', 'http://x').pathname
     if (req.method === 'GET' && p === '/api/auth/me') {
       srv.me++
-      return send(srv.meStatus, srv.meStatus === 200
+      const body = srv.meStatus === 200
         ? { success: true, data: { user: { id: 1, email: 'a@b.c' } } }
-        : { message: 'Unauthenticated.' })
+        : { message: 'Unauthenticated.' }
+      const hold = srv.meHold
+      if (hold) { void hold.then(() => send(srv.meStatus, body)); return }
+      return send(srv.meStatus, body)
     }
     if (req.method === 'GET' && p === '/api/account/cloud-agents') {
       srv.gets++
@@ -71,7 +76,7 @@ after(() => { server.close() })
 function reset(over: Partial<typeof srv> = {}): void {
   Object.assign(srv, {
     getStatus: 200, getBody: minutes, putStatus: 200, putBody: minutes,
-    meStatus: 200, unauthorizedGets: 0, gets: 0, puts: [], me: 0
+    meStatus: 200, unauthorizedGets: 0, meHold: null, gets: 0, puts: [], me: 0
   }, over)
 }
 
@@ -129,6 +134,36 @@ test('cloudAgents: a 401 re-authenticates once, then retries or signs out', asyn
   assert.equal(dead.state, 'signed-out')
   assert.equal((c as any)._pat, '')
   assert.equal(srv.me, 1)
+})
+
+test('getJson: concurrent 401s share one /api/auth/me', async () => {
+  let release!: () => void
+  const hold = new Promise<void>((r) => { release = r })
+  const c = await client()
+  ;(c as any)._pat = 'pat_both'
+  reset({ unauthorizedGets: 2, meHold: hold })
+  const a = c.cloudAgents()
+  const b = c.cloudAgents()
+  try {
+    const deadline = Date.now() + 3000
+    while (Date.now() < deadline) {
+      const flight = (c as any)._reauthFlight as { waiters?: number } | null
+      if (srv.gets >= 2 && srv.me >= 1 && flight && (flight.waiters ?? 0) >= 2) break
+      await new Promise((r) => setImmediate(r))
+    }
+    assert.equal(srv.gets, 2, 'both GETs answered 401 before the retry')
+    assert.equal(srv.me, 1, 'the second 401 joined the in-flight reauth')
+    assert.equal((c as any)._reauthFlight?.waiters, 2)
+    srv.unauthorizedGets = 0
+  } finally {
+    release()
+  }
+  const [ra, rb] = await Promise.all([a, b])
+  assert.equal(ra.state, 'ok')
+  assert.equal(rb.state, 'ok')
+  assert.equal(srv.me, 1)
+  assert.equal(srv.gets, 4, 'each caller retries its own GET after the shared reauth')
+  assert.equal((c as any)._pat, 'pat_both')
 })
 
 test('setCloudAgents: both booleans, 404 note, server message, bad body, signed out', async () => {
