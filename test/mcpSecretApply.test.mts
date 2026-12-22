@@ -3,7 +3,7 @@
 // environment. Error text that would reach the renderer is scrubbed.
 import { execFile as execFileCb } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -163,11 +163,12 @@ function fakeCli(dir: string, withExport: boolean): string {
   return join(dir, 'bin', 'autodev.js')
 }
 
-async function addVia(cliJs: string, workspace: string, name = 'syntheticmem') {
+async function addVia(cliJs: string, workspace: string, name = 'syntheticmem', onWarning?: (m: string) => void) {
   return runSecretMcpAdd({
     cliJs,
     workspace,
     name,
+    onWarning: onWarning ?? (() => {}),
     server: { type: 'http', url: 'http://127.0.0.1:9/api/mcp', headers: { Authorization: `Bearer ${TOKEN}` } },
     cmd: process.execPath,
     execFileImpl: (cmd, args, opts, cb) => {
@@ -193,6 +194,31 @@ test('the child prefers the CLI export autodev-cli/mcp-secrets and falls back to
     const r2 = await addVia(legacy, ws2)
     assert.equal(r2.ok, true, !r2.ok ? r2.error : '')
     assert.match(readFileSync(join(ws2, 'via.txt'), 'utf8'), /^deep:/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a symlinked CLI still takes the export; an export that fails to load warns, then falls back', async () => {
+  const root = join(tmpdir(), `mcp-secret-symlink-${process.pid}-${Date.now()}`)
+  try {
+    fakeCli(join(root, 'real-cli'), true)
+    symlinkSync(join(root, 'real-cli'), join(root, 'linked-cli'), 'dir')
+    const ws1 = join(root, 'ws1'); mkdirSync(ws1, { recursive: true })
+    const r1 = await addVia(join(root, 'linked-cli', 'bin', 'autodev.js'), ws1)
+    assert.equal(r1.ok, true, !r1.ok ? r1.error : '')
+    assert.match(readFileSync(join(ws1, 'via.txt'), 'utf8'), /^export:/, 'symlinked CLI not rejected')
+
+    fakeCli(join(root, 'broken-cli'), true)
+    writeFileSync(join(root, 'broken-cli', 'out', 'mcpSecrets.js'), "throw new Error('boom ' + 'agt_' + 'leakcheck1')\n")
+    const ws2 = join(root, 'ws2'); mkdirSync(ws2, { recursive: true })
+    const warnings: string[] = []
+    const r2 = await addVia(join(root, 'broken-cli', 'bin', 'autodev.js'), ws2, 'syntheticmem', (m) => warnings.push(m))
+    assert.equal(r2.ok, true, !r2.ok ? r2.error : '')
+    assert.match(readFileSync(join(ws2, 'via.txt'), 'utf8'), /^deep:/)
+    assert.equal(warnings.length, 1, warnings.join('\n'))
+    assert.match(warnings[0], /mcp-secrets failed to load \(boom/)
+    assert.equal(warnings[0].includes('agt_leakcheck1'), false, 'warning scrubbed')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
