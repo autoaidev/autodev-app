@@ -6,8 +6,9 @@ import { useDefaultModels, defaultModelFor, vendorOf } from '@renderer/lib/provi
 import * as officeService from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { CharacterFolderPicker, type FolderChoice } from './CharacterFolderPicker'
+import { useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
 import {
-  placementView, buildCloudPayload, cloudCostNote, maxMinutesFor, CLOUD_LABELS, MIN_MINUTES,
+  placementWithAccount, buildCloudPayload, cloudCostNote, cloudOptsForSubmit, maxMinutesFor, CLOUD_LABELS, MIN_MINUTES,
   type CloudTeammateOptions, type Placement, type CloudKind
 } from '../../../../shared/cloudTeammate'
 
@@ -104,9 +105,12 @@ export function AddCharacterModal({
   const [connectSessions, setConnectSessions] = useState(true)
   const [runLoop, setRunLoop] = useState(true)
   const [wake, setWake] = useState(true)
-  // WHERE IT RUNS — Local (default, today's flow) or its own cloud VM (remote /
-  // ephemeral), offered only when the office owner's account allows it.
+  // WHERE IT RUNS — Local (default) or its own cloud VM. Remote and Ephemeral stay
+  // visible when the account says they are not available; they are disabled and
+  // the server's reason is the hint. The preference itself lives in Settings.
   const [cloudOpts, setCloudOpts] = useState<CloudTeammateOptions | null>(null)
+  const [optsReady, setOptsReady] = useState(false)
+  const cloudAcct = useCloudAgentsAccount()
   const [placement, setPlacement] = useState<Placement>('local')
   const [cloudRole, setCloudRole] = useState('')
   const [brief, setBrief] = useState('')
@@ -115,13 +119,19 @@ export function AddCharacterModal({
   const [repo, setRepo] = useState('')
   const [baseBranch, setBaseBranch] = useState('')
   useEffect(() => {
-    if (!open || !officeSlug) return
+    if (!open || !officeSlug) { setOptsReady(false); return }
     let live = true
+    setOptsReady(false)
     setCloudOpts(null)
-    void window.api.officeCloudTeammateOptions(officeSlug).then((o) => { if (live) setCloudOpts(o ?? null) }).catch(() => { if (live) setCloudOpts(null) })
+    void window.api.officeCloudTeammateOptions(officeSlug).then((o) => {
+      if (!live) return
+      setCloudOpts(o ?? null)
+      setOptsReady(true)
+    }).catch(() => { if (live) { setCloudOpts(null); setOptsReady(true) } })
     return () => { live = false }
   }, [open, officeSlug])
-  const view = useMemo(() => placementView(cloudOpts), [cloudOpts])
+  const accountArg = cloudAcct.view.state === 'ok' ? cloudAcct.view.account : cloudAcct.view.state === 'signed-out' ? 'signed-out' as const : null
+  const view = useMemo(() => placementWithAccount(cloudOpts, accountArg, optsReady), [cloudOpts, accountArg, optsReady])
   const onCloud = placement !== 'local' && !!cloudOpts
   // A cloud choice the options no longer allow falls back to Local.
   useEffect(() => {
@@ -213,10 +223,12 @@ export function AddCharacterModal({
   // CLOUD — the office creates the character AND its VM; nothing starts on this computer.
   const createCloud = async (): Promise<void> => {
     if (busy || !cloudOpts || placement === 'local') return
+    const chosen = view.options.find((o) => o.value === placement)
+    if (!chosen?.enabled) { setStatus(chosen?.reason || 'That placement isn’t available.'); return }
     const built = buildCloudPayload({
       placement: placement as CloudKind, name, role: cloudRole, brief, provider: family, model,
       cloud, maxMinutes: maxMinutes === '' ? null : maxMinutes, repo, baseBranch
-    }, cloudOpts)
+    }, cloudOptsForSubmit(cloudOpts, placement as CloudKind, cloudAcct.view.state === 'ok' ? cloudAcct.view.account : null))
     if ('error' in built) { setStatus(built.error); return }
     setBusy(true)
     setStatus('')
@@ -419,7 +431,7 @@ export function AddCharacterModal({
       </div>
 
       {mode === 'one' && (<>
-      {/* WHERE IT RUNS — only when the office owner's account allows cloud agents. */}
+      {/* WHERE IT RUNS — Remote and Ephemeral stay visible when unavailable. */}
       {view.show && (
         <div style={{ marginBottom: 16 }}>
           <span style={label}>Where it runs</span>
@@ -427,41 +439,47 @@ export function AddCharacterModal({
             {view.options.map((o) => {
               const on = placement === o.value
               const dis = busy || !o.enabled
+              const why = !o.enabled ? (o.reason ?? view.note ?? undefined) : undefined
               return (
+                <span key={o.value} title={why} style={{ flex: 1, display: 'flex', cursor: dis ? 'not-allowed' : undefined }}>
                 <button
-                  key={o.value}
                   type="button"
                   role="radio"
                   aria-checked={on}
                   aria-disabled={!o.enabled}
-                  title={!o.enabled ? (view.note ?? undefined) : undefined}
+                  aria-label={why ? `${o.label}. ${why}` : undefined}
                   onClick={() => { if (!dis) pickPlacement(o.value) }}
                   disabled={dis}
                   style={{
-                    flex: 1, padding: '7px 10px', borderRadius: 'calc(var(--r-card) - 2px)', cursor: dis ? 'default' : 'pointer',
+                    flex: 1, padding: '7px 10px', borderRadius: 'calc(var(--r-card) - 2px)', cursor: dis ? 'not-allowed' : 'pointer',
                     background: on ? 'var(--bg-panel)' : 'transparent',
                     border: `1px solid ${on ? 'var(--accent)' : 'transparent'}`,
                     color: on ? 'var(--tx-1)' : o.enabled ? 'var(--tx-4)' : 'var(--tx-5)',
                     opacity: o.enabled ? 1 : 0.6,
+                    pointerEvents: why ? 'none' : undefined,
                     fontFamily: 'var(--font-sans)', fontSize: 'var(--fs-body)', fontWeight: 600, outline: 'none'
                   }}
                 >
                   {o.value === 'local' ? 'Local' : `☁ ${o.label}`}
                 </button>
+                </span>
               )
             })}
           </div>
           <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 6 }}>
-            {view.note ? (
-              <>
-                <span style={{ color: 'var(--tx-3)' }}>{view.note}</span>
+            {view.note && (
+              <div style={{ color: 'var(--tx-3)' }}>
+                {view.note}
                 {view.upgradeUrl && (
                   <> · <a href={view.upgradeUrl} onClick={(e) => { e.preventDefault(); void window.api.openExternal(view.upgradeUrl!) }} style={{ color: 'var(--accent)' }}>Upgrade</a></>
                 )}
-              </>
-            ) : placement === 'local'
+              </div>
+            )}
+            {placement === 'local'
               ? 'Local runs wherever this office is run — this computer or `autodev office`. Free.'
-              : cloudOpts && cloudCostNote(placement as CloudKind, cloud || cloudOpts.defaultCloud)}
+              : view.options.some((o) => o.value === placement && o.enabled) && cloudOpts
+                ? cloudCostNote(placement as CloudKind, cloud || cloudOpts.defaultCloud)
+                : null}
             {onCloud && cloudOpts && cloudOpts.active > 0 && (
               <div style={{ marginTop: 4 }}>{cloudOpts.active} of {cloudOpts.limits.maxConcurrent} cloud agents running for this account.</div>
             )}

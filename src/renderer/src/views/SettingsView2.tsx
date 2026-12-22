@@ -21,6 +21,7 @@ import { useAgents } from '@renderer/services/agentStore'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
 import { useSkin, SKINS } from '@renderer/services/skin'
 import { TailPath } from '@renderer/components/TailPath'
+import { CloudAgentsSection } from '@renderer/components/settings/CloudAgentsSection'
 import { applyPathRemap } from '@renderer/services/pathRemap'
 import {
   localizeHint,
@@ -64,6 +65,7 @@ type SectionId =
   | 'providers'
   | 'default-models'
   | 'pixel-office'
+  | 'cloud-agents'
   | 'mcp'
   | 'storage'
   | 'about'
@@ -75,6 +77,7 @@ const NAV_ALL: { id: SectionId; label: string; advancedOnly?: boolean }[] = [
   { id: 'providers', label: 'Providers' },
   { id: 'default-models', label: 'Default runner & model' },
   { id: 'pixel-office', label: 'Pixel Office' },
+  { id: 'cloud-agents', label: 'Remote & ephemeral agents' },
   { id: 'mcp', label: 'MCP servers' },
   { id: 'storage', label: 'Storage & logs' },
   { id: 'about', label: 'About' }
@@ -1856,6 +1859,16 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 a currently signed-in session is unaffected until you reconnect.
               </div>
             </div>
+          </Section>
+
+          {/* ── Remote & ephemeral agents (account preference) ─────────── */}
+          <Section
+            id="cloud-agents"
+            innerRef={setRef('cloud-agents')}
+            title="Remote & ephemeral agents"
+            subtitle="Whether remote and ephemeral cloud agents can run on your account. Saved on your Pixel Office account, and enforced for this app, the CLI, and team leaders."
+          >
+            <CloudAgentsSection />
           </Section>
 
           {/* ── MCP servers ────────────────────────────────────────────── */}

@@ -25,6 +25,8 @@ import { useAttachments, withAttachmentRefs } from './useAttachments'
 import { DiskUsageInline } from '@renderer/components/DiskUsageButton'
 import { RemoteRunModal } from '@renderer/modals/RemoteRunModal'
 import { useRemoteRun } from '@renderer/services/remoteRuns'
+import { useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
+import { remoteRunGate } from '../../../../shared/cloudAgentsAccount'
 import { useSkin } from '@renderer/services/skin'
 import { chatRoute } from '@renderer/components/office/localMatch'
 
@@ -219,13 +221,18 @@ function AgentDetailView({
   // "Run remotely on a cloud VM" (AUT-54): the run outlives the modal (services/remoteRuns).
   const [remoteOpen, setRemoteOpen] = React.useState(false)
   const remoteRun = useRemoteRun(agent.path)
+  const remoteGate = remoteRunGate(useCloudAgentsAccount().view)
+  const remoteLive = remoteRun?.phase === 'running' || remoteRun?.phase === 'succeeded'
+  const remoteBlocked = remoteGate.blocked && !remoteLive
   React.useEffect(() => { setRemoteOpen(false) }, [agent.path])
   const remoteSeen = React.useRef(remoteRunRequest)
   React.useEffect(() => {
     if (remoteRunRequest === remoteSeen.current) return
     remoteSeen.current = remoteRunRequest
+    // A disabled "Run remotely" stays in the menu; don't open the form for it.
+    if (remoteBlocked) return
     setRemoteOpen(true)
-  }, [remoteRunRequest])
+  }, [remoteRunRequest, remoteBlocked])
   const [raw, setRaw] = React.useState(false)
   // In Basic there is no Terminal tab; fall back to Activity so a parent-owned
   // `tab==='terminal'` (e.g. set while Advanced) can never strand the body with no
@@ -525,11 +532,18 @@ function AgentDetailView({
               <Button size="sm" variant="ghost" onClick={onOpenFolder}>
                 <Icon name="folder" size={12} /> Open folder
               </Button>
+              <span
+                title={remoteBlocked ? (remoteGate.reason ?? undefined) : undefined}
+                style={{ display: 'inline-flex' }}
+              >
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => setRemoteOpen(true)}
-                title="Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login"
+                disabled={remoteBlocked}
+                onClick={() => { if (!remoteBlocked) setRemoteOpen(true) }}
+                aria-label={remoteBlocked && remoteGate.reason ? `Run remotely. ${remoteGate.reason}` : undefined}
+                title={remoteBlocked ? undefined : 'Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login'}
+                style={remoteBlocked ? { pointerEvents: 'none' } : undefined}
               >
                 {remoteRun?.phase === 'running' ? (
                   <><StatusDot status="running" live size={7} /> Remote run…</>
@@ -539,6 +553,7 @@ function AgentDetailView({
                   <><Icon name="office" size={12} /> Run remotely</>
                 )}
               </Button>
+              </span>
               {officeWebUrl && (
                 <Button
                   size="sm"

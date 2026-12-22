@@ -32,6 +32,7 @@ import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
 import { officeAgentProviderWait, type ProviderWait } from '../shared/providerOutage'
 import { isCloudOfficeRow, isCloudRefusal, CLOUD_SKIP_REASON } from '../shared/cloudAgent'
 import { normalizeCloudOptions, type CloudTeammateOptions, type CloudPayload } from '../shared/cloudTeammate'
+import { normalizeCloudAgentsAccount, type CloudAgentsAccount, type CloudAgentsFetch, type CloudAgentsPrefs, type CloudAgentsSave } from '../shared/cloudAgentsAccount'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
@@ -1407,6 +1408,20 @@ export class PixelOfficeClient {
     return r
   }
 
+  /** One PUT attempt with the jar's current CSRF token + cookies. */
+  private async doPut(path: string, body: unknown): Promise<Response> {
+    const before = this.jar.header()
+    const ep = this._epoch
+    const r = await fetchT(`${this.base}${path}`, {
+      method: 'PUT',
+      headers: officeAuthHeaders({ pat: this._pat, cookie: before, xsrf: this.jar.xsrf(), write: true, json: true }),
+      body: JSON.stringify(body),
+      ...(this._pat ? { redirect: 'error' as const } : {})
+    })
+    this.absorbCookies(before, r, ep)
+    return r
+  }
+
   /** One PATCH attempt with the jar's current CSRF token + cookies. */
   private async doPatch(path: string, body: unknown): Promise<Response> {
     const before = this.jar.header()
@@ -1558,6 +1573,79 @@ export class PixelOfficeClient {
       const agent = d.agent && typeof d.agent === 'object' ? (d.agent as Record<string, unknown>) : {}
       if (agent.id == null) return { error: 'The office did not return the new character.' }
       return { ok: true, agent, taskId: d.taskId != null ? String(d.taskId) : null, message: typeof d.message === 'string' ? d.message : '' }
+    } catch (e) {
+      return { error: String((e as Error)?.message ?? e) }
+    }
+  }
+
+  /** PUT with the same 419 (stale CSRF) + 401 (session) self-heal as POST. */
+  private async putHealed(path: string, body: unknown): Promise<Response> {
+    let r = await this.doPut(path, body)
+    if (!this._pat && r.status === 419) {
+      try {
+        const before = this.jar.header()
+        const ep = this._epoch
+        const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
+        this.absorbCookies(before, cr, ep)
+      } catch { /* keep the original 419 below */ }
+      r = await this.doPut(path, body)
+    }
+    if (r.status === 401) {
+      if (await this.reauth()) r = await this.doPut(path, body)
+    }
+    if (r.status === 401 || r.status === 419) {
+      this._authed = false
+      this._pat = ''
+      throw new Error('Session expired — reconnect.')
+    }
+    return r
+  }
+
+  /**
+   * The signed-in account's remote/ephemeral preference and credit
+   * (`GET /api/account/cloud-agents`). Not signed in → `signed-out` (no request).
+   * 404/405 → `unsupported` (older server). Anything else fails soft as `error`.
+   */
+  async cloudAgents(): Promise<CloudAgentsFetch> {
+    if (!this._authed) return { state: 'signed-out' }
+    try {
+      const account = normalizeCloudAgentsAccount(await this.getJson('/api/account/cloud-agents'))
+      if (!account) return { state: 'error', message: 'Pixel Office returned an unexpected cloud-agents response.' }
+      return { state: 'ok', account }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e)
+      if (/→ 404\b/.test(msg) || /→ 405\b/.test(msg)) return { state: 'unsupported' }
+      if (/Session expired|Not connected/.test(msg)) return { state: 'signed-out' }
+      dbg('cloudAgents', e)
+      return { state: 'error', message: msg }
+    }
+  }
+
+  /**
+   * Save the account preference (`PUT /api/account/cloud-agents`). Both switches
+   * go together. The response is the same shape as GET.
+   */
+  async setCloudAgents(body: CloudAgentsPrefs): Promise<CloudAgentsSave> {
+    if (!this._authed) return { error: 'Sign in to Pixel Office first.' }
+    if (typeof body?.remote_enabled !== 'boolean' || typeof body?.ephemeral_enabled !== 'boolean') {
+      return { error: 'Both remote and ephemeral preferences are required.' }
+    }
+    try {
+      const r = await this.putHealed('/api/account/cloud-agents', {
+        remote_enabled: body.remote_enabled,
+        ephemeral_enabled: body.ephemeral_enabled
+      })
+      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>
+      if (!r.ok) {
+        const err = typeof j.error === 'string' && j.error ? j.error
+          : typeof j.message === 'string' && j.message ? j.message
+            : r.status === 404 ? 'This Pixel Office doesn’t support remote and ephemeral agents yet.'
+              : `Couldn’t save (${r.status}).`
+        return { error: err }
+      }
+      const account: CloudAgentsAccount | null = normalizeCloudAgentsAccount(j)
+      if (!account) return { error: 'Pixel Office returned an unexpected cloud-agents response.' }
+      return { ok: true, account }
     } catch (e) {
       return { error: String((e as Error)?.message ?? e) }
     }

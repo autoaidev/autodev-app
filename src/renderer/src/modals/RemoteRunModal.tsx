@@ -6,6 +6,9 @@ import {
   useRemoteRun, startRemoteRun, cancelRemoteRun, clearRemoteRun,
   type RemotePlan, type RemoteRunRequest
 } from '@renderer/services/remoteRuns'
+import { useCloudAgentsAccount } from '@renderer/services/cloudAgentsAccount'
+import { remoteRunGate, SIGN_IN_REMOTE } from '../../../shared/cloudAgentsAccount'
+import { useAppActions } from '@renderer/services/appActions'
 
 /**
  * RemoteRunModal — "Run remotely on a cloud VM" (Jira AUT-54), opened from the
@@ -59,6 +62,8 @@ type Auth =
 
 export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): React.JSX.Element | null {
   const run = useRemoteRun(agent.path)
+  const actions = useAppActions()
+  const remoteGate = remoteRunGate(useCloudAgentsAccount().view)
   const [auth, setAuth] = React.useState<Auth>({ state: 'checking' })
 
   // ── form ───────────────────────────────────────────────────────────────────
@@ -159,6 +164,7 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
   }
 
   const start = async (): Promise<void> => {
+    if (remoteGate.blocked) { setStartNote(remoteGate.reason); return }
     setStartNote(null)
     const r = await startRemoteRun(request(true))
     if (r.declined) { clearRemoteRun(agent.path); setStartNote('Cancelled — nothing was sent and no VM was created.') }
@@ -195,7 +201,8 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
   const running = run?.phase === 'running'
   const finished = !!run && run.phase !== 'running'
   const needsOffice = !!plan.plan && !plan.plan.office
-  const canStart = auth.state === 'ready' && !!task.trim() && !!plan.plan && !needsOffice && !plan.loading && !running
+  const remoteBlocked = remoteGate.blocked && !running
+  const canStart = auth.state === 'ready' && !!task.trim() && !!plan.plan && !needsOffice && !plan.loading && !running && !remoteBlocked
 
   // ── footer (feedback sits next to the button that was pressed) ────────────
   let footer: React.ReactNode
@@ -227,8 +234,8 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
   } else if (auth.state === 'ready') {
     footer = (
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-        <span role="status" style={{ ...(startNote ? errText : hint), marginTop: 0, flex: 1 }}>
-          {startNote ?? (!task.trim() ? 'Describe the task to start.' : plan.loading ? 'Checking the plan…' : plan.error ? 'Fix the plan error above to start.' : needsOffice ? 'Choose an office to start.' : 'You’ll confirm what’s forwarded before anything is sent.')}
+        <span role="status" style={{ ...(startNote && !remoteBlocked ? errText : hint), marginTop: 0, flex: 1 }}>
+          {remoteBlocked ? remoteGate.reason : startNote ?? (!task.trim() ? 'Describe the task to start.' : plan.loading ? 'Checking the plan…' : plan.error ? 'Fix the plan error above to start.' : needsOffice ? 'Choose an office to start.' : 'You’ll confirm what’s forwarded before anything is sent.')}
         </span>
         <Button variant="secondary" onClick={onClose}>Cancel</Button>
         <Button variant="cta" onClick={() => void start()} disabled={!canStart}>
@@ -249,7 +256,17 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
       footer={footer}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {auth.state === 'checking' && !run && <div style={hint}>Checking your Pixel Office sign-in…</div>}
+        {remoteBlocked && (
+          <div role="status" style={{ ...card, color: 'var(--tx-2)', fontSize: 'var(--fs-body)', lineHeight: 1.5 }}>
+            {remoteGate.reason ?? 'Remote agents aren’t available.'}
+            {remoteGate.reason === SIGN_IN_REMOTE && (
+              <div style={{ marginTop: 8 }}>
+                <Button size="sm" variant="primary" onClick={() => { onClose(); actions.navigate('office') }}>Sign in</Button>
+              </div>
+            )}
+          </div>
+        )}
+        {auth.state === 'checking' && !run && !remoteBlocked && <div style={hint}>Checking your Pixel Office sign-in…</div>}
 
         {auth.state === 'error' && !run && (
           <div style={card}>
@@ -258,7 +275,7 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
           </div>
         )}
 
-        {auth.state === 'signin' && !running && (
+        {auth.state === 'signin' && !running && !remoteBlocked && (
           <form
             onSubmit={(e) => { e.preventDefault(); if (!siBusy) void signIn() }}
             style={{ display: 'flex', flexDirection: 'column', gap: 11 }}
