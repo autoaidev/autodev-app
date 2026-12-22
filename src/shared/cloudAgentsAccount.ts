@@ -18,10 +18,12 @@ export interface CloudAgentKind {
   /** Human text when `available` is false; null when the kind can be used. */
   reason: string | null
   /**
-   * `off` when Pixel Office sent `reason_code: "off"` (the account switch).
-   * Older servers omit it; the English `reason` is the fallback.
+   * `off` or `turned_off` when Pixel Office sent that `reason_code` (the account
+   * switch). The office gate sends `turned_off`; older servers send `off` or omit
+   * the code, and then the English `reason` is the fallback. Other codes
+   * (`hours_exhausted`, `not_signed_in`) stay as the server's sentence.
    */
-  reasonCode?: 'off' | null
+  reasonCode?: 'off' | 'turned_off' | null
 }
 
 /** The sentence the settings link matches. Same words as cloudTeammate's constant. */
@@ -108,11 +110,12 @@ function kindOf(v: unknown): CloudAgentKind | null {
   if (o.reason != null && typeof o.reason !== 'string') return null
   let reason = typeof o.reason === 'string' && o.reason.trim() ? o.reason.trim() : null
   const code = typeof o.reason_code === 'string' ? o.reason_code.trim() : ''
-  // The account switch is the code, not the sentence. A localized or rewritten
-  // reason still has to become the sentence the settings link matches. No code
-  // (older Pixel Office): leave the text alone, so the English sentence still works.
-  const reasonCode = code === 'off' ? 'off' as const : null
-  if (!o.available && reasonCode === 'off') reason = TURNED_OFF_IN_SETTINGS
+  // The account switch is the code, not the sentence. Pixel Office sends
+  // `turned_off`; older servers send `off`. A localized or rewritten reason still
+  // has to become the sentence the settings link matches. No code (or any other
+  // code): leave the text alone, so the English sentence still works.
+  const reasonCode = code === 'off' || code === 'turned_off' ? code : null
+  if (!o.available && reasonCode) reason = TURNED_OFF_IN_SETTINGS
   return {
     available: o.available,
     enabled: o.enabled,

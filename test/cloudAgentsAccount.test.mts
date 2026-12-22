@@ -97,6 +97,26 @@ test('reason_code off is the account switch, English text is only the fallback',
   assert.equal(stray?.remote.available, true)
   assert.equal(stray?.remote.reason, null)
   assert.equal(stray?.remote.reasonCode, null)
+
+  // Pixel Office sends turned_off, not off. Same switch, same settings sentence.
+  const turned = normalizeCloudAgentsAccount({
+    remote: { available: false, enabled: false, reason: 'Cloud agents are off', reason_code: 'turned_off' },
+    ephemeral: { available: false, enabled: false, reason: 'Monthly hours are used up', reason_code: 'hours_exhausted' },
+    saas_mode: true
+  })
+  assert.equal(turned?.remote.reasonCode, 'turned_off')
+  assert.equal(turned?.remote.reason, TURNED_OFF_IN_SETTINGS)
+  assert.equal(turned?.ephemeral.reasonCode, null, 'hours_exhausted is not the account switch')
+  assert.equal(turned?.ephemeral.reason, 'Monthly hours are used up')
+  assert.equal(noteParts(placementWithAccount(office(), turned).note).filter((p) => p.settingsLink).length, 1)
+
+  const signed = normalizeCloudAgentsAccount({
+    remote: { available: false, enabled: false, reason: 'Sign in to use remote agents', reason_code: 'not_signed_in' },
+    ephemeral: { available: true, enabled: true, reason: null },
+    saas_mode: false
+  })
+  assert.equal(signed?.remote.reasonCode, null)
+  assert.equal(signed?.remote.reason, 'Sign in to use remote agents')
 })
 
 test('formatCreditLine: hours and minutes, plan name only when it is not free', () => {
