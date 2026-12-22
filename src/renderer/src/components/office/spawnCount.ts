@@ -1,5 +1,5 @@
 /**
- * spawnCount — which characters "Spawn N more" / "Connect N more" still has to start,
+ * spawnCount — which characters "Connect all" / "Connect N more" still has to start,
  * and what a click's answer means. Import-free apart from ownSession, so the node
  * tests load it directly.
  *
@@ -36,17 +36,13 @@ export function spawnPending<T extends SpawnCandidate>(agents: readonly T[], isS
 }
 
 /**
- * The label of the office's start action in the detail header AND in the Modern
- * sidebar menu — one wording for one action: "Connect all" when everything is left
+ * The label of the office's start action in the detail header, on the Classic
+ * office card AND in the Modern sidebar menu — one wording for one action (the card
+ * used to call it "Spawn office", which read as a different thing): "Connect all" when everything is left
  * to start, "Connect N more" when some already run, "Connect N" otherwise.
  */
 export function connectLabel(toStart: number, total: number, online: number): string {
   return toStart < total ? `Connect ${toStart} ${online > 0 ? 'more' : ''}`.trim() : 'Connect all'
-}
-
-/** The spawn button label: "Spawn office" when nothing runs yet, else "Spawn N more". */
-export function spawnLabel(toStart: number, total: number): string {
-  return toStart < total ? `Spawn ${toStart} more` : 'Spawn office'
 }
 
 export type SpawnReply =

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { importBundled } from './_bundle.mts'
 
-const { spawnPending, startedHere, spawnLabel, spawnOutcome, runHereAnywayBlock, runHereAnywayConfirm } =
+const { spawnPending, startedHere, connectLabel, spawnOutcome, runHereAnywayBlock, runHereAnywayConfirm } =
   await importBundled<typeof import('../src/renderer/src/components/office/spawnCount.ts')>('src/renderer/src/components/office/spawnCount.ts')
 
 const ag = (id: string, over: Record<string, unknown> = {}) => ({ id, online: false, ...over })
@@ -38,8 +38,8 @@ test('counts only offline characters not run here or by the own session', () => 
   const local: Record<string, string> = { d: 'idle', e: 'stopped' }
   const pending = spawnPending(agents, (a) => startedHere({ localActivity: local[a.id] }))
   assert.deepEqual(pending.map((a) => a.id), ['b', 'e'])
-  assert.equal(spawnLabel(pending.length, agents.length), 'Spawn 2 more')
-  assert.equal(spawnLabel(3, 3), 'Spawn office')
+  assert.equal(connectLabel(pending.length, agents.length, 1), 'Connect 2 more')
+  assert.equal(connectLabel(3, 3, 0), 'Connect all')
 })
 
 test('click: everything selected came online meanwhile → already running, not an error', () => {

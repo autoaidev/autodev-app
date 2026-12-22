@@ -28,7 +28,7 @@ export interface OfficeCardProps {
   group: OfficeGroup
   selected: boolean
   running: boolean
-  /** Offline characters ⚡ Spawn would start (default: every offline one). */
+  /** Offline characters "Connect all" would start (default: every offline one). */
   startable?: number
   busy: '' | 'spawning' | 'stopping'
   onSelect: () => void
@@ -72,8 +72,8 @@ export function OfficeCard({
   const total = group.agents.length
   const online = group.onlineCount
   const toStart = startable ?? group.agents.length - online
-  // ☁ cloud characters run on their own VM, never from here: "Spawn office" vs
-  // "Spawn N more" counts only the ones this computer can start.
+  // ☁ cloud characters run on their own VM, never from here: the tooltip counts
+  // only the ones this computer can start.
   const localTotal = group.agents.filter((a) => !a.cloud).length
   // 8/12 green · 2/12 amber (partial) · 0/5 grey (none) — per spec.
   const badgeVariant = online === 0 ? 'neutral' : online >= total ? 'green' : 'amber'
@@ -83,7 +83,7 @@ export function OfficeCard({
   // Advanced restores both.
   const { advanced } = useAdvancedMode()
   // Which buttons show — the same rule the Modern sidebar's office menu uses.
-  const can = officeActions({ running, liveElsewhere, otherAccount, toStart, online, localTotal, advanced, canRunAnyway: !!onRunHereAnyway })
+  const can = officeActions({ running, liveElsewhere, otherAccount, toStart, online, localTotal, total, advanced, canRunAnyway: !!onRunHereAnyway })
 
   return (
     <div
@@ -214,9 +214,9 @@ export function OfficeCard({
               block
               disabled={busy === 'stopping'}
               onClick={onStop}
-              title="Stop every tracked loop in this office"
+              title="Stop every character of this office that runs on this computer"
             >
-              {busy === 'stopping' ? 'Stopping…' : 'Stop office'}
+              {busy === 'stopping' ? 'Stopping…' : 'Stop all'}
             </Button>
           </div>
         )}
@@ -230,11 +230,11 @@ export function OfficeCard({
               onClick={onSpawn}
               title={
                 toStart < localTotal
-                  ? `Start the ${toStart} offline character${toStart === 1 ? '' : 's'} in this office as tracked loops`
-                  : 'Start every character in this office as a tracked loop'
+                  ? `Start the ${toStart} character${toStart === 1 ? '' : 's'} of this office that ${toStart === 1 ? 'is' : 'are'} not running yet`
+                  : 'Start every character of this office on this computer'
               }
             >
-              {busy === 'spawning' ? 'Spawning…' : can.spawnLabel}
+              {busy === 'spawning' ? 'Connecting…' : can.connectLabel}
             </Button>
           </div>
         )}

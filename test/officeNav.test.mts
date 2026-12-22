@@ -67,8 +67,8 @@ test('office actions: one rule for the Classic card buttons and the Modern menu'
   const m = await importBundled('src/renderer/src/components/office/officeActions.ts')
   const base = { running: false, liveElsewhere: false, toStart: 0, online: 0, localTotal: 5, advanced: false, canRunAnyway: true }
   const of = (o: object) => m.officeActions({ ...base, ...o })
-  assert.deepEqual(of({ toStart: 5 }), { stop: false, spawn: true, spawnLabel: 'Spawn office', runAnyway: false, openMap: false })
-  assert.deepEqual(of({ running: true, online: 4, toStart: 1 }), { stop: true, spawn: true, spawnLabel: 'Spawn 1 more', runAnyway: false, openMap: false })
+  assert.deepEqual(of({ toStart: 5 }), { stop: false, spawn: true, connectLabel: 'Connect all', runAnyway: false, openMap: false })
+  assert.deepEqual(of({ running: true, online: 4, toStart: 1 }), { stop: true, spawn: true, connectLabel: 'Connect 1 more', runAnyway: false, openMap: false })
   assert.equal(of({ running: true, online: 5 }).spawn, false, 'nothing left to start')
   // Watch-only: online but not managed here, or another account's office.
   const elsewhere = of({ running: true, online: 2, toStart: 3, liveElsewhere: true })
@@ -98,14 +98,16 @@ test('"Needs you" pins only what the user can unblock, never a provider outage',
   assert.deepEqual([rowViewOf({ ...base, working: true, text: 'Build the table' }).preview, rowViewOf({ ...base, role: 'Tech lead' }).preview, rowViewOf({ ...base, online: false }).status], ['Build the table', 'Tech lead', 'Offline'])
 })
 
-test('one wording for the start action in the header and the sidebar menu', async () => {
+test('one wording for the start action in the header, the card and the sidebar menu', async () => {
   const m = await importBundled('src/renderer/src/components/office/spawnCount.ts')
   assert.equal(m.connectLabel(5, 5, 0), 'Connect all')
   assert.equal(m.connectLabel(1, 5, 4), 'Connect 1 more')
   assert.equal(m.connectLabel(3, 5, 0), 'Connect 3')
   const view = read('src/renderer/src/views/OfficeView.tsx')
   assert.equal((view.match(/connectLabel\(/g) ?? []).length, 2, 'the header button and the sidebar menu item')
-  assert.doesNotMatch(view, /label: [^\n]*can\.spawnLabel/, 'the menu does not use the card\'s "Spawn" wording')
+  const card = read('src/renderer/src/components/office/OfficeCard.tsx')
+  assert.match(card, /can\.connectLabel/, 'the card button uses the same label')
+  assert.doesNotMatch(card + view, />\s*Spawn office|Spawn \$\{|'Spawning…'/, 'no second name ("Spawn office") for the same action')
 })
 
 test('folding is measured in the pane; the text length is only a pre-filter', () => {
