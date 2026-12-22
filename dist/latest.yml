@@ -1,8 +1,8 @@
-version: 0.3.164
+version: 0.3.165
 files:
-  - url: AutoDev-0.3.164-setup.exe
-    sha512: 7O+QpvA8xHiUMAnRtkBPoCwP24acOi59QZmW7tnvAdDY0bmm41J0440Zi/ef61DavLFZOuS4So1Njj5tNBOFYA==
-    size: 145171707
-path: AutoDev-0.3.164-setup.exe
-sha512: 7O+QpvA8xHiUMAnRtkBPoCwP24acOi59QZmW7tnvAdDY0bmm41J0440Zi/ef61DavLFZOuS4So1Njj5tNBOFYA==
-releaseDate: '2026-12-22T07:24:14.515Z'
+  - url: AutoDev-0.3.165-setup.exe
+    sha512: ohcCTciXiIVVAscnB1whkPi9PLz5oNTEPuK3e8hg1zuy7/81VxBHncXK63gOKe4i00rxGwESrYv9rs7/o9jN7w==
+    size: 145205553
+path: AutoDev-0.3.165-setup.exe
+sha512: ohcCTciXiIVVAscnB1whkPi9PLz5oNTEPuK3e8hg1zuy7/81VxBHncXK63gOKe4i00rxGwESrYv9rs7/o9jN7w==
+releaseDate: '2026-12-22T12:35:54.158Z'
