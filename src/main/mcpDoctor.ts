@@ -16,7 +16,8 @@
  *                       with --version. Third-party servers are never started.
  *
  * The answer is kept per folder until the app rewrites that folder's office entries
- * (forgetMcpDoctor) or the user asks again (force) — no timer, no polling. Runs for
+ * (forgetMcpDoctor), the user asks again (force), or it is 30 minutes old and the
+ * folder is shown again — no timer, no polling. Runs for
  * one folder are serialized (a Repair waits for a check in flight). The app owns the
  * timeout: on expiry, and on quit (reapMcpDoctors), the CLI's whole process tree is
  * killed with killTree — its probes too, on Windows as well.
@@ -104,8 +105,11 @@ export function summarizeDoctorReport(report: unknown, now = Date.now()): Doctor
   }
 }
 
-/** Answers per `<kind>:<folder>`, kept until forgotten or forced. */
-const cache = new Map<string, Promise<DoctorSummary>>()
+/** How long an answer is reused when nothing changed (so a startup "ok" doesn't stay all session). */
+export const DOCTOR_TTL_MS = 30 * 60_000
+
+/** Answers per `<kind>:<folder>`, kept until forgotten, forced or DOCTOR_TTL_MS old. */
+const cache = new Map<string, { at: number; p: Promise<DoctorSummary> }>()
 /** The last run started per folder: the next one waits for it (no overlapping runs). */
 const lastRun = new Map<string, Promise<unknown>>()
 /** CLI doctors running now, with what stops one (kill its tree, settle its answer). */
@@ -190,7 +194,7 @@ export function runMcpDoctor(dir: string, opts: DoctorRunOptions, deps: DoctorDe
   try { if (!statSync(d).isDirectory()) throw new Error('x') } catch { return Promise.resolve({ ok: false, error: 'That folder doesn’t exist.' }) }
   const key = `${opts.full ? 'f' : 'q'}:${d}`
   const hit = cache.get(key)
-  if (!opts.repair && !opts.force && hit) return hit
+  if (!opts.repair && !opts.force && hit && now() - hit.at < DOCTOR_TTL_MS) return hit.p
   // One run per folder at a time: a Repair (or a forced check) waits for the one in flight.
   const before = lastRun.get(d) ?? Promise.resolve()
   const p = before.catch(() => undefined).then(() => runOnce(d, opts, deps, now))
@@ -198,8 +202,8 @@ export function runMcpDoctor(dir: string, opts: DoctorRunOptions, deps: DoctorDe
   void p.finally(() => { if (lastRun.get(d) === p) lastRun.delete(d) })
   // A repair changes the answer for both kinds of check.
   if (opts.repair) forgetMcpDoctor(d)
-  cache.set(key, p)
+  cache.set(key, { at: now(), p })
   // A failed run is not worth remembering.
-  void p.then((s) => { if (!s.ok && !s.unavailable && cache.get(key) === p) cache.delete(key) })
+  void p.then((s) => { if (!s.ok && !s.unavailable && cache.get(key)?.p === p) cache.delete(key) })
   return p
 }

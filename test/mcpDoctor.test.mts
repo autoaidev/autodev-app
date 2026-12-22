@@ -93,7 +93,7 @@ test('timeout and quit kill the CLI\'s whole tree with killTree', async () => {
   assert.deepEqual(await pending, { ok: false, error: 'The MCP check was stopped.' })
 })
 
-test('answer kept until forgotten or forced; full and quick separate; runs for a folder never overlap', async () => {
+test('answer kept until forgotten, forced or 30 min old; full and quick separate; runs for a folder never overlap', async () => {
   const calls: Call[] = []
   const d = deps(fakeExec([], calls))
   await m.runMcpDoctor(dir, { force: true }, d)
@@ -109,6 +109,16 @@ test('answer kept until forgotten or forced; full and quick separate; runs for a
   m.forgetMcpDoctor(dir)
   await m.runMcpDoctor(dir, {}, d)
   assert.equal(calls.length, 5, 'forget (office entry rewritten) drops it')
+  // Kept for DOCTOR_TTL_MS, then asked again the next time the folder is shown.
+  let t = 1000
+  const timed = { ...d, now: () => t }
+  await m.runMcpDoctor(dir, { force: true }, timed)
+  t += m.DOCTOR_TTL_MS - 1
+  await m.runMcpDoctor(dir, {}, timed)
+  assert.equal(calls.length, 6, 'within the TTL: cached')
+  t += 2
+  await m.runMcpDoctor(dir, {}, timed)
+  assert.equal(calls.length, 7, 'past the TTL: asked again')
   // A Repair clicked while a check is still running waits for it.
   const slowCalls: Call[] = []
   const order: string[] = []
