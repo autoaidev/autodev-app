@@ -17,7 +17,15 @@ export interface CloudAgentKind {
   enabled: boolean
   /** Human text when `available` is false; null when the kind can be used. */
   reason: string | null
+  /**
+   * `off` when Pixel Office sent `reason_code: "off"` (the account switch).
+   * Older servers omit it; the English `reason` is the fallback.
+   */
+  reasonCode?: 'off' | null
 }
+
+/** The sentence the settings link matches. Same words as cloudTeammate's constant. */
+export const TURNED_OFF_IN_SETTINGS = 'Turned off in settings'
 
 export type CloudAgentPlan = 'free' | 'starter' | 'pro'
 
@@ -98,8 +106,19 @@ function kindOf(v: unknown): CloudAgentKind | null {
   const o = v as Record<string, unknown>
   if (typeof o.available !== 'boolean' || typeof o.enabled !== 'boolean') return null
   if (o.reason != null && typeof o.reason !== 'string') return null
-  const reason = typeof o.reason === 'string' && o.reason.trim() ? o.reason.trim() : null
-  return { available: o.available, enabled: o.enabled, reason: o.available ? null : reason }
+  let reason = typeof o.reason === 'string' && o.reason.trim() ? o.reason.trim() : null
+  const code = typeof o.reason_code === 'string' ? o.reason_code.trim() : ''
+  // The account switch is the code, not the sentence. A localized or rewritten
+  // reason still has to become the sentence the settings link matches. No code
+  // (older Pixel Office): leave the text alone, so the English sentence still works.
+  const reasonCode = code === 'off' ? 'off' as const : null
+  if (!o.available && reasonCode === 'off') reason = TURNED_OFF_IN_SETTINGS
+  return {
+    available: o.available,
+    enabled: o.enabled,
+    reason: o.available ? null : reason,
+    reasonCode: o.available ? null : reasonCode
+  }
 }
 
 function nonNegInt(v: unknown): number | null {
@@ -295,6 +314,10 @@ export class CloudAgentsCache {
       try {
         const view = await fetchView()
         if (gen !== this.gen) return
+        // cloudAgents() turns a network failure into {state:'error'} and does not
+        // throw. The catch below only sees a throw, so without this a refresh
+        // replaces a good account with the error card.
+        if (view.state === 'error' && this.view.state === 'ok' && this.key === key) return
         this.key = key
         this.view = view
       } catch (e) {

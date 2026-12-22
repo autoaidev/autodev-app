@@ -5,9 +5,10 @@ import assert from 'node:assert/strict'
 import {
   normalizeCloudAgentsAccount, formatCreditLine, remoteRunGate, remoteCliSignInVisible,
   signedOutAccount, unsupportedAccount, SIGN_IN_REMOTE, CloudAgentsCache,
+  TURNED_OFF_IN_SETTINGS as ACCOUNT_TURNED_OFF,
   type CloudAgentsAccount, type CloudAgentsFetch
 } from '../src/shared/cloudAgentsAccount.ts'
-import { placementWithAccount, cloudOptsForSubmit, buildCloudPayload, noteParts, type CloudTeammateOptions } from '../src/shared/cloudTeammate.ts'
+import { placementWithAccount, cloudOptsForSubmit, buildCloudPayload, noteParts, TURNED_OFF_IN_SETTINGS, type CloudTeammateOptions } from '../src/shared/cloudTeammate.ts'
 
 const account = (over: Partial<CloudAgentsAccount> = {}): CloudAgentsAccount => ({
   remote: { available: true, enabled: true, reason: null },
@@ -59,6 +60,43 @@ test('normalizeCloudAgentsAccount: contract, envelope, junk', () => {
   const bad = normalizeCloudAgentsAccount({ ...raw, credit: { unit: 'minutes', included_minutes: 120 } })
   assert.equal(bad?.credit, null)
   assert.equal(bad?.remote.available, false)
+})
+
+test('reason_code off is the account switch, English text is only the fallback', () => {
+  assert.equal(ACCOUNT_TURNED_OFF, TURNED_OFF_IN_SETTINGS)
+  const coded = normalizeCloudAgentsAccount({
+    remote: { available: false, enabled: false, reason: 'Agentes remotos desactivados', reason_code: 'off' },
+    ephemeral: { available: false, enabled: false, reason: 'Turned off in settings' },
+    saas_mode: true
+  })
+  assert.equal(coded?.remote.reasonCode, 'off')
+  assert.equal(coded?.remote.reason, TURNED_OFF_IN_SETTINGS)
+  assert.equal(coded?.ephemeral.reasonCode, null)
+  assert.equal(coded?.ephemeral.reason, TURNED_OFF_IN_SETTINGS)
+  const view = placementWithAccount(office(), coded)
+  assert.equal(noteParts(view.note).filter((p) => p.settingsLink).length, 2)
+
+  // A different code keeps the server's sentence, so it is not treated as the switch.
+  const hours = normalizeCloudAgentsAccount({
+    remote: { available: false, enabled: false, reason: 'Monthly hours are used up', reason_code: 'hours' },
+    ephemeral: { available: true, enabled: true, reason: null, reason_code: 'off' },
+    saas_mode: false
+  })
+  assert.equal(hours?.remote.reason, 'Monthly hours are used up')
+  assert.equal(hours?.remote.reasonCode, null)
+  assert.equal(hours?.ephemeral.reason, null)
+  assert.equal(hours?.ephemeral.reasonCode, null)
+  assert.equal(noteParts(placementWithAccount(office(), hours).note).some((p) => p.settingsLink), false)
+
+  // Available wins over a stray off code: the kind can still be used.
+  const stray = normalizeCloudAgentsAccount({
+    remote: { available: true, enabled: true, reason: 'Turned off in settings', reason_code: 'off' },
+    ephemeral: { available: true, enabled: false, reason: null },
+    saas_mode: false
+  })
+  assert.equal(stray?.remote.available, true)
+  assert.equal(stray?.remote.reason, null)
+  assert.equal(stray?.remote.reasonCode, null)
 })
 
 test('formatCreditLine: hours and minutes, plan name only when it is not free', () => {
@@ -236,6 +274,29 @@ test('CloudAgentsCache: one GET for concurrent callers, refresh keeps the previo
   await boom
   assert.equal(cache.view.state, 'ok')
   assert.equal(cache.key, 'office|a')
+})
+
+test('CloudAgentsCache: an error result keeps the last ok view', async () => {
+  const cache = new CloudAgentsCache()
+  await cache.load('office|a', async () => ({ state: 'ok', account: account({ saas_mode: true }) }))
+  await cache.load('office|a', async () => ({ state: 'error', message: 'network down' }), { fresh: true })
+  assert.equal(cache.view.state, 'ok')
+  assert.equal((cache.view as { account: CloudAgentsAccount }).account.saas_mode, true)
+  assert.equal(cache.key, 'office|a')
+
+  // No previous ok answer: the error is the view.
+  const first = new CloudAgentsCache()
+  await first.load('office|b', async () => ({ state: 'error', message: 'network down' }))
+  assert.equal(first.view.state, 'error')
+  assert.equal((first.view as { message: string }).message, 'network down')
+
+  // A real answer still replaces ok. A later error keeps that replacement's ok, not a signed-out.
+  await first.load('office|b', async () => ({ state: 'ok', account: account() }), { fresh: true })
+  await first.load('office|b', async () => ({ state: 'signed-out' }), { fresh: true })
+  assert.equal(first.view.state, 'signed-out')
+  await first.load('office|b', async () => ({ state: 'ok', account: account({ saas_mode: true }) }), { fresh: true })
+  await first.load('office|b', async () => ({ state: 'unsupported' }), { fresh: true })
+  assert.equal(first.view.state, 'unsupported')
 })
 
 test('CloudAgentsCache: signing out during a GET does not drop the next sign-in', async () => {
