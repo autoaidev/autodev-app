@@ -4,7 +4,7 @@ import { StatusPill, Chip, AgentAvatar, IconButton, LeaderBadge } from '@rendere
 import { stateColor } from '@renderer/services/model'
 import { isWindowActive } from '@renderer/services/windowFocus'
 import { providerAccent } from '@renderer/services/identity'
-import { runModeLabel } from '@renderer/lib/providers'
+import { runModeLabel, providerAuthFor } from '@renderer/lib/providers'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import type { DiskUsageResult } from '@renderer/lib/workspace'
 import { OfficeAgent, tickFor } from './officeTypes'
@@ -238,7 +238,7 @@ function CharacterCardView({
     : !connected
     ? 'not connected'
     : needsAuth
-      ? 'sign in to grok to resume'
+      ? `sign in to ${providerAuthFor(authProvider || agent.provider || 'claude').label} to resume`
       : tick === 'needs-you'
         ? (agent.status || 'asked you a question')
         : (agent.status || 'idle')

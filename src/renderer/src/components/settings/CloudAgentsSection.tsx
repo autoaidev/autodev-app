@@ -67,11 +67,11 @@ export function CloudAgentsSection({ active = true }: { active?: boolean }): JSX
 
   return (
     <div ref={sectionRef} style={card}>
-      {view.state === 'loading' && !account && <div style={{ ...desc, marginTop: 0, marginBottom: 12 }}>Checking your Pixel Office account…</div>}
+      {view.state === 'loading' && !account && <div style={{ ...body, marginTop: 0, marginBottom: 16 }}>Checking your Pixel Office account…</div>}
 
       {view.state === 'error' && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
-          <div role="alert" style={{ ...desc, marginTop: 0, color: 'var(--st-error-bright)', flex: '1 1 200px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
+          <div role="alert" style={{ ...body, marginTop: 0, color: 'var(--st-error-bright)', flex: '1 1 200px' }}>
             Couldn’t read these settings from your Pixel Office: {view.message}
           </div>
           <Button variant="secondary" size="sm" onClick={() => void loadCloudAgents(key)}>Retry</Button>
@@ -79,12 +79,12 @@ export function CloudAgentsSection({ active = true }: { active?: boolean }): JSX
       )}
 
       {unsupported && (
-        <div style={{ ...desc, marginTop: 0, marginBottom: 12 }}>{UNSUPPORTED_SETTINGS_NOTE} Both kinds can be used; each office decides.</div>
+        <div style={{ ...body, marginTop: 0, marginBottom: 16 }}>{UNSUPPORTED_SETTINGS_NOTE} Both kinds can be used; each office decides.</div>
       )}
 
       {signedOut && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
-          <div style={{ flex: '1 1 220px', fontSize: 12.5, color: 'var(--tx-2)', lineHeight: 1.45 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
+          <div style={{ ...body, flex: '1 1 220px', marginTop: 0, color: 'var(--tx-2)' }}>
             These run on your Pixel Office account. Sign in to use them and to change the switches below.
           </div>
           <Button variant="primary" size="sm" onClick={() => actions.navigate('office')}>Sign in</Button>
@@ -119,9 +119,9 @@ export function CloudAgentsSection({ active = true }: { active?: boolean }): JSX
         onToggle={() => void toggle('ephemeral')}
       />
       {/* The answer to a click, right under the switches. */}
-      {error && <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 12, marginTop: 8, lineHeight: 1.45 }}>Not saved: {error}</div>}
+      {error && <div role="alert" style={{ ...body, color: 'var(--st-error-bright)', marginTop: 8 }}>Not saved: {error}</div>}
       {account && (
-        <div style={{ ...desc, marginTop: 12 }}>
+        <div style={{ ...note, marginTop: 8 }}>
           The switches are saved on your Pixel Office account. Off stops this app, the command line and team leaders from starting new ones.
         </div>
       )}
@@ -139,31 +139,37 @@ function availableKind(): CloudAgentKind {
   return { available: true, enabled: true, reason: null }
 }
 
-/** Included cloud time as a bar plus the same sentence the pickers show. */
+/**
+ * Included cloud time. It reads as TIME LEFT: the label says "left", the big figure
+ * is what remains, and the bar is a tank that EMPTIES toward the left edge (the fill
+ * is what is left; the track is what was used), with "used up" / "full" under its ends.
+ */
 function CreditMeter({ used, included, line }: { used: number; included: number; line: string }): JSX.Element {
   const left = included > 0 ? Math.max(0, Math.min(1, (included - used) / included)) : 0
   const low = left <= 0.1
+  // "1 h 15 min of 2 h left · resets Dec 31" → the figure, and the rest as a note.
+  const [figure, ...rest] = line.split(' · ')
   return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <span style={rowLabel}>Included cloud time</span>
-        <span style={{ fontSize: 12.5, color: low ? 'var(--st-needsyou-ink)' : 'var(--tx-2)', fontVariantNumeric: 'tabular-nums' }}>{line}</span>
+    <div style={{ marginBottom: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+        <span style={rowLabel}>Cloud time left this period</span>
+        <span style={{ ...rowLabel, color: low ? 'var(--st-needsyou-ink)' : 'var(--tx-1)', fontVariantNumeric: 'tabular-nums' }}>{figure}</span>
       </div>
       <div
         role="progressbar"
-        aria-label="Included cloud time left"
+        aria-label="Cloud time left"
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(left * 100)}
-        style={{ marginTop: 8, height: 6, borderRadius: 'var(--r-pill)', background: 'var(--bg-input)', border: '1px solid var(--bd-1)', overflow: 'hidden' }}
+        aria-valuetext={figure}
+        style={{ marginTop: 8, height: 8, borderRadius: 'var(--r-pill)', background: 'var(--bg-input)', border: '1px solid var(--bd-1)', overflow: 'hidden' }}
       >
         <div style={{ width: `${left * 100}%`, height: '100%', background: low ? 'var(--st-needsyou)' : 'var(--accent)', transition: 'width .25s ease-out' }} />
       </div>
-      {left === 0 && (
-        <div style={{ ...desc, color: 'var(--st-needsyou-ink)' }}>
-          This month’s included time is used up. Agents on this computer are not affected.
-        </div>
-      )}
+      <div style={{ ...note, marginTop: 4, display: 'flex', justifyContent: 'space-between', gap: 16 }}>
+        <span>{left === 0 ? 'Used up — agents on this computer are not affected' : `${Math.round(left * 100)}% left`}</span>
+        <span>{rest.join(' · ')}</span>
+      </div>
     </div>
   )
 }
@@ -197,11 +203,11 @@ function KindRow(props: {
     else status = <span style={{ color: 'var(--st-needsyou-ink)' }}>Can’t be used right now{kind.reason ? ` — ${kind.reason}` : ''}</span>
   }
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, padding: '12px 0', borderTop: props.first ? 'none' : '1px solid var(--bd-2)' }}>
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, padding: '16px 0', borderTop: props.first ? 'none' : '1px solid var(--bd-2)' }}>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={rowLabel}>{props.label}</div>
-        <div style={desc}>{props.what}</div>
-        {status && <div style={{ fontSize: 11.5, marginTop: 4, lineHeight: 1.45 }}>{status}</div>}
+        <div style={body}>{props.what}</div>
+        {status && <div style={{ ...body, color: undefined }}>{status}</div>}
       </div>
       {props.showSwitch && (
         <button
@@ -213,12 +219,12 @@ function KindRow(props: {
           title={props.signedOut ? 'Sign in to change this' : undefined}
           onClick={props.onToggle}
           style={{
-            display: 'inline-flex', alignItems: 'center', gap: 9, flexShrink: 0,
+            display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0,
             background: 'transparent', border: 'none', padding: 0,
             cursor: props.disabled ? 'default' : 'pointer', opacity: props.disabled ? 0.55 : 1
           }}
         >
-          <span style={{ fontSize: 11.5, color: active ? 'var(--st-good-ink)' : 'var(--tx-4)', fontWeight: 600 }}>
+          <span style={{ fontSize: 12, color: active ? 'var(--st-good-ink)' : 'var(--tx-4)', fontWeight: 600 }}>
             {props.busy ? 'Saving…' : props.neutral ? '…' : on ? 'On' : 'Off'}
           </span>
           <span
@@ -240,11 +246,13 @@ function KindRow(props: {
   )
 }
 
-const rowLabel: React.CSSProperties = { fontSize: 12.5, fontWeight: 600, color: 'var(--tx-1)' }
+/* Three type levels for the whole card: label, body, note. */
+const rowLabel: React.CSSProperties = { fontSize: 13, fontWeight: 600, color: 'var(--tx-1)', lineHeight: 1.4 }
+const body: React.CSSProperties = { fontSize: 12, color: 'var(--tx-3)', marginTop: 4, lineHeight: 1.5 }
+const note: React.CSSProperties = { fontSize: 11, color: 'var(--tx-4)', lineHeight: 1.45 }
 const card: React.CSSProperties = {
   background: 'var(--bg-panel)',
   border: '1px solid var(--bd-nav)',
   borderRadius: 9,
   padding: 'var(--pad-card)'
 }
-const desc: React.CSSProperties = { fontSize: 11, color: 'var(--tx-5)', marginTop: 3, lineHeight: 1.45 }

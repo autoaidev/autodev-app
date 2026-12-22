@@ -866,7 +866,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                   size, selected office & folder — unlike ＋ New / reset()). */}
               <Button variant="ghost" size="sm" onClick={back} disabled={creating || spawning}
                 title="Back to describe — keeps your description, team size & office">← Back</Button>
-              <strong style={{ fontSize: 'var(--fs-panel-title)', color: 'var(--tx-hi)' }}>{office ? office.name : 'Local workspaces'}</strong>
+              <strong style={{ fontSize: 'var(--fs-panel-title)', color: 'var(--tx-hi)' }}>{office ? office.name : 'Your team on this computer'}</strong>
               <Pill variant="neutral">{edits.length} agents</Pill>
               <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>— edit names &amp; models below</span>
               {/* Persistent regenerate: re-runs `make` (same description + team size +
@@ -1252,11 +1252,11 @@ function ProviderAuthNote({ providers }: { providers: string[] }): JSX.Element |
   return (
     <div style={{ marginBottom: 12, padding: '10px 12px', background: 'var(--st-needsyou-wash)', border: '1px solid var(--st-needsyou-bd)', borderRadius: 'var(--r-card)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--fs-desc)', fontWeight: 600, color: 'var(--tx-2)', marginBottom: 4 }}>
-        <Icon name="terminal" size={12} /> Before you spawn: sign in to each provider on this machine
+        <Icon name="terminal" size={12} /> Before you start: sign in to each AI provider on this computer
       </div>
       <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5, marginBottom: 8 }}>
-        The app can&rsquo;t verify provider logins. If a provider isn&rsquo;t signed in, its agent&rsquo;s loop fails
-        with a needs-auth error. Run each command once in a terminal and follow its login:
+        The app can&rsquo;t check this for you. An agent whose provider is not signed in stops and says
+        &ldquo;Needs you&rdquo;. Run each command once in a terminal and follow its login:
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
         {auths.map((a) => (

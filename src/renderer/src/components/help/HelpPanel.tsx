@@ -97,6 +97,8 @@ export function HelpPanel({ open, onClose }: HelpPanelProps): React.JSX.Element 
     /** Advisory steps can't be verified by the app (no provider-auth probe IPC), so
      *  they render as a neutral to-do with a command — never a false "done"/"missing". */
     advisory?: boolean
+    /** Nice to have, not part of "done": someone who only runs agents here never needs it. */
+    optional?: boolean
     action?: { label: string; run: () => void }
   }[] = [
     // Ordered as a newcomer needs them: the two things an agent cannot run without,
@@ -129,13 +131,15 @@ export function HelpPanel({ open, onClose }: HelpPanelProps): React.JSX.Element 
       key: 'signin',
       title: 'Optional: sign in to Pixel Office',
       done: probe.connected,
+      optional: true,
       body: 'A shared office for your team: watch agents work and message them from any computer. Not needed for agents that only run here. Using your own server? Set its address in Settings first.',
       action: { label: 'Sign in', run: () => go(() => app.navigate('office')) }
     }
   ]
 
   // Advisory steps aren't verifiable, so they don't count toward the "X of N" tally.
-  const verifiable = steps.filter((s) => !s.advisory)
+  // Nor do optional ones: a local-only user would never reach "all done".
+  const verifiable = steps.filter((s) => !s.advisory && !s.optional)
   const doneCount = verifiable.filter((s) => s.done === true).length
 
   return (
@@ -143,7 +147,7 @@ export function HelpPanel({ open, onClose }: HelpPanelProps): React.JSX.Element 
       open={open}
       onClose={onClose}
       title="Help & getting started"
-      subtitle={`${doneCount} of ${verifiable.length} steps complete`}
+      subtitle={doneCount === verifiable.length ? 'You’re set up' : `${doneCount} of ${verifiable.length} steps complete`}
       width={560}
       footer={
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
