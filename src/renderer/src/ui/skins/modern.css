@@ -70,7 +70,7 @@
   --accent: #f4f4f5;
   --accent-2: #d9d9de;
   --accent-ink: #ffffff;
-  --accent-ink2: #18181b;
+  --accent-ink2: #f4f4f5;
   --accent-tint: rgba(255, 255, 255, .08);
   --grad-cta: #f4f4f5;
   --grad-cta-hover: #ffffff;
@@ -118,7 +118,7 @@
   --tx-dim: #93939d;
   --tx-faint: #8e8e98;
   --tx-ghost: #84848e;
-  --tx-gutter: #7b7b85;
+  --tx-gutter: #84848e;
   --tx-onaccent: #111113;
   --tx-section: #93939d;
 
@@ -165,7 +165,7 @@
   --accent: #18181b;
   --accent-2: #3f3f46;
   --accent-ink: #09090b;
-  --accent-ink2: #fafafa;
+  --accent-ink2: #18181b;
   --accent-tint: rgba(24, 24, 27, .07);
   --grad-cta: #18181b;
   --grad-cta-hover: #000000;
@@ -211,11 +211,17 @@
   --tx-5: #5f5f68;
   --tx-dim: #63636c;
   --tx-faint: #6b6b74;
-  --tx-ghost: #777780;
-  --tx-gutter: #85858e;
+  --tx-ghost: #6c6c75;
+  --tx-gutter: #6e6e78;
   --tx-onaccent: #ffffff;
   --tx-section: #6b6b74;
 
+  /* state colours that are also used as TEXT: dark enough for AA on white and on
+   * the grey sidebar (the Classic light values sit near 3:1 there) */
+  --st-running: #177a43;
+  --st-done: #177a43;
+  --st-needsyou: #8a5a00;
+  --st-error: #c53030;
   --st-idle: #b9b9c0;
   --st-track: #e4e4e7;
   --st-track-bg: #efeff1;
@@ -287,7 +293,7 @@
 :root[data-skin='modern'] .md-chat-time {
   align-self: center;
   margin: 10px 0 2px;
-  font-size: var(--fs-desc);
+  font-size: 13px;
   color: var(--tx-dim);
   font-feature-settings: var(--fvn-tabular);
 }
@@ -302,8 +308,6 @@
 }
 :root[data-skin='modern'] .dv-chat__marker::before,
 :root[data-skin='modern'] .dv-chat__marker::after { background: transparent; }
-:root[data-skin='modern'] .dv-chat__slash { padding: 6px max(24px, calc((100% - 860px) / 2)) 0; }
-:root[data-skin='modern'] .dv-chat__chip { font-family: var(--font-sans); padding: 4px 11px; }
 :root[data-skin='modern'] .dv-chat__composer,
 :root[data-skin='modern'] .ad-composer {
   align-items: center !important;
@@ -358,3 +362,56 @@
   padding: 10px max(24px, calc((100% - 860px) / 2)) 18px !important;
 }
 :root[data-skin='modern'] .ad-detail-tabs { border-bottom-color: var(--bd-seam) !important; padding: 0 22px !important; }
+
+/* ---- Events panel: a quiet meta line (time · who), then what happened ---- */
+:root[data-skin='modern'] .ev-panel { background: var(--surface-chrome) !important; animation: md-panel-in .24s ease-out; }
+:root[data-skin='modern'] .ev-row {
+  flex-wrap: wrap;
+  align-items: baseline !important;
+  gap: 4px 8px !important;
+  padding: 12px 16px !important;
+  border-bottom-color: var(--bd-2) !important;
+}
+:root[data-skin='modern'] .ev-row:hover { background: var(--bg-hover) !important; }
+/* the content wrapper dissolves so time, agent, label and text share one flex row */
+:root[data-skin='modern'] .ev-row > div { display: contents; }
+:root[data-skin='modern'] .ev-row::before { content: ''; order: 2; flex-basis: 100%; height: 0; }
+:root[data-skin='modern'] .ev-time {
+  order: 0;
+  min-width: 0 !important;
+  text-align: left !important;
+  font-family: var(--font-sans) !important;
+  font-size: 13px !important;
+}
+:root[data-skin='modern'] .ev-agent {
+  order: 1;
+  display: inline !important;
+  margin: 0 !important;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+}
+:root[data-skin='modern'] .ev-agent::before { content: '· '; }
+:root[data-skin='modern'] .ev-row > div > * { order: 3; }
+:root[data-skin='modern'] .ev-row > div > .ev-agent { order: 1; }
+:root[data-skin='modern'] .ev-row > div > div { order: 4; flex-basis: 100%; }
+:root[data-skin='modern'] .ev-chip {
+  flex: none;
+  background: transparent !important;
+  padding: 0 !important;
+  margin-right: 0 !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+}
+:root[data-skin='modern'] .ev-text { flex: 1; min-width: 0; font-size: 13px !important; line-height: 1.5; color: var(--tx-1) !important; }
+@keyframes md-panel-in {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* a folded long message: its "Show more" reads on either bubble */
+:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__more { color: var(--md-bubble-own-ink); }
+:root[data-skin='modern'] .dv-chat__more { font-size: 13px; }
+
+/* No hover-only affordances: the table's pin star is always there (dim until pinned). */
+:root[data-skin='modern'] .ad-at-pin { opacity: .7; }
+:root[data-skin='modern'] .ad-at-pin[aria-pressed="true"], :root[data-skin='modern'] .ad-at-pin:hover { opacity: 1; }

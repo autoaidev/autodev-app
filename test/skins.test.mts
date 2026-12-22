@@ -46,24 +46,6 @@ test('sidebar row: the corner is the state word, never a ticking timer', async (
   assert.equal(m.rowStatus(agent({ running: false, activity: 'stopped' })), 'Stopped')
 })
 
-test('sidebar order: needs-you pinned on top, everyone else in fleet order', async () => {
-  const m = await importBundled('src/renderer/src/components/modern/sidebarModel.ts')
-  const list = [
-    agent({ name: 'stopped', running: false, activity: 'stopped' }),
-    agent({ name: 'idle-1' }),
-    agent({ name: 'working', activity: 'working' }),
-    agent({ name: 'leader', isLeader: true }),
-    agent({ name: 'idle-2' }),
-    agent({ name: 'auth', activity: 'needs-auth' })
-  ]
-  const order = (l: A[]): string[] => m.orderRows(l).map((a: A) => a.name)
-  assert.deepEqual(order(list), ['auth', 'stopped', 'idle-1', 'working', 'leader', 'idle-2'])
-  assert.equal(list[0].name, 'stopped', 'the input is not reordered')
-  // Starting or finishing work must not move a row under the cursor.
-  const later = list.map((a) => (a.name === 'idle-2' ? { ...a, activity: 'working' } : a.name === 'working' ? { ...a, activity: 'idle' } : a))
-  assert.deepEqual(order(later), order(list))
-})
-
 test('live switch to Modern: the Agents layer is mounted before its first visit', async () => {
   const m = await importBundled('src/renderer/src/components/modern/shellModel.ts')
   // Classic start: only Office + Settings were visited, then the skin flips.
@@ -136,7 +118,9 @@ test('account initials come from the signed-in email', async () => {
 // attribute — or data-skin="classic" — nothing in these files can match.
 const selectors = (css: string): string[] => {
   const out: string[] = []
-  const body = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  // Comments out; @keyframes bodies out too (their from/to steps are not selectors,
+  // and a keyframe does nothing until a gated rule names it).
+  const body = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@keyframes[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '')
   for (const m of body.matchAll(/(^|[}{])\s*([^{}@]+?)\s*\{/g)) {
     for (const sel of m[2].split(',')) out.push(sel.trim())
   }

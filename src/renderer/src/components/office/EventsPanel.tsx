@@ -140,7 +140,9 @@ const EventItem = memo(function EventItem({
       role="button"
       tabIndex={0}
       aria-expanded={isOpen}
-      title={abs}
+      // No `title` on the row: a native tooltip with the date popped up over the
+      // list wherever the pointer rested. The exact time is on the time cell.
+      className="ev-row"
       onClick={() => onToggle(e.id)}
       onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onToggle(e.id) } }}
       style={{
@@ -151,6 +153,7 @@ const EventItem = memo(function EventItem({
     >
       <span
         title={abs}
+        className="ev-time"
         style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', minWidth: 52, textAlign: 'right' }}
       >
         {agoLabel(e.at, now)}
@@ -159,6 +162,7 @@ const EventItem = memo(function EventItem({
         {/* Wraps inside the panel: tool names can be long and have no spaces. */}
         <span
           title={e.tool || undefined}
+          className="ev-chip"
           style={{
             display: 'inline-block', boxSizing: 'border-box', maxWidth: '100%', marginRight: 6, padding: '0 6px', borderRadius: 'var(--r-input)',
             fontSize: 'var(--fs-tiny)', fontWeight: 700, color: evtColor(e.evt),
@@ -171,10 +175,10 @@ const EventItem = memo(function EventItem({
         {expandable && (
           <span aria-hidden style={{ marginRight: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', display: 'inline-block', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s ease' }}>▸</span>
         )}
-        <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', whiteSpace: isOpen ? 'pre-wrap' : 'normal' }}>{e.text}</span>
+        <span className="ev-text" style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', whiteSpace: isOpen ? 'pre-wrap' : 'normal' }}>{e.text}</span>
         {/* In All-events mode, tag each row with its agent name (muted, right-aligned). */}
         {showAgent && e.agentName && (
-          <span style={{ display: 'block', marginTop: 1, textAlign: 'right', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', fontWeight: 600 }}>
+          <span className="ev-agent" style={{ display: 'block', marginTop: 1, textAlign: 'right', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', fontWeight: 600 }}>
             {e.agentName}
           </span>
         )}
@@ -402,6 +406,7 @@ export function EventsPanel({
   return (
     <div
       aria-label="Office events"
+      className="ev-panel"
       style={{
         ...(embedded
           ? { width: '100%', flex: 1 }

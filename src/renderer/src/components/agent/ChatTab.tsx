@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, Icon } from '@renderer/ui'
 import { useAppActions } from '@renderer/services/appActions'
-import { useOfficeMessages, useOfficeConnection, deriveOfficeLinkStatus, steer } from '@renderer/services/officeService'
+import { useOfficeMessages, useOfficeConnection, useOfficeAgentsPassive, deriveOfficeLinkStatus, steer } from '@renderer/services/officeService'
+import { chatRoute } from '@renderer/components/office/localMatch'
 import type { ChatMessage } from '../office/officeTypes'
 import { renderMarkdown } from './useMarkdown'
 import { AttachButton, AttachChips } from './AttachControl'
@@ -11,7 +12,7 @@ import './markdown.css'
 import { formatHourMinute } from '@renderer/lib/dateFormat'
 import { LAYER_CHANGE_EVENT, isShown } from '@renderer/lib/visibility'
 import { useSkin } from '@renderer/services/skin'
-import { groupStarts, groupLabel } from '@renderer/components/modern/chatModel'
+import { groupStarts, groupLabel, mayNeedFold } from '@renderer/components/modern/chatModel'
 
 /**
  * ChatTab (redesign screen 2f — the agent detail "Chat" sub-tab).
@@ -40,9 +41,23 @@ interface AgentLite {
   officeAgentId?: string
   officeAgentSlug?: string
   officeSlug?: string
+  /** The bound character's current name in its office (after a rename). */
+  officeAgentName?: string
+  /** What the folder itself says about whose it is (see localMatch.LocalRef). */
+  folderOffice?: string
+  folderAgentId?: string
 }
 
-const SLASH_COMMANDS = ['/task', '/pause', '/context', '/switch grok→claude']
+// There are no slash-command chips here any more. The four that used to sit above
+// the composer (/task, /pause, /context, /switch grok→claude) had no handler in the
+// app, the office server or the CLI.
+//
+// What the CLI does understand: /restart /clear /retry /resume /cancel /new, and only
+// when a queued TASK is exactly that word. This composer sends a steer; a steer to an
+// agent that is working is handed to the model as plain text. But a steer to an idle
+// or offline agent is turned into a queued task by the office — so one of those six
+// words typed here ALONE can still reach the CLI as a command. That is the office's
+// own behaviour, not a feature this composer advertises, hence no chips.
 
 function fmtTime(ms: string | number | undefined): string {
   if (!ms) return ''
@@ -57,7 +72,62 @@ function initials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
-export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
+export interface ChatTabProps {
+  /** The local workspace whose office conversation this is. */
+  agentPath: string
+  /**
+   * The name to show for the agent (composer placeholder). The Office view passes
+   * the character's CURRENT office name; without it the workspace's own name is
+   * used, which for a renamed character is its old folder name.
+   */
+  displayName?: string
+  /**
+   * The office character the caller believes it is showing. When given, the
+   * conversation is shown and a message is sent ONLY if the workspace really is
+   * bound to that character — otherwise nothing is sent and the pane says so. A
+   * message must never reach another agent because two lookups disagreed.
+   */
+  expectAgentId?: string
+  /** That character's office (with expectAgentId): the conversation is loaded by
+   *  the SHOWN character's office + id, never by what the folder says it is. */
+  expectOfficeSlug?: string
+}
+
+/**
+ * A long message (a pasted task prompt, a report) starts folded to a few lines.
+ * Whether it IS long is MEASURED: the content is laid out under the fold height and
+ * "Show more" appears only if something is actually cut off at this pane width (a
+ * 900-character paragraph fits a wide pane and overflows a narrow one). `candidate`
+ * is only a cheap pre-filter so ordinary short bubbles get no observer at all.
+ */
+function Foldable({ candidate, children }: { candidate: boolean; children: React.ReactNode }): JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [cut, setCut] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = boxRef.current
+    if (!candidate || open || !el) return
+    const measure = (): void => setCut(el.scrollHeight > el.clientHeight + 2)
+    measure()
+    if (typeof ResizeObserver !== 'function') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [candidate, open])
+  if (!candidate) return <>{children}</>
+  return (
+    <>
+      <div ref={boxRef} className={open ? undefined : 'dv-chat__clamp' + (cut ? ' is-cut' : '')}>{children}</div>
+      {(cut || open) && (
+        <button type="button" className="dv-chat__more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? 'Show less' : 'Show more'}
+        </button>
+      )}
+    </>
+  )
+}
+
+export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlug }: ChatTabProps): JSX.Element {
   const { navigate } = useAppActions()
   // Modern skin: the composer reads "Message <agent>" and sends with a round
   // button; the bubbles are restyled in ui/skins/modern.css. Same behaviour.
@@ -69,9 +139,6 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
   // Steer-composer attachments: saved into this agent's workspace and referenced
   // in the message ("see attached: attachments/…") so the agent can read them.
   const attach = useAttachments(agentPath)
-  // Which slash chip is being pressed — gives the chips a real active/press state
-  // (border + hover live in ChatTab.css; this adds the momentary pressed feedback).
-  const [pressedChip, setPressedChip] = useState<string | null>(null)
 
   const rootRef = useRef<HTMLDivElement>(null)
   const feedRef = useRef<HTMLDivElement>(null)
@@ -126,18 +193,30 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
     }
   }, [agentPath])
 
+  // Is the folder tied to an office character at all (drives the link status)?
   const ref = agent?.officeAgentId || agent?.officeAgentSlug || ''
-  const officeSlug = agent?.officeSlug || ''
+  const shownName = displayName || agent?.officeAgentName || agent?.name || 'the agent'
 
   // The ONE live office-session truth (shared with the detail header + SETUP panel),
   // so Chat can state a SINGLE true reason it's unavailable instead of contradicting
   // itself ("not connected" in the body while the composer says "agent offline").
   const officeConn = useOfficeConnection()
 
+  // WHOSE conversation this is and WHO a message goes to — one decision (chatRoute,
+  // unit-tested with the cross-office cases). The roster is the store's last list,
+  // read passively (no poll started here); until it is loaded a folder known only by
+  // its slug is not assumed to be anybody.
+  const roster = useOfficeAgentsPassive()
+  const rosterKnown = officeConn.connected && officeConn.loaded
+  const route = useMemo(
+    () => (agent ? chatRoute(agent, expectAgentId ? { officeSlug: expectOfficeSlug, agentId: expectAgentId } : undefined, rosterKnown ? roster : undefined) : null),
+    [agent, expectAgentId, expectOfficeSlug, rosterKnown, roster]
+  )
+
   // The shared conversation stream — ONE poll per (office, character), SHARED with
   // OfficeView. `active: onScreen` pauses OUR contribution while hidden (the service
-  // keeps the last transcript). An empty `ref` yields an inert empty snapshot.
-  const { messages, loading, error, resolvedAgentId } = useOfficeMessages(officeSlug, ref, {
+  // keeps the last transcript). No route → an inert empty snapshot.
+  const { messages, loading, error, resolvedAgentId } = useOfficeMessages(route?.ok ? route.officeSlug : '', route?.ok ? route.ref : '', {
     active: onScreen
   })
 
@@ -164,16 +243,14 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
     const t = draft.trim()
     const hasAttach = attach.items.length > 0
     if ((!t && !hasAttach) || sending) return
-    // Never let a stale resolved id steer the wrong agent: trust the service's
-    // resolvedAgentId only when it matches THIS agent's officeAgentId (or when the
-    // agent has no id and was resolved by slug). Otherwise fall back to the current
-    // agent's officeAgentId. (ChatTab is also keyed per agent by the parent, so the
-    // resolved id resets on switch — this is defense in depth.)
-    const targetId =
-      resolvedAgentId && (!agent?.officeAgentId || resolvedAgentId === agent.officeAgentId)
-        ? resolvedAgentId
-        : agent?.officeAgentId
-    if (!targetId) return // link not resolved yet
+    // The recipient is the route's character and nobody else. If the stream that is
+    // on screen resolved to a different character, nothing is sent.
+    if (!route?.ok) return
+    const targetId = route.target
+    if (resolvedAgentId && String(resolvedAgentId) !== String(targetId)) {
+      setSendError(`Not sent: this conversation is not ${shownName}’s. Reopen the character and try again.`)
+      return
+    }
     // Reference any attachments (saved into the workspace) in the steer text.
     const refs = attach.items.map((a) => a.relPath).join(', ')
     const text = hasAttach ? (t ? `${t}\n\nsee attached: ${refs}` : `see attached: ${refs}`) : t
@@ -192,18 +269,13 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
     attach.clear()
     atBottomRef.current = true
     taRef.current?.focus()
-  }, [draft, sending, resolvedAgentId, agent, attach])
+  }, [draft, sending, resolvedAgentId, route, attach, shownName])
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void send()
     }
-  }
-
-  const insertSlash = (cmd: string): void => {
-    setDraft((d) => (d.trim() ? `${cmd} ${d}` : `${cmd} `))
-    taRef.current?.focus()
   }
 
   // Chat availability derives from the ONE shared office-link status (same source as
@@ -216,10 +288,61 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
   // chips are shown in an unavailable state — an affordance that can't work isn't shown.
   const officeStatus = deriveOfficeLinkStatus(!!ref, !!agent?.online, officeConn)
   let unavailable:
-    | { title: string; body: React.ReactNode; cta: string; onCta: () => void }
+    | { title: string; body: React.ReactNode; cta?: string; onCta?: () => void }
     | null = null
   if (agent !== null) {
-    if (officeStatus === 'unlinked') {
+    if (route && !route.ok && route.reason === 'wrong-character') {
+      // Never show (or steer) another character's conversation under this name.
+      // No button: this state only appears inside the office, where there is nothing
+      // to navigate to.
+      unavailable = {
+        title: `This folder belongs to another character`,
+        body: (
+          <>
+            The local folder found for {shownName} is connected to a different office
+            character, so its conversation is not shown here and nothing can be sent
+            from this pane.
+          </>
+        )
+      }
+    } else if (route && !route.ok && route.reason === 'ambiguous') {
+      unavailable = {
+        title: 'More than one office has this character',
+        body: (
+          <>
+            Several of your offices have a character with this folder&rsquo;s name, and the
+            folder does not say which one it is. To be sure a message reaches the right
+            one, open the character from its office.
+          </>
+        ),
+        cta: 'Open Office',
+        onCta: () => navigate('office')
+      }
+    } else if (route && !route.ok && route.reason === 'orphaned') {
+      unavailable = {
+        title: 'This folder’s office no longer exists',
+        body: (
+          <>
+            The office this folder was created for is not in your offices any more (it
+            was deleted or renamed), so there is no conversation to show and nothing is
+            sent from here. The folder and its files are untouched.
+          </>
+        )
+      }
+    } else if (route && !route.ok && route.reason === 'unknown' && rosterKnown) {
+      unavailable = {
+        title: 'This folder’s character was not found',
+        body: (
+          <>
+            None of your offices has the character this folder was set up for (it may
+            have been removed, or belong to another account), so there is no
+            conversation to show.
+          </>
+        ),
+        cta: 'Open Office',
+        onCta: () => navigate('office')
+      }
+    } else if (officeStatus === 'unlinked') {
       // Local agent with no office character — chat needs an office link.
       unavailable = {
         title: 'Not connected to a Pixel Office',
@@ -259,11 +382,13 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
           </div>
           <div className="dv-chat__empty-title">{unavailable.title}</div>
           <div className="dv-chat__empty-body">{unavailable.body}</div>
-          <div style={{ marginTop: 14 }}>
-            <Button variant="primary" onClick={unavailable.onCta}>
-              <Icon name="office" size={12} /> {unavailable.cta}
-            </Button>
-          </div>
+          {unavailable.cta && (
+            <div style={{ marginTop: 14 }}>
+              <Button variant="primary" onClick={unavailable.onCta}>
+                <Icon name="office" size={12} /> {unavailable.cta}
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     )
@@ -272,6 +397,9 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
   // The composer error is a send failure; the feed error is the service's initial
   // load error. Show whichever is present (both are transient, at-bottom-safe).
   const shownError = sendError || error
+  // The route is not settled yet (the office list is still loading): show that, and
+  // send nothing until it is.
+  const routing = !!route && !route.ok
 
   return (
     <div className="dv-chat" ref={rootRef}>
@@ -283,11 +411,11 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
         aria-label="Office conversation"
         aria-live="polite"
       >
-        {(loading || agent === null) && <div className="dv-chat__status">Loading conversation…</div>}
+        {(loading || agent === null || routing) && <div className="dv-chat__status">Loading conversation…</div>}
         {!loading && agent !== null && shownError && (
           <div className="dv-chat__status is-err">{shownError}</div>
         )}
-        {!loading && agent !== null && !shownError && messages.length === 0 && (
+        {!loading && agent !== null && !routing && !shownError && messages.length === 0 && (
           <div className="dv-chat__status">
             No messages yet. Say hello below — it steers the agent live.
           </div>
@@ -323,7 +451,9 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
                     // User-typed input stays LITERAL — never rendered as markdown
                     // (matches pixel-office; also avoids treating a user's `#`/`*`
                     // as formatting and keeps their exact text/whitespace).
-                    <div className="dv-chat__text">{m.text}</div>
+                    <Foldable candidate={mayNeedFold(m.text)}>
+                      <div className="dv-chat__text">{m.text}</div>
+                    </Foldable>
                   ) : (
                     // Agent / A2A narration is LLM-authored markdown → render it via
                     // the SHARED `.dv-md` ruleset (markdown.css) as sanitized (DOMPurify)
@@ -331,43 +461,19 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
                     // so `.dv-md`'s `white-space:normal` can't be beaten by CSS load order.
                     // Streaming/partial text is just a shorter source string, so it
                     // renders the same way each poll.
-                    <div
-                      className="dv-md"
-                      style={{ fontSize: 'var(--fs-meta)', lineHeight: 1.55, color: 'var(--tx-2)' }}
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }}
-                    />
+                    <Foldable candidate={mayNeedFold(m.text)}>
+                      <div
+                        className="dv-md"
+                        style={{ fontSize: 'var(--fs-meta)', lineHeight: 1.55, color: 'var(--tx-2)' }}
+                        dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }}
+                      />
+                    </Foldable>
                   )}
                 </div>
               </div>
             </Fragment>
           )
         })}
-      </div>
-
-      <div className="dv-chat__slash" role="group" aria-label="Slash commands">
-        {SLASH_COMMANDS.map((cmd) => (
-          <button
-            key={cmd}
-            type="button"
-            className="dv-chat__chip"
-            onClick={() => insertSlash(cmd)}
-            onMouseDown={() => setPressedChip(cmd)}
-            onMouseUp={() => setPressedChip(null)}
-            onMouseLeave={() => setPressedChip(null)}
-            style={
-              pressedChip === cmd
-                ? {
-                    transform: 'translateY(1px)',
-                    color: 'var(--accent-ink)',
-                    background: 'var(--bg-accent-soft)',
-                    borderColor: 'var(--bd-accent)'
-                  }
-                : undefined
-            }
-          >
-            {cmd}
-          </button>
-        ))}
       </div>
 
       <div style={{ margin: '0 12px' }}>
@@ -383,10 +489,10 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
           placeholder={
             modern
               ? agent?.online
-                ? `Message ${agent?.name || 'the agent'}`
-                : `Message ${agent?.name || 'the agent'} — offline, delivered when it reconnects`
+                ? `Message ${shownName}`
+                : `Message ${shownName} — offline, delivered when it reconnects`
               : agent?.online
-              ? `Reply to ${agent?.name || 'the agent'}…  (Enter to send · Shift+Enter for newline)`
+              ? `Reply to ${shownName}…  (Enter to send · Shift+Enter for newline)`
               : 'Agent is offline — your message will be queued and delivered when it reconnects'
           }
           onChange={(e) => setDraft(e.target.value)}
@@ -398,13 +504,13 @@ export function ChatTab({ agentPath }: { agentPath: string }): JSX.Element {
             className="md-send"
             aria-label={sending ? 'Sending' : 'Send message'}
             title="Send (Enter)"
-            disabled={sending || (!draft.trim() && attach.items.length === 0)}
+            disabled={sending || routing || (!draft.trim() && attach.items.length === 0)}
             onClick={() => void send()}
           >
             <Icon name={sending ? 'spinner' : 'arrow-up'} size={15} className={sending ? 'ad-spin' : undefined} />
           </button>
         ) : (
-          <Button variant="primary" disabled={sending || (!draft.trim() && attach.items.length === 0)} onClick={() => void send()}>
+          <Button variant="primary" disabled={sending || routing || (!draft.trim() && attach.items.length === 0)} onClick={() => void send()}>
             {sending ? 'Sending…' : 'Send'}
           </Button>
         )}

@@ -72,6 +72,15 @@ export interface AgentState {
   officeAvatarUrl?: string
   /** The bound office character's identity color (e.g. '#00d4ff'). */
   officeColor?: string
+  /** The bound office character's CURRENT name in its office. A rename changes this
+   *  but not the slug or the folder, so it wins over both as the headline. */
+  officeAgentName?: string
+  /** What the FOLDER says about whose it is, with no office asked: its office (the
+   *  `<office>` segment of the app's workspace layout, or a stored binding's) and,
+   *  for a stored binding, the character id. The office-character match goes by
+   *  this when presence has not identified the folder (localMatch). */
+  folderOffice?: string
+  folderAgentId?: string
   /** The bound office character is its office's team leader (presence poll; undefined for
    *  local, non-office agents — they have no leader). Lists sort it first + badge it. */
   isLeader?: boolean
@@ -412,6 +421,9 @@ export function providerShort(p?: string): string {
  * meta line (agentSlugId), never as the headline.
  */
 export function agentHeadline(a: AgentState): string {
+  // The office knows the character's real, current name — after a rename the slug
+  // and the folder still spell the old one ("project-liaison-7a7a9").
+  if (a.officeAgentName?.trim()) return a.officeAgentName.trim()
   const stripped = a.name.replace(/[-_](?=[0-9a-f]*\d)[0-9a-f]{4,12}$/i, '').trim()
   const src = (a.officeAgentSlug || stripped || a.name || '').trim()
   if (!src) return a.name
@@ -550,6 +562,9 @@ export function agentEqual(a: AgentState, b: AgentState): boolean {
     a.officeAgentId === b.officeAgentId &&
     a.officeAvatarUrl === b.officeAvatarUrl &&
     a.officeColor === b.officeColor &&
+    a.officeAgentName === b.officeAgentName &&
+    a.folderOffice === b.folderOffice &&
+    a.folderAgentId === b.folderAgentId &&
     a.officeOperate === b.officeOperate &&
     !!a.isLeader === !!b.isLeader &&
     sameWait(a.providerWait, b.providerWait)

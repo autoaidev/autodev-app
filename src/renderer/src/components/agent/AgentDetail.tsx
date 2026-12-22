@@ -26,6 +26,7 @@ import { DiskUsageInline } from '@renderer/components/DiskUsageButton'
 import { RemoteRunModal } from '@renderer/modals/RemoteRunModal'
 import { useRemoteRun } from '@renderer/services/remoteRuns'
 import { useSkin } from '@renderer/services/skin'
+import { chatRoute } from '@renderer/components/office/localMatch'
 
 /**
  * AgentDetail — the center column of the Agent-detail screen (2a). One surface
@@ -181,6 +182,13 @@ export interface AgentDetailProps {
   onTogglePanel?: () => void
   /** Bump to open the "Run remotely" dialog from outside (the Modern ··· menu). */
   remoteRunRequest?: number
+  /**
+   * The office character this folder was opened as (Office → "Open agent"). Both
+   * composers then act only if the folder really is that character: the chat sends
+   * to it or to nobody, and the task box is disabled when the folder is known to be
+   * another character's.
+   */
+  openedAs?: { officeSlug?: string; agentId: string; name?: string }
 }
 
 function AgentDetailView({
@@ -197,7 +205,8 @@ function AgentDetailView({
   onMenu,
   panelOpen,
   onTogglePanel,
-  remoteRunRequest = 0
+  remoteRunRequest = 0,
+  openedAs
 }: AgentDetailProps): React.JSX.Element {
   const modern = useSkin().skin === 'modern'
   // Served outside the fleet list (an output-only change doesn't re-render the fleet).
@@ -311,7 +320,11 @@ function AgentDetailView({
     return Array.from(s)
   }, [termPaths, agent.path])
 
+  // Opened as an office character, but the folder says it is another one: its
+  // TODO.md is not that character's, so no task may be added from here.
+  const notThatCharacter = !!openedAs && !chatRoute(agent, { officeSlug: openedAs.officeSlug, agentId: openedAs.agentId }, undefined).ok
   const submit = (): void => {
+    if (notThatCharacter) return
     const t = draft.trim()
     // Allow an attachments-only submit ("review the attached file") — but never an
     // empty one with nothing typed AND nothing attached.
@@ -669,6 +682,11 @@ function AgentDetailView({
               them in the task line so the agent can read them. */}
           <div className="ad-composer-dock" style={{ padding: '10px 18px', borderTop: '1px solid var(--bd-card)' }}>
             <AttachChips attach={attach} />
+            {notThatCharacter && (
+              <div role="alert" style={{ marginBottom: 8, fontSize: 'var(--fs-desc)', color: 'var(--st-needsyou)', lineHeight: 1.45 }}>
+                This folder is not {openedAs?.name ?? 'that character'}’s — it belongs to another office character. Tasks can’t be added from here; open the character from its office.
+              </div>
+            )}
             <div
               className="ad-composer"
               style={{
@@ -684,6 +702,7 @@ function AgentDetailView({
               <AttachButton attach={attach} />
               <input
                 ref={composerRef}
+                disabled={notThatCharacter}
                 aria-label={`Add a task for ${agentHeadline(agent)}`}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
@@ -693,7 +712,7 @@ function AgentDetailView({
                     submit()
                   }
                 }}
-                placeholder={modern ? `Add a task for ${agentHeadline(agent)}` : 'Add a task for this agent (or / for commands)'}
+                placeholder={modern ? `Add a task for ${agentHeadline(agent)}` : 'Add a task for this agent'}
                 title="Each task is appended to this agent's TODO.md; the loop works through them in order"
                 style={{
                   flex: 1,
@@ -730,7 +749,7 @@ function AgentDetailView({
           {/* Key per agent so ChatTab remounts fresh on selection change — it holds NO
               PTY, so re-keying is safe (unlike TerminalTab). This guarantees stale
               resolvedId/msgs/error can never leak a steer to the previously-selected agent. */}
-          <ChatTab key={agent.path} agentPath={agent.path} />
+          <ChatTab key={agent.path} agentPath={agent.path} displayName={openedAs?.name} expectAgentId={openedAs?.agentId} expectOfficeSlug={openedAs?.officeSlug} />
         </div>
         {/* Terminal host stays mounted for keep-alive even in Basic (display:none),
             so a live PTY is never SIGKILLed by toggling Advanced off. */}

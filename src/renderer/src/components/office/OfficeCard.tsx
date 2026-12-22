@@ -3,7 +3,7 @@ import { Pill, Button, Icon } from '@renderer/ui'
 import { identityTokens } from '@renderer/services/identity'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { OfficeGroup, tickFor, TickState } from './officeTypes'
-import { spawnLabel } from './spawnCount'
+import { officeActions } from './officeActions'
 
 /**
  * OfficeCard — one office in the 282px rail (2c).
@@ -82,6 +82,8 @@ export function OfficeCard({
   // footer (it lives in the selected office's detail header as "Open in browser").
   // Advanced restores both.
   const { advanced } = useAdvancedMode()
+  // Which buttons show — the same rule the Modern sidebar's office menu uses.
+  const can = officeActions({ running, liveElsewhere, otherAccount, toStart, online, localTotal, advanced, canRunAnyway: !!onRunHereAnyway })
 
   return (
     <div
@@ -203,7 +205,7 @@ export function OfficeCard({
             — hide both so you can't try to stop or double-spawn an office this app
             doesn't run. A fully-offline office has liveElsewhere=false, so "Spawn
             office" to start it locally still shows. */}
-        {running && !liveElsewhere && !otherAccount && (
+        {can.stop && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button
               variant="secondary"
@@ -218,7 +220,7 @@ export function OfficeCard({
             </Button>
           </div>
         )}
-        {toStart > 0 && !liveElsewhere && !otherAccount && (
+        {can.spawn && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button
               variant="primary"
@@ -232,14 +234,14 @@ export function OfficeCard({
                   : 'Start every character in this office as a tracked loop'
               }
             >
-              {busy === 'spawning' ? 'Spawning…' : spawnLabel(toStart, localTotal)}
+              {busy === 'spawning' ? 'Spawning…' : can.spawnLabel}
             </Button>
           </div>
         )}
         {/* Another account's office, fully offline: a clear SECONDARY override for when
             the machine match is wrong (cloned VM, shared machine-id, sudo). It asks
             first, and is not offered while any character is live (second copy). */}
-        {otherAccount && onRunHereAnyway && toStart > 0 && online === 0 && (
+        {can.runAnyway && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button
               variant="secondary"
@@ -255,7 +257,7 @@ export function OfficeCard({
         )}
         {/* "Open map" — Advanced only; in Basic the office's detail header carries the
             equivalent "Open in browser", so the card stays to ONE primary action. */}
-        {(advanced || otherAccount) && (
+        {can.openMap && (
           <div style={{ flex: '1 1 calc(50% - 3px)', minWidth: 0 }}>
             <Button variant="secondary" size="sm" block onClick={onOpenBrowser} title="Open this office in your browser">
               Open map
