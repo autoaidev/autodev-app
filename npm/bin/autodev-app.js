@@ -28,7 +28,7 @@ const ASSET = `AutoDev-${APP_VERSION}-x86_64.AppImage`;
 
 // sha256 of ASSET, pinned at publish time. The download is verified against this
 // before anything is executed — a truncated or tampered file must never run.
-const SHA256 = 'fd33002ef1938ec3bd22fed10b549c57f0e3aa3fb6c0240f5a3810babcc28647';
+const SHA256 = 'e09ff7b1b6fc947c6ba62f987d306d22de0133d5008c91d7b2d5b6112af20f84';
 
 // Overridable so a self-hosted office can serve its own build.
 const BASE = (process.env.AUTODEV_APP_DOWNLOAD_BASE || 'https://autodev.code.aioffice.works/download').replace(/\/+$/, '');
