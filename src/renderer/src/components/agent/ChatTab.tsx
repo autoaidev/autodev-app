@@ -494,7 +494,7 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
           role={sendError ? 'alert' : 'status'}
           className="dv-chat__sendnote"
           style={{
-            color: sendError ? 'var(--st-error-bright)' : sendNote?.queued ? 'var(--tx-3)' : 'var(--st-running)'
+            color: sendError ? 'var(--st-error-bright)' : sendNote?.queued ? 'var(--tx-3)' : 'var(--st-good-ink)'
           }}
         >
           {sendError

@@ -105,6 +105,11 @@ const linkButton: React.CSSProperties = {
   fontFamily: 'var(--font-sans)',
   fontSize: 'var(--fs-desc)',
   fontWeight: 600,
+  // Underlined: in the Modern skin the accent is ink, so colour alone would not
+  // say "this is a link".
+  textDecoration: 'underline',
+  textUnderlineOffset: 3,
+  textDecorationThickness: 1,
   cursor: 'pointer'
 }
 
@@ -384,7 +389,7 @@ export function SignInForm({
                   style={{
                     fontSize: 'var(--fs-desc)',
                     lineHeight: 1.35,
-                    color: baseMalformed || test?.ok === false ? 'var(--st-error-bright)' : 'var(--st-running)'
+                    color: baseMalformed || test?.ok === false ? 'var(--st-error-bright)' : 'var(--st-good-ink)'
                   }}
                 >
                   {baseMalformed ? 'That doesn’t look like an http(s) URL.' : test?.ok ? '✓ ' + test.msg : test?.msg}

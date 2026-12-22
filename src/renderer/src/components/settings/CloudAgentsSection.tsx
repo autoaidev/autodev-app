@@ -147,7 +147,7 @@ function CreditMeter({ used, included, line }: { used: number; included: number;
     <div style={{ marginBottom: 12 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <span style={rowLabel}>Included cloud time</span>
-        <span style={{ fontSize: 12.5, color: low ? 'var(--st-needsyou)' : 'var(--tx-2)', fontVariantNumeric: 'tabular-nums' }}>{line}</span>
+        <span style={{ fontSize: 12.5, color: low ? 'var(--st-needsyou-ink)' : 'var(--tx-2)', fontVariantNumeric: 'tabular-nums' }}>{line}</span>
       </div>
       <div
         role="progressbar"
@@ -160,7 +160,7 @@ function CreditMeter({ used, included, line }: { used: number; included: number;
         <div style={{ width: `${left * 100}%`, height: '100%', background: low ? 'var(--st-needsyou)' : 'var(--accent)', transition: 'width .25s ease-out' }} />
       </div>
       {left === 0 && (
-        <div style={{ ...desc, color: 'var(--st-needsyou)' }}>
+        <div style={{ ...desc, color: 'var(--st-needsyou-ink)' }}>
           This month’s included time is used up. Agents on this computer are not affected.
         </div>
       )}
@@ -190,11 +190,11 @@ function KindRow(props: {
   // app can explain itself (switched off here, signed out) get a next step.
   let status: React.ReactNode = null
   if (kind) {
-    if (kind.available) status = <span style={{ color: 'var(--st-running)' }}>✓ Ready to use</span>
+    if (kind.available) status = <span style={{ color: 'var(--st-good-ink)' }}>✓ Ready to use</span>
     // Signed out: the line above the rows already says it once, with the button.
     else if (props.signedOut) status = null
     else if (!kind.enabled) status = <span style={{ color: 'var(--tx-3)' }}>Off — turn the switch on to use them</span>
-    else status = <span style={{ color: 'var(--st-needsyou)' }}>Can’t be used right now{kind.reason ? ` — ${kind.reason}` : ''}</span>
+    else status = <span style={{ color: 'var(--st-needsyou-ink)' }}>Can’t be used right now{kind.reason ? ` — ${kind.reason}` : ''}</span>
   }
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, padding: '12px 0', borderTop: props.first ? 'none' : '1px solid var(--bd-2)' }}>
@@ -218,7 +218,7 @@ function KindRow(props: {
             cursor: props.disabled ? 'default' : 'pointer', opacity: props.disabled ? 0.55 : 1
           }}
         >
-          <span style={{ fontSize: 11.5, color: active ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+          <span style={{ fontSize: 11.5, color: active ? 'var(--st-good-ink)' : 'var(--tx-4)', fontWeight: 600 }}>
             {props.busy ? 'Saving…' : props.neutral ? '…' : on ? 'On' : 'Off'}
           </span>
           <span

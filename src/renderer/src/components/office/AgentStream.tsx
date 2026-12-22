@@ -300,7 +300,7 @@ export function AgentStream({
             margin: '0 16px 8px',
             fontSize: 'var(--fs-desc)',
             lineHeight: 1.45,
-            color: note.tone === 'err' ? 'var(--st-error-bright)' : note.tone === 'queued' ? 'var(--tx-3)' : 'var(--st-running)'
+            color: note.tone === 'err' ? 'var(--st-error-bright)' : note.tone === 'queued' ? 'var(--tx-3)' : 'var(--st-good-ink)'
           }}
         >
           {note.text}

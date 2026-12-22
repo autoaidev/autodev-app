@@ -580,7 +580,7 @@ function AgentDetailView({
           }}
         >
           <StatusDot status="needs-you" size={6} />
-          <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)', fontWeight: 600 }}>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou-ink)', fontWeight: 600 }}>
             {attnSummary}
             {/* needs-auth: say HOW to fix it, right here. Retry alone restarts into
                 the same expired login; the user needs the provider + its login

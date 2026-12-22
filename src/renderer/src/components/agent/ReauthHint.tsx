@@ -31,7 +31,7 @@ export function ReauthHint({ provider }: { provider?: string }): React.JSX.Eleme
         type="button"
         onClick={copy}
         aria-label={`Copy the ${auth.label} login command`}
-        style={{ all: 'unset', cursor: 'pointer', fontSize: 'var(--fs-desc)', fontWeight: 600, color: copied === 'ok' ? 'var(--st-running)' : copied === 'fail' ? 'var(--st-error)' : 'var(--accent)' }}
+        style={{ all: 'unset', cursor: 'pointer', fontSize: 'var(--fs-desc)', fontWeight: 600, color: copied === 'ok' ? 'var(--st-running)' : copied === 'fail' ? 'var(--st-error)' : 'var(--accent-ink)', textDecoration: copied === 'idle' ? 'underline' : 'none', textUnderlineOffset: 3 }}
       >
         {copied === 'ok' ? 'Copied ✓' : copied === 'fail' ? 'Copy blocked — type it' : 'Copy'}
       </button>
@@ -73,7 +73,7 @@ export function ReauthBanner({ name, provider, onRetry, onSignIn }: ReauthBanner
       }}
     >
       <StatusDot status="needs-you" size={6} style={{ marginTop: 6 }} />
-      <span style={{ flex: '1 1 280px', minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)', fontWeight: 600 }}>
+      <span style={{ flex: '1 1 280px', minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou-ink)', fontWeight: 600 }}>
         {name} is paused: {auth.label} asked you to sign in again.
         {onSignIn
           ? <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>Sign in, then retry. Its work carries on where it stopped.</span>
