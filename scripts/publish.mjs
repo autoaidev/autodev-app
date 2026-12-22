@@ -34,6 +34,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pruneDownloads } from './prune-downloads.mjs';
 import { refreshAliases } from './download-aliases.mjs';
+import { copyAtomic, isFeedFile } from './feed-files.mjs';
 
 // How many past release versions to retain in a /download dir. Older versioned
 // AutoDev-* binaries are pruned after staging so the dir can't balloon (it hit
@@ -105,13 +106,15 @@ if (skipBuild) {
 }
 
 // ── 2. Stage artifacts under the download dir (built name == served name) ─────
+// Every copy is temp + rename (a client mid-download never reads a half-written
+// file), and the latest*.yml feeds go LAST, after every file they point at.
 fs.mkdirSync(downloadDir, { recursive: true });
 const appimageSrc = findDist('.AppImage');
 const debSrc = findDist('.deb');
 const appimageDst = path.join(downloadDir, CANON.appimage);
 const debDst = path.join(downloadDir, CANON.deb);
-fs.copyFileSync(appimageSrc, appimageDst);
-fs.copyFileSync(debSrc, debDst);
+copyAtomic(appimageSrc, appimageDst);
+copyAtomic(debSrc, debDst);
 say(`• staged ${path.basename(appimageSrc)} → ${CANON.appimage}`);
 say(`• staged ${path.basename(debSrc)} → ${CANON.deb}`);
 
@@ -125,24 +128,30 @@ function copyIfExists(name, label) {
   const src = path.join(dist, name);
   if (!fs.existsSync(src)) { say(`• (skip) no ${label} in dist/ (${name})`); return null; }
   const dst = path.join(downloadDir, name);
-  fs.copyFileSync(src, dst);
+  copyAtomic(src, dst);
   say(`• staged ${name}`);
   return dst;
 }
 const winSetupDst = copyIfExists(CANON.winSetup, 'Windows setup.exe');
 const winPortableDst = copyIfExists(CANON.winPortable, 'Windows portable.exe');
 
-// Copy the update feeds + every blockmap so electron-updater can resolve deltas.
-// These sit NEXT TO the artifacts they reference; their `path:`/`url:` are the
-// canonical names above (built == served), so no rewriting is needed.
+// Copy every blockmap (so electron-updater can resolve deltas), then the update
+// feeds. These sit NEXT TO the artifacts they reference; their `path:`/`url:` are
+// the canonical names above (built == served), so no rewriting is needed.
 // latest-mac.yml + the mac zips are staged here too so the mac auto-update feed
 // is complete without a manual copy step (they used to be hand-staged each release).
-for (const f of fs.readdirSync(dist)) {
-  if (f === 'latest.yml' || f === 'latest-linux.yml' || f === 'latest-mac.yml'
-      || f.endsWith('.blockmap') || f.endsWith('-mac.zip')) {
-    fs.copyFileSync(path.join(dist, f), path.join(downloadDir, f));
+// The feeds are copied in a second pass: a yml must never point at a file that is
+// not there yet.
+const distFiles = fs.readdirSync(dist);
+for (const f of distFiles) {
+  if (f.endsWith('.blockmap') || f.endsWith('-mac.zip')) {
+    copyAtomic(path.join(dist, f), path.join(downloadDir, f));
     say(`• staged ${f}`);
   }
+}
+for (const f of distFiles.filter((name) => isFeedFile(name))) {
+  copyAtomic(path.join(dist, f), path.join(downloadDir, f));
+  say(`• staged ${f} (feed, last)`);
 }
 
 // Prune old versioned binaries so the download dir keeps only the newest N
