@@ -1,5 +1,16 @@
 import React from 'react'
 import { Button, InfoTip } from '@renderer/ui'
+import { isWindowActive, subscribeWindowActive } from '@renderer/services/windowFocus'
+import {
+  authProvidersOrigin,
+  isAuthProviders,
+  providersFetchDelay,
+  SIGNIN_SIGNUP_CLOSED,
+  signInBrowserNote,
+  signInProblemSlot,
+  type AuthProviders,
+  type SocialVia
+} from '../../../../shared/authProviders'
 
 /**
  * SignInForm — the ONE shared pixel-office credential form (R11 + R12).
@@ -30,6 +41,11 @@ import { Button, InfoTip } from '@renderer/ui'
  * expert's fields are one click away; the beginner never has to pick between them.
  * Both submit callbacks receive the server that will be used, so a blank field
  * means the default instead of a "Enter the Server URL" refusal.
+ *
+ * When that server says Google or GitHub sign-in is on (`/api/auth/providers`),
+ * those are the first buttons — the same labels as app.pixeloffice.org. They run
+ * the same browser connect, starting at the provider. A server that doesn't say
+ * so keeps the single "Sign in with your browser" button.
  */
 
 export interface SignInFormProps {
@@ -44,8 +60,9 @@ export interface SignInFormProps {
   /** Email + password sign-in. `server` is the URL to use (never blank). */
   onSubmit: (server: string) => void
   /** One-click OAuth (system browser, PKCE). When set, it is the primary action.
-   *  `server` is the URL to use (never blank). */
-  onBrowserConnect?: (server: string) => void
+   *  `server` is the URL to use (never blank). `via` is Google or GitHub when
+   *  the user picked that provider; omitted for the office's own sign-in page. */
+  onBrowserConnect?: (server: string, via?: SocialVia) => void
   /** Shown while the browser sign-in is waiting. Closes the loopback. */
   onBrowserCancel?: () => void
   browserBusy?: boolean
@@ -169,7 +186,10 @@ export function SignInForm({
   const [serverOpen, setServerOpen] = React.useState(false)
   const [emailOpen, setEmailOpen] = React.useState(!onBrowserConnect)
   // Which action the user last pressed, so its answer shows AT that button.
-  const [lastAction, setLastAction] = React.useState<'browser' | 'email'>(onBrowserConnect ? 'browser' : 'email')
+  const [lastAction, setLastAction] = React.useState<'browser' | 'google' | 'github' | 'email'>(onBrowserConnect ? 'browser' : 'email')
+  // What this server offers. Null until it answers — and on any failure — so we
+  // never show "Continue with Google" for a server that didn't say yes.
+  const [providers, setProviders] = React.useState<AuthProviders | null>(null)
 
   const baseValid = urlLooksValid(base)
   const baseMalformed = base.trim() !== '' && !baseValid
@@ -178,6 +198,71 @@ export function SignInForm({
   const isDefaultServer = server.replace(/\/+$/, '') === DEFAULT_BASE
   const showServerField = serverOpen || baseMalformed
   const showEmail = emailOpen || !onBrowserConnect
+  const showGoogle = !!providers?.google
+  const showGithub = !!providers?.github
+  const showSocial = showGoogle || showGithub
+  // Boolean, not the callback. Callers pass a fresh function every render; depending
+  // on that would clear the buttons and refetch on every parent update.
+  const browserOffered = !!onBrowserConnect
+  const providersServer = React.useRef<string | null>(null)
+  // The server field. While it is focused, a half-typed address must not fetch.
+  const [serverFocused, setServerFocused] = React.useState(false)
+  // Bumped when the window becomes active, so a cached providers answer is re-checked.
+  const [recheck, setRecheck] = React.useState(0)
+  // The first load (the card opening) and a focus/blur re-check skip the success cache.
+  const wantFresh = React.useRef(true)
+
+  React.useEffect(() => {
+    return subscribeWindowActive(() => {
+      if (!isWindowActive()) return
+      wantFresh.current = true
+      setRecheck((n) => n + 1)
+    })
+  }, [])
+
+  // Ask only when the address is a real http(s) origin, and only once the field
+  // is blurred or has been idle. A half-typed value fetches nothing, and the
+  // previous host's buttons are cleared at once.
+  React.useEffect(() => {
+    const delay = providersFetchDelay({
+      browserOffered,
+      typed: base,
+      server,
+      fieldFocused: serverFocused
+    })
+    if (delay === null) {
+      providersServer.current = null
+      setProviders(null)
+      return
+    }
+    const origin = authProvidersOrigin(server)
+    if (providersServer.current !== origin) {
+      providersServer.current = origin
+      setProviders(null)
+    }
+    let cancelled = false
+    // Captured here, cleared only when THIS read is the one we show. A read
+    // that loses the race (the server field is filled in after the card mounts,
+    // or the window refocuses mid-request) must not spend the fresh bypass —
+    // the replacement read would otherwise take the 3-minute cache.
+    const fresh = wantFresh.current
+    const timer = window.setTimeout(() => {
+      const load = window.api?.officeAuthProviders
+      if (!load) return
+      void load(server, fresh).then(
+        (p) => {
+          if (cancelled) return
+          wantFresh.current = false
+          setProviders(isAuthProviders(p) ? { google: p.google, github: p.github, signup: p.signup } : null)
+        },
+        () => { if (!cancelled) setProviders(null) }
+      )
+    }, delay)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [browserOffered, base, server, serverFocused, recheck])
 
   // Clear any prior test result when the URL changes.
   const onBaseChange = (v: string): void => {
@@ -194,12 +279,12 @@ export function SignInForm({
     return true
   }
 
-  const browser = (): void => {
+  const browser = (via?: SocialVia): void => {
     if (!onBrowserConnect || loading || browserBusy) return
-    setLastAction('browser')
+    setLastAction(via ?? 'browser')
     if (refuseBadServer()) return
     setMissing(null)
-    onBrowserConnect(server)
+    onBrowserConnect(server, via)
   }
 
   const submit = (): void => {
@@ -244,6 +329,8 @@ export function SignInForm({
   }
 
   const problem = missing ?? error
+  const problemSlot = signInProblemSlot(lastAction, { google: showGoogle, github: showGithub })
+  const signupClosed = providers?.signup === false
   const problemLine = (
     <div
       role="alert"
@@ -284,6 +371,19 @@ export function SignInForm({
 .signin-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
 .signin-reveal{animation:signin-reveal .22s ease-out}
 @keyframes signin-reveal{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.signin-social{box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:44px;padding:10px 14px;border-radius:var(--r-button);border:1px solid var(--bd-strong);background:var(--bg-panel);color:var(--tx-1);font-family:var(--font-sans);font-size:var(--fs-body);font-weight:600;line-height:1.2;cursor:pointer}
+.signin-social:hover:not(:disabled){border-color:var(--accent)}
+.signin-social:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.signin-social:disabled{cursor:not-allowed;opacity:.55}
+.signin-social-mark{flex:none;display:block}
+/* Google's light sign-in button, in every skin and theme. The standard-colour G
+   is specified on white, and these three values are not theme tokens:
+   fill #FFFFFF, 1px inside stroke #747775, text #1F1F1F. */
+.signin-social.signin-social-google{color-scheme:light;background:#FFFFFF;border:1px solid #747775;color:#1F1F1F}
+.signin-social.signin-social-google:hover:not(:disabled){background:#FFFFFF;border-color:#747775;color:#1F1F1F;box-shadow:0 1px 2px rgba(60,64,67,.30),0 1px 3px 1px rgba(60,64,67,.15)}
+.signin-social.signin-social-google:disabled{color:#1F1F1F;opacity:.55}
+.signin-or{display:flex;align-items:center;gap:10px;margin:10px 0 0;color:var(--tx-4);font-size:11px;letter-spacing:.04em}
+.signin-or:before,.signin-or:after{content:"";flex:1;height:1px;background:var(--bd-1)}
 @media (prefers-reduced-motion: reduce){.signin-reveal{animation:none}}`}</style>
       <form
         onSubmit={(e) => {
@@ -315,9 +415,33 @@ export function SignInForm({
 
         {onBrowserConnect && (
           <>
-            <Button variant="cta" type="button" block disabled={loading || browserBusy} onClick={browser}>
-              {browserBusy ? 'Waiting for your browser…' : 'Sign in with your browser'}
+            {showSocial && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {showGoogle && (
+                  <>
+                    <button type="button" className="signin-social signin-social-google" disabled={loading || browserBusy} onClick={() => browser('google')}>
+                      <GoogleMark />
+                      {browserBusy && lastAction === 'google' ? 'Waiting for your browser…' : 'Continue with Google'}
+                    </button>
+                    {problem && problemSlot === 'google' && !browserBusy && problemLine}
+                  </>
+                )}
+                {showGithub && (
+                  <>
+                    <button type="button" className="signin-social" disabled={loading || browserBusy} onClick={() => browser('github')}>
+                      <GitHubMark />
+                      {browserBusy && lastAction === 'github' ? 'Waiting for your browser…' : 'Continue with GitHub'}
+                    </button>
+                    {problem && problemSlot === 'github' && !browserBusy && problemLine}
+                  </>
+                )}
+              </div>
+            )}
+            {showSocial && <div className="signin-or" role="separator">or</div>}
+            <Button variant={showSocial ? 'secondary' : 'cta'} type="button" block disabled={loading || browserBusy} onClick={() => browser()} style={showSocial ? { marginTop: 10 } : undefined}>
+              {browserBusy && lastAction === 'browser' ? 'Waiting for your browser…' : 'Sign in with your browser'}
             </Button>
+            {problem && problemSlot === 'browser' && !browserBusy && problemLine}
             {browserBusy && (
               <p role="status" className="signin-reveal" style={{ margin: '8px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-3)', lineHeight: 1.45 }}>
                 A sign-in page opened in your browser. Finish there and this window continues by itself.
@@ -328,10 +452,9 @@ export function SignInForm({
                 Cancel
               </Button>
             )}
-            {problem && lastAction === 'browser' && !browserBusy && problemLine}
             {!browserBusy && (
               <p style={{ margin: '8px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
-                Sign in or create a free account. The app never sees your password.
+                {signInBrowserNote(signupClosed, showSocial)}
               </p>
             )}
           </>
@@ -368,6 +491,11 @@ export function SignInForm({
               type="text"
               value={base}
               onChange={(e) => onBaseChange(e.target.value)}
+              onFocus={() => setServerFocused(true)}
+              onBlur={() => {
+                wantFresh.current = true
+                setServerFocused(false)
+              }}
               placeholder={effectiveServer('', basePlaceholder)}
               spellCheck={false}
               autoCapitalize="off"
@@ -449,23 +577,56 @@ export function SignInForm({
                 style={inputStyle}
               />
             </label>
-            {problem && (lastAction === 'email' || !onBrowserConnect) && problemLine}
+            {problem && (problemSlot === 'email' || !onBrowserConnect) && problemLine}
             <Button variant={onBrowserConnect ? 'secondary' : 'primary'} type="submit" block disabled={loading || browserBusy} style={{ marginTop: 12 }}>
               {loading ? connectingLabel : onBrowserConnect ? 'Sign in with email' : submitLabel}
             </Button>
           </div>
         )}
 
-        {/* Create-account line — never a dead click (see openSignUp). */}
-        <p style={{ margin: '16px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
-          No account yet?{' '}
-          <button type="button" className="signin-link" onClick={openSignUp} style={linkButton}>
-            {isDefaultServer ? 'See what a Pixel Office is and sign up' : `Open ${host}`}
-          </button>
-        </p>
+        {/* Create-account line — never a dead click (see openSignUp). Hidden when
+            this server has said sign-up is closed; an unknown server keeps the link. */}
+        {signupClosed ? (
+          <p style={{ margin: '16px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
+            {SIGNIN_SIGNUP_CLOSED}
+          </p>
+        ) : (
+          <p style={{ margin: '16px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
+            No account yet?{' '}
+            <button type="button" className="signin-link" onClick={openSignUp} style={linkButton}>
+              {isDefaultServer ? 'See what a Pixel Office is and sign up' : `Open ${host}`}
+            </button>
+          </p>
+        )}
         {footer && <div style={{ marginTop: 16 }}>{footer}</div>}
       </form>
     </div>
+  )
+}
+
+/**
+ * Official four-colour Google "G" from Google's product logo
+ * (fonts.gstatic.com/s/i/productlogos/googleg/v6/24px.svg). Paths and
+ * colours are copied, not redrawn. Decorative.
+ */
+function GoogleMark(): React.JSX.Element {
+  return (
+    <svg className="signin-social-mark" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+      <path fill="none" d="M1 1h22v22H1z" />
+    </svg>
+  )
+}
+
+/** Official GitHub Octocat mark (octicon-mark-github). Left as GitHub ships it. */
+function GitHubMark(): React.JSX.Element {
+  return (
+    <svg className="signin-social-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+      <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+    </svg>
   )
 }
 

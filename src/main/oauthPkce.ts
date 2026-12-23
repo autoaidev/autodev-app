@@ -21,6 +21,7 @@
  * This module is pure (no Electron) so the contract can be tested on its own.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { isSocialVia, type SocialVia } from '../shared/authProviders'
 import { isSecureBaseUrl, safeWsUrl } from './officeSanitize'
 
 export const DESKTOP_CLIENT_ID = 'autodev-desktop'
@@ -91,6 +92,19 @@ export function loopbackRedirect(port: number): string {
   return uri
 }
 
+/**
+ * A URL the system browser may open for sign-in. https, or http only when the
+ * host is exactly 127.0.0.1 (not localhost, not ::1). No userinfo. Social
+ * sign-in opens `{origin}/auth/google|github/redirect` and has to pass this too.
+ */
+export function isBrowserSignInUrl(url: string): boolean {
+  let u: URL
+  try { u = new URL(url) } catch { return false }
+  if (u.username || u.password) return false
+  if (u.protocol === 'https:') return true
+  return u.protocol === 'http:' && u.hostname === '127.0.0.1'
+}
+
 /** Origin of a server URL the user typed. https, or http only on loopback. */
 export function issuerOrigin(input: string): string | null {
   const raw = String(input ?? '').trim()
@@ -135,6 +149,41 @@ export function buildAuthorizeUrl(opts: {
     device_name: sanitizeDeviceName(opts.deviceName)
   })
   return `${origin}/oauth/authorize?${q.toString()}`
+}
+
+/**
+ * Pixel Office SafeNext cap. The social hop sends the browser back to
+ * `/oauth/authorize?...` (pathname + search, not an absolute URL). Longer than
+ * this and the server refuses the redirect.
+ */
+export const SOCIAL_NEXT_MAX_BYTES = 8192
+
+/**
+ * Same PKCE authorize URL, opened as a social sign-in.
+ * `GET {origin}/auth/{google|github}/redirect?next=<pathname+search>`.
+ * After the provider, the server redirects to that relative path — the existing
+ * connect screen — and the loopback still receives the code.
+ *
+ * `via` is an allow-list. It is checked before it is placed in the path.
+ */
+export function buildSocialRedirectUrl(authorizeUrl: string, via: SocialVia): string {
+  if (!isSocialVia(via)) throw new Error('That sign-in provider is not available.')
+  let u: URL
+  try { u = new URL(authorizeUrl) } catch { throw new Error('The sign-in link could not be built.') }
+  if (u.username || u.password) throw new Error('Server URL must use https:// (http is only allowed for localhost).')
+  const origin = issuerOrigin(u.origin)
+  if (!origin || origin !== u.origin) throw new Error('Server URL must use https:// (http is only allowed for localhost).')
+  if (u.pathname !== '/oauth/authorize') throw new Error('The sign-in link could not be built.')
+  // Relative path only. SafeNext will not follow an absolute URL, and we will
+  // not hand it one. Hash is not part of the authorize contract.
+  const next = `${u.pathname}${u.search}`
+  if (!next.startsWith('/oauth/authorize') || next.startsWith('//')) {
+    throw new Error('The sign-in link could not be built.')
+  }
+  if (Buffer.byteLength(next) > SOCIAL_NEXT_MAX_BYTES) {
+    throw new Error('The sign-in link is too long for this server.')
+  }
+  return `${origin}/auth/${via}/redirect?next=${encodeURIComponent(next)}`
 }
 
 /** Token-endpoint body. No client_secret. JSON or form — the caller picks the encoding. */
@@ -290,19 +339,19 @@ export function oauthErrorMessage(error: unknown, description?: unknown): string
   const code = typeof error === 'string' ? error : ''
   const known: Record<string, string> = {
     access_denied: 'You cancelled the connection.',
-    invalid_grant: 'That sign-in code was rejected or already used. Try Connect again.',
+    invalid_grant: 'That sign-in code was rejected or already used. Try again.',
     invalid_client: 'This app is not registered for one-click connect.',
     invalid_request: 'The server rejected the sign-in request.',
     unauthorized_client: 'This app is not allowed to connect.',
     unsupported_grant_type: 'This server does not accept the authorization-code grant.',
     invalid_scope: 'This server does not offer that connection.',
     server_error: 'The server could not finish sign-in. Try again.',
-    temporarily_unavailable: 'The server is busy. Try Connect again.'
+    temporarily_unavailable: 'The server is busy. Try again.'
   }
   if (known[code]) return known[code]
   const desc = typeof description === 'string' ? description.replace(/\s+/g, ' ').trim().slice(0, 180) : ''
   if (desc && !/pat_|agt_|msk_|bearer/i.test(desc)) return desc
-  return 'Sign-in failed. Try Connect again.'
+  return 'Sign-in failed. Try again.'
 }
 
 /** Headers for an office admin call. A personal token is Bearer-only: no cookie, no CSRF. */

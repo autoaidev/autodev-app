@@ -106,7 +106,7 @@ type Api = {
   officeStatus: () => Promise<{ connected: boolean; base?: string; email?: string; notice?: string }>
   officeAutoConnect: () => Promise<boolean>
   officeLogin: (base: string, email: string, password: string) => Promise<{ ok?: boolean; error?: string }>
-  officeOAuth?: (base: string) => Promise<{ ok?: boolean; error?: string; notice?: string }>
+  officeOAuth?: (base: string, via?: 'google' | 'github') => Promise<{ ok?: boolean; error?: string; notice?: string }>
   officeLogout: () => Promise<unknown>
   officeAgents: (fresh?: boolean) => Promise<Array<RawOfficeAgent & { avatarSprite?: number }>>
   officeSprites?: (indices: number[]) => Promise<Record<number, string>>
@@ -688,12 +688,13 @@ export async function connect(
   return { ok: true }
 }
 
-/** One-click browser sign-in (OAuth PKCE). On success the office session is a pat_ token. */
-export async function connectOAuth(base: string): Promise<{ ok: true; notice?: string } | { error: string }> {
+/** One-click browser sign-in (OAuth PKCE). On success the office session is a pat_ token.
+ *  `via` is Google or GitHub; omitted, the browser opens the office sign-in itself. */
+export async function connectOAuth(base: string, via?: 'google' | 'github'): Promise<{ ok: true; notice?: string } | { error: string }> {
   const oauth = api().officeOAuth
   if (!oauth) return { error: 'One-click connect is not available in this build.' }
   emit({ loading: true, listError: '', authError: '' })
-  const r = await oauth(base)
+  const r = via ? await oauth(base, via) : await oauth(base)
   if (r?.error) {
     emit({ loading: false, authError: r.error })
     return { error: r.error }

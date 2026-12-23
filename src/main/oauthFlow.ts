@@ -3,8 +3,11 @@
  * POST /oauth/token. No client secret. The browser opener is injected so tests
  * (and Electron) decide how the system browser is launched.
  */
+import { browserSignInRetry, isSocialVia, socialProviderUnavailable } from '../shared/authProviders'
+import { forgetAuthProviders } from './authProviders'
 import {
   buildAuthorizeUrl,
+  buildSocialRedirectUrl,
   codeChallengeS256,
   generateCodeVerifier,
   generateState,
@@ -32,10 +35,54 @@ export interface OAuthFlowOptions {
   openBrowser: (url: string) => void | Promise<void>
   fetchImpl?: typeof fetch
   timeoutMs?: number
+  /**
+   * Pixel Office social sign-in. Same state, verifier, and loopback as a normal
+   * connect; the browser opens `/auth/{via}/redirect?next=<authorize path>`
+   * instead of `/oauth/authorize`. Allow-list is `google` | `github`. Anything
+   * else is an error and the browser is not opened. Account scope only.
+   */
+  via?: unknown
 }
 
 let inflight = false
 let inflightCancel: (() => void) | null = null
+
+/**
+ * True only when the social start URL is a 404. A redirect to the provider
+ * (3xx, not followed), a page, or a probe that fails open all return false —
+ * the browser still opens. Cookies are not sent and the body is not kept.
+ */
+async function socialRedirectMissing(
+  url: string,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal
+): Promise<boolean> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 5_000)
+  if (typeof timer.unref === 'function') timer.unref()
+  const onAbort = (): void => ctrl.abort()
+  if (signal) {
+    if (signal.aborted) ctrl.abort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'manual',
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      signal: ctrl.signal
+    })
+    try { await res.body?.cancel() } catch { /* status is enough */ }
+    return res.status === 404
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
 
 export function oauthInFlight(): boolean {
   return inflight
@@ -55,6 +102,12 @@ export async function runDesktopOAuth(
   if (inflight) return { error: 'A browser sign-in is already open.' }
   const origin = issuerOrigin(opts.issuer)
   if (!origin) return { error: 'Server URL must use https:// (http is only allowed for localhost).' }
+  // Checked before the loopback exists, so a bad provider cannot hold the
+  // single-flight lock or leave a port open. Omitted `via` is the normal connect.
+  if (opts.via !== undefined && (opts.scope !== 'account' || !isSocialVia(opts.via))) {
+    return { error: 'That sign-in provider is not available.' }
+  }
+  const via = isSocialVia(opts.via) ? opts.via : undefined
   const deviceName = sanitizeDeviceName(opts.deviceName)
   const fetchImpl = opts.fetchImpl ?? fetch
   const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS
@@ -63,10 +116,14 @@ export async function runDesktopOAuth(
   let closeWait: (() => void) | null = null
   let cancelled = false
   const tokenAbort = new AbortController()
+  // The social-route probe has its own timer. Cancel must abort that too, or a
+  // click on Cancel still opens the browser when the probe returns.
+  let probeAbort: AbortController | null = null
   inflightCancel = () => {
     cancelled = true
     try { closeWait?.() } catch { /* not listening yet */ }
     tokenAbort.abort()
+    try { probeAbort?.abort() } catch { /* probe not started */ }
   }
   try {
     const verifier = generateCodeVerifier()
@@ -83,10 +140,33 @@ export async function runDesktopOAuth(
       scope: opts.scope,
       deviceName
     })
+    // Social sign-in is the same authorize URL, wrapped as `next`. The provider
+    // sends the user back to it, so state, challenge, and the loopback redirect
+    // do not change.
+    let openUrl = authorizeUrl
+    if (via) {
+      try { openUrl = buildSocialRedirectUrl(authorizeUrl, via) }
+      catch (e) { return { error: String((e as Error)?.message ?? e) } }
+      // A cached "Google is on" answer can outlive the server turning it off.
+      // The redirect is then a 404. Say so here, and do not open the browser
+      // or leave the loopback waiting. Any other result (including a redirect
+      // to the provider, or a probe that could not be completed) still opens.
+      // Cancel aborts this probe and wins over the 404 message.
+      probeAbort = new AbortController()
+      const missing = await socialRedirectMissing(openUrl, fetchImpl, probeAbort.signal)
+      probeAbort = null
+      if (cancelled) return { error: 'The browser sign-in was cancelled.' }
+      if (missing) {
+        forgetAuthProviders(origin)
+        return { error: socialProviderUnavailable(via) }
+      }
+    }
+    if (cancelled) return { error: 'The browser sign-in was cancelled.' }
+    const retry = browserSignInRetry(via, opts.scope)
     // Don't block the loopback timer on shell.openExternal. A hung opener used to
     // hold the single-flight lock until it returned.
     const opening = Promise.resolve()
-      .then(() => opts.openBrowser(authorizeUrl))
+      .then(() => opts.openBrowser(openUrl))
       .then(() => '')
       .catch(() => 'Could not open the browser for sign-in.')
     const winner = await Promise.race([
@@ -101,7 +181,7 @@ export async function runDesktopOAuth(
     }
     closeWait = null
     if (cancelled || cb.error === 'cancelled') return { error: 'The browser sign-in was cancelled.' }
-    if (cb.error === 'timeout') return { error: 'The browser sign-in timed out. Try Connect again.' }
+    if (cb.error === 'timeout') return { error: `The browser sign-in timed out. ${retry}` }
     if (cb.error) return { error: oauthErrorMessage(cb.error, cb.errorDescription) }
     if (!cb.code) return { error: 'The browser did not return a sign-in code.' }
 
@@ -134,7 +214,7 @@ export async function runDesktopOAuth(
       const name = (e as { name?: string })?.name
       if (cancelled) return { error: 'The browser sign-in was cancelled.' }
       if (name === 'TimeoutError' || name === 'AbortError') {
-        return { error: 'The server did not finish sign-in. Try Connect again.' }
+        return { error: `The server did not finish sign-in. ${retry}` }
       }
       return { error: 'Could not reach the server to finish sign-in.' }
     } finally {
