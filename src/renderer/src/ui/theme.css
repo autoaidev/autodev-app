@@ -619,7 +619,11 @@
  * caret and their own border show the focus); rows that draw their own keyboard
  * focus are excluded. */
 :is(button, a[href], select, summary, [role="button"], [role="tab"], [role="switch"], [role="radio"], [role="checkbox"], [role="separator"]):focus-visible:not(.ad-menuitem, .ad-at-row, .ad-at-resize) {
-  outline: 2px solid var(--accent) !important;
+  /* The colour comes from --focus-ring so a skin can keep its own: Modern's accent
+   * is monochrome (it would be a black ring on a black button), so it sets a blue
+   * one in skins/modern.css. It still has to be !important here, or an inline
+   * `outline: none` resets the colour to the text colour. */
+  outline: 2px solid var(--focus-ring, var(--accent)) !important;
   outline-offset: 2px !important;
 }
 

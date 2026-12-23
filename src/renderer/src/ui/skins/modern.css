@@ -257,7 +257,8 @@
 
 /* The focus ring is the one place a monochrome accent would vanish on a light
  * button, so it keeps a visible blue in both palettes. */
-:root[data-skin='modern'] :focus-visible { outline-color: #5b8dff; }
+:root[data-skin='modern'] { --focus-ring: #5b8dff; }
+:root[data-skin='modern'] :focus-visible { outline-color: var(--focus-ring); }
 
 /* ---- agent chat (ChatTab): soft bubbles, no avatars, a pill composer ---- */
 :root[data-skin='modern'] .dv-chat { background: var(--surface-stage); }
