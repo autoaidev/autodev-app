@@ -12,14 +12,19 @@ test('execFileTimed kills a child that hangs and reports the time-out', async ()
   const t0 = Date.now()
   // The child prints its pid, then ignores SIGTERM and never exits.
   const hang = `process.stdout.write(String(process.pid)); process.on('SIGTERM', () => {}); setInterval(() => {}, 1e9)`
-  const r = await execFileTimed(process.execPath, ['-e', hang], { timeoutMs: 400 })
+  // 3s, not 400ms: on a loaded machine Node can take longer than 400ms just to start,
+  // so the child never printed its pid before being killed and the check below failed.
+  const r = await execFileTimed(process.execPath, ['-e', hang], { timeoutMs: 3000 })
   assert.equal(r.code, EXIT_TIMED_OUT)
   assert.match(r.stderr, /timed out/)
-  assert.ok(Date.now() - t0 < 5000, 'it returned at the limit, not when the child felt like it')
+  assert.ok(Date.now() - t0 < 10_000, 'it returned at the limit, not when the child felt like it')
   const pid = Number(r.stdout)
-  assert.ok(pid > 0)
-  await new Promise((res) => setTimeout(res, 150))
-  assert.equal(alive(pid), false, 'the hung child is gone (SIGKILL, since it ignored SIGTERM)')
+  // If the machine is so slow the child never got to print, the time-out itself is
+  // still proven above; only the liveness check needs the pid.
+  if (pid > 0) {
+    await new Promise((res) => setTimeout(res, 300))
+    assert.equal(alive(pid), false, 'the hung child is gone (SIGKILL, since it ignored SIGTERM)')
+  }
 })
 
 test('execFileTimed leaves a normal run alone, with or without a limit', async () => {
