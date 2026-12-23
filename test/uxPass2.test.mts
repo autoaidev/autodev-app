@@ -6,7 +6,7 @@ import { nextToast, toastDuration, ToastController, type ToastState } from '../s
 import { collectRestartRefusals, refusalSummary, restartRefusalSummary } from '../src/renderer/src/services/restartNotices.ts'
 import { officeLinkWording } from '../src/renderer/src/services/officeLinkWording.ts'
 import { runnerBadge, vendorBadge, signInFamilies } from '../src/renderer/src/lib/providerStatus.ts'
-import { attentionSummary, describeExit, rowMeta, stateLabelForAgent, type AgentState } from '../src/renderer/src/services/model.ts'
+import { attentionSummary, describeExit, rowMeta, runsElsewhere, stateLabelForAgent, type AgentState } from '../src/renderer/src/services/model.ts'
 import { countLabel, type SessionMeta } from '../src/renderer/src/components/sessions/types.ts'
 import { importBundled } from './_bundle.mts'
 
@@ -201,13 +201,20 @@ test('an agent paused for sign-in outranks the file check (an expired login keep
     { activity: 'needs-auth', provider: 'opencode', authProvider: 'grok' },
     { activity: 'working', provider: 'copilot-cli' },
     { activity: 'needs-auth' }
-  ], vendorOf)
+  ], vendorOf, () => false)
   assert.deepEqual([...fams].sort(), ['claude', 'grok'])
   const found = [{ id: 'claude-tui', installed: true, auth: 'signed-in' }, { id: 'claude-cli', installed: true, auth: 'signed-in' }]
   assert.deepEqual(vendorBadge(found, fams.has('claude')), { tone: 'warn', label: 'Needs sign-in' })
   assert.deepEqual(runnerBadge(found[1], true), { tone: 'warn', label: 'Needs sign-in' })
   assert.deepEqual(runnerBadge({ id: 'claude-sdk', installed: false, auth: 'unknown' }, true), { tone: 'muted', label: 'Not installed' }, 'a runner that is not there is still not there')
   assert.deepEqual(vendorBadge(found, fams.has('copilot')), { tone: 'ok', label: 'Login found' })
+  // …but not an agent that runs on ANOTHER computer: its sign-in is fixed there
+  const away = { activity: 'needs-auth', provider: 'claude-cli', online: true, localLoop: false, runsOn: 'elsewhere' as const }
+  const here = { activity: 'needs-auth', provider: 'grok-cli', online: true, localLoop: true, runsOn: 'here' as const }
+  const unseen = { activity: 'needs-auth', provider: 'opencode', online: true, localLoop: false } // no host report: can't tell, so it counts
+  assert.equal(runsElsewhere(away), true)
+  assert.deepEqual([...signInFamilies([away, here, unseen], vendorOf, runsElsewhere)].sort(), ['grok', 'opencode'])
+  assert.deepEqual(vendorBadge(found, signInFamilies([away], vendorOf, runsElsewhere).has('claude')), { tone: 'ok', label: 'Login found' })
   // even when the CLI could not be asked at all
   assert.deepEqual(vendorBadge([], true), { tone: 'warn', label: 'Needs sign-in' })
 })

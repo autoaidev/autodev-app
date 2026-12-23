@@ -56,14 +56,21 @@ export function vendorBadge(runners: readonly RunnerReport[], agentAsksSignIn = 
   return { tone: 'muted', label: 'Installed' }
 }
 
-/** The vendors ('claude', 'grok', …) that have an agent paused for sign-in on this computer. */
-export function signInFamilies(
-  agents: readonly { activity?: string; authProvider?: string; provider?: string }[],
-  vendorOf: (provider: string) => string
+/**
+ * The vendors ('claude', 'grok', …) that have an agent paused for sign-in ON THIS
+ * COMPUTER. `runsElsewhere` (services/model) leaves out a character the office places
+ * on another computer: its own banner says "sign in on the computer that runs it",
+ * and it must not turn this computer's "Login found" into "Needs sign-in" with a
+ * command to run here.
+ */
+export function signInFamilies<A extends { activity?: string; authProvider?: string; provider?: string }>(
+  agents: readonly A[],
+  vendorOf: (provider: string) => string,
+  runsElsewhere: (a: A) => boolean
 ): Set<string> {
   const out = new Set<string>()
   for (const a of agents) {
-    if (a.activity !== 'needs-auth') continue
+    if (a.activity !== 'needs-auth' || runsElsewhere(a)) continue
     const p = a.authProvider || a.provider
     if (p) out.add(vendorOf(p))
   }

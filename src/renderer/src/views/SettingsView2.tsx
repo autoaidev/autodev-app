@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Pill, StatusPill, StatusDot, InfoTip, Icon, IconButton, AdvancedSection } from '@renderer/ui'
 import { runnerBadge, vendorBadge, signInFamilies } from '@renderer/lib/providerStatus'
+import { runsElsewhere } from '@renderer/services/model'
 import {
   PROVIDER_GROUPS,
   ALL_PROVIDER_IDS,
@@ -114,7 +115,7 @@ const PROVIDER_HINTS: Record<string, string> = {
   'grok-tui':
     'xAI Grok via its interactive TUI. Same `grok login` sign-in as the CLI variant.',
   'grok-acp':
-    'xAI Grok driven through its persistent ACP session — one warm session kept alive across turns. Same `grok` sign-in as the other variants.'
+    'xAI Grok driven through its persistent ACP session — one warm session kept alive across turns. Same `grok login` sign-in as the other variants.'
 }
 const providerHint = (id: string): string =>
   PROVIDER_HINTS[id] ??
@@ -417,7 +418,9 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // loops found in /proc emit no change event) and kept saying "no agents".
   const fleet = useAgents()
   // Vendors with an agent on this computer that is paused for sign-in right now.
-  const familiesNeedingSignIn = useMemo(() => signInFamilies(fleet, vendorOf), [fleet])
+  // Not the ones that run on ANOTHER computer: their sign-in is fixed there, and
+  // says nothing about the logins on this one.
+  const familiesNeedingSignIn = useMemo(() => signInFamilies(fleet, vendorOf, runsElsewhere), [fleet])
   // Office team leaders first (same order as the Fleet + Agents lists).
   const agents = useMemo<AgentLite[]>(() => leaderFirst(fleet, isLeaderRow).map((a) => ({ path: a.path, name: a.name, isLeader: a.isLeader })), [fleet])
 
