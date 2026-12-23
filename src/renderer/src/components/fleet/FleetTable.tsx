@@ -47,7 +47,9 @@ function gridFor(showCheck: boolean, showModel: boolean, showElapsed: boolean): 
   // so the row actions (Start · Restart · Add task) never run off the right edge.
   // STATE fits the longest sentence-case status pill ("Needs you").
   cols.push('clamp(140px, 13vw, 180px)', 'clamp(72px, 8vw, 112px)', '104px')
-  if (showModel) cols.push('clamp(96px, 9.5vw, 132px)')
+  // MODEL: "Provider default (Opus 4.8)" is the commonest value and was cut to
+  // "Provider default (…" at every width while CURRENT TASK had room to spare.
+  if (showModel) cols.push('clamp(96px, 15vw, 208px)')
   // TASKS fits the bar + a four-digit pair ("1011/1011"): at 84px it ran into ELAPSED.
   cols.push('minmax(0,1fr)', '112px')
   if (showElapsed) cols.push('72px')

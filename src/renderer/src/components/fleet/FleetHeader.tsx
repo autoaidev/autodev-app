@@ -152,8 +152,11 @@ export function FleetHeader({
         </span>
         <span aria-hidden style={{ width: 1, alignSelf: 'stretch', background: 'var(--bd-2)' }} />
         <HeaderStat icon="office" value={offices} label={offices === 1 ? 'office' : 'offices'} />
-        <HeaderStat icon="clock" value={openTasks} label="open" />
-        <HeaderStat icon="check" value={closedToday} label="closed today" tone="good" />
+        {/* The noun is part of the label: "4 open · 3 closed today" did not say what. */}
+        <HeaderStat icon="clock" value={openTasks} label={openTasks === 1 ? 'open task' : 'open tasks'} />
+        {/* Not "today": the figure is every ticked task in the agents' task lists
+            (FleetView has no dated source), so the label must not promise a day. */}
+        <HeaderStat icon="check" value={closedToday} label={closedToday === 1 ? 'task done' : 'tasks done'} tone="good" />
       </div>
 
       {/* No agents at all → no fleet-wide verbs (the empty state below offers the
@@ -178,7 +181,8 @@ export function FleetHeader({
                 : undefined
           }
         >
-          {busyAction === 'start' ? 'Starting…' : idleCount ? `Start all idle (${idleCount})` : 'Start all idle'}
+          {/* "Start all", as on the Agents rail: the rows it starts read "Stopped", not idle. */}
+          {busyAction === 'start' ? 'Starting…' : idleCount ? `Start all (${idleCount})` : agentCount > 0 && idleCount === 0 ? 'All running' : 'Start all'}
         </Button>
         <Button
           variant="ghost"

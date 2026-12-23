@@ -296,7 +296,7 @@ export function ThroughputTile({ bars, closed }: ThroughputTileProps): React.JSX
             color: 'var(--tx-dim)'
           }}
         >
-          closed today
+          {closed === 1 ? 'task done' : 'tasks done'}
         </span>
       </div>
     </div>
