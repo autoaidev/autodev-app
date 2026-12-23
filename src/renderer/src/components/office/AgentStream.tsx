@@ -266,7 +266,10 @@ export function AgentStream({
             <span
               style={{
                 flex: 'none',
-                width: 38,
+                // A 12-hour clock ("08:08 AM") is wider than "08:08": let the gutter
+                // grow instead of wrapping the time over two lines.
+                minWidth: 38,
+                whiteSpace: 'nowrap',
                 fontFamily: 'var(--font-mono)',
                 fontSize: 'var(--fs-section)',
                 color: 'var(--tx-gutter)'

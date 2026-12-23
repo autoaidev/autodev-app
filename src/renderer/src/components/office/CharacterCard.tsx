@@ -238,7 +238,7 @@ function CharacterCardView({
     : !connected
     ? 'not connected'
     : needsAuth
-      ? `sign in to ${providerAuthFor(authProvider || agent.provider || 'claude').label} to resume`
+      ? `Sign in to ${providerAuthFor(authProvider || agent.provider || 'claude').label} to resume`
       : tick === 'needs-you'
         ? (agent.status || 'asked you a question')
         : (agent.status || 'idle')
@@ -318,6 +318,13 @@ function CharacterCardView({
       </div>
     )
   )
+
+  // A line that tells the user something the pill does not (what it is doing, what
+  // it needs, what it waits for) keeps its own full-width row in the compact density
+  // too. Squeezed between the provider and the pill it read "sign in t…" / "Dr…",
+  // which hid the one instruction on the card. "idle" / "not connected" only repeat
+  // the pill, so those stay inline (office.css).
+  const keyLine = working || needsYou || waiting
 
   return (
     <div
@@ -453,7 +460,7 @@ function CharacterCardView({
             {modelLabel}
           </span>
         )}
-        {activity && <div className="ad-cc-act-inline">{activity}</div>}
+        {activity && <div className={`ad-cc-act-inline${keyLine ? ' is-key' : ''}`}>{activity}</div>}
         <StatusPill
           variant={status.variant}
           label={status.label}
@@ -471,7 +478,7 @@ function CharacterCardView({
           green — visually distinct from the calm grey idle line, and never just a
           recolor. When not working, the calm status line (idle / needs-you / raw
           office status). Offline shows only "not connected" (Basic drops it). */}
-      {activity && <div className="ad-cc-act-row" style={{ minWidth: 0 }}>{activity}</div>}
+      {activity && <div className={`ad-cc-act-row${keyLine ? ' is-key' : ''}`} style={{ minWidth: 0 }}>{activity}</div>}
 
       {/* GROK SIGN-IN hint (item 2) — a provider-aware 🔑 affordance for a grok
           character whose loop paused for re-auth. Opens the interactive sign-in

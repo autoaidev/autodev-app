@@ -43,6 +43,12 @@
   .ad-cc-act-row { display: none; }
   .ad-cc-act-inline { display: block; flex: 1 1 0; min-width: 48px; overflow: hidden; }
   .ad-cc-act-inline > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* …except a line that says more than the pill (working on X, sign in to Y, waiting
+     for Z): it keeps its own row, or it is cut to "sign in t…". */
+  .ad-cc-act-row.is-key { display: block; }
+  .ad-cc-act-inline.is-key { display: none; }
+  /* Offline: the pill already says so; "not co…" beside it was only a cut-off echo. */
+  .ad-cc.is-offline .ad-cc-act-inline { display: none; }
 }
 
 /* Office rail card: in the compact density the "not managed here" hint shares the
