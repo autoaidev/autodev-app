@@ -295,7 +295,7 @@ function CharacterCardView({
     // last active, or nothing at all.
     (connected || advanced || waiting) && !(subtitle === 'idle' && !idleAgo) && (
       <div
-        title={waiting ? waitingDetail : undefined}
+        title={waiting ? waitingDetail : subtitle === 'idle' && idleAgo ? `Last active ${idleAgo}` : undefined}
         style={{
           fontSize: 'var(--fs-desc)',
           // Waiting-on-you → amber; online-but-quiet → calm grey (idle); offline
@@ -312,7 +312,10 @@ function CharacterCardView({
           textOverflow: 'ellipsis'
         }}
       >
-        {subtitle === 'idle' && idleAgo ? `last active ${idleAgo}` : subtitle}
+        {/* "last active" is dropped where the line shares the meta row (office.css):
+            the slot there is about 48px and cut it to "last ac…". "4m ago" beside an
+            Idle pill says the same. */}
+        {subtitle === 'idle' && idleAgo ? <><span className="ad-cc-ago-long">last active </span>{idleAgo}</> : subtitle}
       </div>
     )
   )
@@ -458,7 +461,7 @@ function CharacterCardView({
             {modelLabel}
           </span>
         )}
-        {activity && <div className={`ad-cc-act-inline${keyLine ? ' is-key' : ''}`}>{activity}</div>}
+        {activity && <div className={`ad-cc-act-inline${keyLine ? ' is-key' : ''}${subtitle === 'idle' && idleAgo ? ' is-ago' : ''}`}>{activity}</div>}
         <StatusPill
           variant={status.variant}
           label={status.label}
