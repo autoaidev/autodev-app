@@ -8,8 +8,12 @@
  * first screen. The two causes get their own words here, and every surface (the
  * header note, the Setup row, the Chat tab) reads them from this one place.
  *
- *   signed out  — no session and no error: the user has not signed in (or signed out).
- *   ended       — the session was there and stopped working (expired / refused).
+ *   signed out  — the user has not signed in (or signed out). A sign-in ATTEMPT that
+ *                 failed (wrong password, cancelled browser sign-in) is still this:
+ *                 nothing ended, so nothing says "again".
+ *   ended       — a session that was signed in stopped working (expired / refused):
+ *                 the office store's `sessionEnded`, not its `authError`, which a
+ *                 failed attempt sets too.
  */
 export interface OfficeLinkWording {
   kind: 'signed-out' | 'ended'
@@ -26,8 +30,8 @@ export interface OfficeLinkWording {
   chatBody: string
 }
 
-export function officeLinkWording(conn: { connected: boolean; authError: string }): OfficeLinkWording {
-  const ended = conn.authError !== ''
+export function officeLinkWording(conn: { sessionEnded: boolean }): OfficeLinkWording {
+  const ended = conn.sessionEnded === true
   if (!ended) {
     return {
       kind: 'signed-out',

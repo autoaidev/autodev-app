@@ -176,6 +176,13 @@ export interface OfficeConnection {
   loading: boolean // initial load / manual refresh in flight (NOT background polls)
   listError: string // soft keep-alive notice
   authError: string // hard expiry — only set when NO live terms exist
+  /**
+   * A session that WAS signed in stopped working (expired / refused), and nothing has
+   * replaced it yet. `authError` cannot say this: a failed sign-in ATTEMPT (wrong
+   * password, cancelled browser sign-in) and a sign-out that left a note set it too.
+   * Cleared by a successful sign-in or an explicit sign-out.
+   */
+  sessionEnded: boolean
   /** Keychain could not seal the personal token — reconnect next launch. */
   sessionNotice: string
 }
@@ -216,6 +223,7 @@ let state: OfficeState = {
   loading: false,
   listError: '',
   authError: '',
+  sessionEnded: false,
   sessionNotice: '',
   agents: [],
   offices: [],
@@ -491,7 +499,7 @@ async function handleAuthError(): Promise<void> {
     emit({ listError: SOFT_RECONNECT })
     return
   }
-  emit({ connected: false, loaded: false, authError: EXPIRED })
+  emit({ connected: false, loaded: false, authError: EXPIRED, sessionEnded: true })
 }
 
 /** Background poll (guarded, silent). */
@@ -545,7 +553,7 @@ async function trySilentRefresh(): Promise<void> {
   if (!state.authError) return
   try {
     if (await api().officeAutoConnect()) {
-      emit({ connected: true, authError: '' })
+      emit({ connected: true, authError: '', sessionEnded: false })
       await loadAgents()
     }
   } catch {
@@ -674,7 +682,7 @@ export async function connect(
     emit({ loading: false, authError: r.error })
     return { error: r.error }
   }
-  emit({ connected: true, base, email, authError: '', sessionNotice: '' })
+  emit({ connected: true, base, email, authError: '', sessionEnded: false, sessionNotice: '' })
   resolved = true
   await loadAgents()
   return { ok: true }
@@ -692,7 +700,7 @@ export async function connectOAuth(base: string): Promise<{ ok: true; notice?: s
   }
   const notice = typeof r?.notice === 'string' ? r.notice : ''
   const st = await api().officeStatus().catch(() => ({ base, email: '' as string | undefined, notice }))
-  emit({ connected: true, base: st.base || base, email: st.email || '', authError: '', sessionNotice: st.notice || notice })
+  emit({ connected: true, base: st.base || base, email: st.email || '', authError: '', sessionEnded: false, sessionNotice: st.notice || notice })
   resolved = true
   await loadAgents()
   return notice || st.notice ? { ok: true, notice: st.notice || notice } : { ok: true }
@@ -726,7 +734,7 @@ export async function disconnect(): Promise<void> {
   // server with the same office slug must not inherit the old cursor).
   for (const r of rooms.values()) if (r.timer) clearTimeout(r.timer)
   rooms.clear()
-  emit({ connected: false, agents: [], offices: [], officeMeta: [], loaded: false, listError: '', authError: err, sessionNotice: '' })
+  emit({ connected: false, agents: [], offices: [], officeMeta: [], loaded: false, listError: '', authError: err, sessionEnded: false, sessionNotice: '' })
 }
 
 /**
