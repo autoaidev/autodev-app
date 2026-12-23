@@ -287,7 +287,9 @@ export function describeExit(code?: number | null): string {
     case EXIT_ROOT_BUSY:
       return 'already running elsewhere'
     default:
-      return `stopped (code ${code})`
+      // "stopped (code 1)" read as a calm stop; the activity line then said
+      // "Agent stopped — stopped (code 1)". It failed — say so, and keep the code for support.
+      return `failed (exit code ${code})`
   }
 }
 
@@ -368,7 +370,9 @@ export function rowMeta(a: AgentState, modelLabel?: string, advanced = true): { 
   }
   if (a.activity === 'stalled') return { text: a.error || 'stalled · no output', tone: 'amber', mono: false }
   if (a.activity === 'crashed') {
-    const retry = a.tasks.total > 0 ? ' · retry 2/2' : ''
+    // (A fixed " · retry 2/2" used to follow: no retry count reaches the app, so
+    // the figure was invented.)
+    const retry = ''
     // Plain-language reason (never the raw exit code) so the row can't read
     // "TIMED OUT" while the code says something else (R8).
     const reason = describeExit(a.exitCode) || a.error || 'timed out'
@@ -478,8 +482,10 @@ export function attentionSummary(a: AgentState): string | null {
     case 'crashed': {
       const interrupted = a.exitCode === 130 || a.exitCode === 143
       const base = interrupted ? `${who} was interrupted` : `${who} ${describeExit(a.exitCode) || 'stopped unexpectedly'}`
-      const retry = a.tasks.total > 0 ? ' — retries exhausted (2/2)' : ''
-      return base + retry + '.'
+      // What to do next, in the sentence. The old tail, "— retries exhausted (2/2)",
+      // was a fixed string (no retry count reaches the app) next to three buttons.
+      const next = a.running ? 'Retry restarts it.' : 'It is not running now — Retry starts it again.'
+      return `${base}. ${next}`
     }
     case 'stopped':
       return isRootBusyStop(a)
