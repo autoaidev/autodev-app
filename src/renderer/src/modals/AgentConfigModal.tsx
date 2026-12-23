@@ -233,13 +233,12 @@ function AgentConfigModal(props: {
     setBusy(true); setStatus('')
     const ok = await persist()
     if (!ok) { setBusy(false); return }
-    try {
-      await actions.restart(agentPath)
-      setStatus('Saved — restarting to apply the new model.')
-    } catch (e) {
-      setStatus(`Saved, but restart failed: ${(e as Error)?.message ?? 'unknown error'}`)
-    }
+    // actions.restart returns a refusal string (runs elsewhere, move, own session),
+    // and rejects if agent:start itself throws. Show both.
+    let err: string | void
+    try { err = await actions.restart(agentPath) } catch (e) { err = String((e as Error)?.message ?? e) }
     setBusy(false)
+    setStatus(err ? `Saved, but not restarted: ${err}` : 'Saved — restarting to apply the new model.')
   }, [persist, agentPath])
 
   // Pick the folder the new single agent lives in ('new' mode only).

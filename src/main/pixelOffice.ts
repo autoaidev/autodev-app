@@ -677,13 +677,15 @@ function spriteIndexOf(avatarIndex: unknown): number | undefined {
 
 /**
  * Pixel Office answers `GET /api/auth/me` with `{ success: true, data: { user: null } }`
- * for a missing, garbage, or revoked personal token. `success` alone is not a sign-in.
+ * (and sometimes `{ success: true, user: null }`) for a missing, garbage, or revoked
+ * session. `success` alone is not a sign-in. A user object under `data` wins; when
+ * `data` is absent, a top-level `user` counts.
  */
 export function authMeHasUser(body: unknown): boolean {
   if (!body || typeof body !== 'object') return false
-  const data = (body as { data?: unknown }).data
-  if (!data || typeof data !== 'object') return false
-  return (data as { user?: unknown }).user != null
+  const rec = body as { data?: unknown; user?: unknown }
+  if (rec.data && typeof rec.data === 'object') return (rec.data as { user?: unknown }).user != null
+  return rec.user != null
 }
 
 /**
@@ -1059,7 +1061,8 @@ export class PixelOfficeClient {
       this.jar.store(r) // capture any session/remember cookie rotated by /me
       const j = (await r.json().catch(() => ({}))) as { success?: boolean }
       if (ep !== this._epoch) return false
-      this._authed = !!(r.ok && j.success)
+      // A dead remember_web cookie is `{ success: true }` with no user, same as reauth.
+      this._authed = !!(r.ok && j.success === true && authMeHasUser(j))
       if (this._authed) this.saveToken() // refresh rotated cookies
       dbg('autoConnect', this._authed ? 'ok' : `failed (${r.status})`, this._email)
       return this._authed
@@ -1394,8 +1397,16 @@ export class PixelOfficeClient {
       }
       this.jar.store(r)
       const j = body.value as { success?: boolean }
-      const ok = !!(r.ok && j.success)
+      // Same rule as a personal token: `{ success: true }` with no user is a dead
+      // session (what Pixel Office sends for a revoked remember_web cookie). It
+      // must not count as signed back in. The cookie file stays so autoConnect
+      // can try /me again; only the in-memory sign-in is dropped.
+      const ok = !!(r.ok && j.success === true && authMeHasUser(j))
       if (ok) { this._authed = true; this.saveToken(); return true }
+      if (r.ok && j.success === true && !authMeHasUser(j)) {
+        if (ep === this._epoch) this._authed = false
+        return false
+      }
       if (r.status === 401 || r.status === 403 || r.ok) return false
       throw new Error(AUTH_RETRY_MSG)
     } catch (e) {
@@ -1576,7 +1587,12 @@ export class PixelOfficeClient {
       throw new Error(SIGNED_OUT_MID_SEND)
     }
     if (r.status === 401 || r.status === 419) {
-      if (ep === this._epoch) { this._authed = false; this._pat = '' }
+      // The retry's epoch is the one captured when that retry was sent. A switch
+      // while the retry was in flight must not be reported as "this session
+      // expired" — that sentence makes the UI drop the sign-in that replaced it.
+      if (ep !== this._epoch) throw new Error(SIGNED_OUT_MID_SEND)
+      this._authed = false
+      this._pat = ''
       throw new Error('Session expired — reconnect.')
     }
     return r
