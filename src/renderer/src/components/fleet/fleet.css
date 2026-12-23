@@ -79,3 +79,10 @@
 .fleet-verbbtn:hover {
   background: var(--bg-selected);
 }
+
+/* MODEL cell: "Opus 4.8 · default". Up to ~1180px wide the column is about 100px,
+   which cut it to "Opus 4.8 · de…" — there the name alone is shown (the tooltip
+   keeps the full text). */
+@media (max-width: 1180px) {
+  .fleet-model-default { display: none; }
+}

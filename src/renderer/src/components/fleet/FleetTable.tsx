@@ -16,7 +16,7 @@ import {
   tasksFraction,
   tasksLabel,
   washTone,
-  fleetModelLabel
+  fleetModelParts
 } from './fleet-helpers'
 import { agentStatus, needsUserAttention, isError, runsElsewhere } from '@renderer/services/model'
 
@@ -290,7 +290,8 @@ function ModelCell({
         cursor: 'pointer'
       }}
     >
-      {fleetModelLabel(effectiveModelDisplay(catalog, vendor, a.model || ''))}
+      {fleetModelParts(effectiveModelDisplay(catalog, vendor, a.model || '')).name}
+      {fleetModelParts(effectiveModelDisplay(catalog, vendor, a.model || '')).isDefault && <span className="fleet-model-default"> · default</span>}
     </button>
   )
 }

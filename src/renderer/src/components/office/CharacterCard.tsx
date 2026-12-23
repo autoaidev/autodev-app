@@ -291,7 +291,9 @@ function CharacterCardView({
       </span>
     </div>
   ) : (
-    (connected || advanced || waiting) && (
+    // "idle" beside an "Idle" pill only repeats it: an idle card shows when it was
+    // last active, or nothing at all.
+    (connected || advanced || waiting) && !(subtitle === 'idle' && !idleAgo) && (
       <div
         title={waiting ? waitingDetail : undefined}
         style={{
@@ -310,11 +312,7 @@ function CharacterCardView({
           textOverflow: 'ellipsis'
         }}
       >
-        {subtitle}
-        {idleAgo && (
-          // Dimmer + smaller than the idle label, so it reads as a quiet timestamp.
-          <span style={{ color: 'var(--tx-ghost)', fontSize: 'var(--fs-tiny)' }}> · {idleAgo}</span>
-        )}
+        {subtitle === 'idle' && idleAgo ? `last active ${idleAgo}` : subtitle}
       </div>
     )
   )

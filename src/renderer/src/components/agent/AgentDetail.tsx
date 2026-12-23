@@ -220,6 +220,9 @@ function AgentDetailView({
 
   const count = taskCount ?? { done: agent.tasks.done, total: agent.tasks.total }
   const attnSummary = attentionSummary(agent) // null unless attention (or a root-lock-busy stop)
+  // The attention banner already offers Retry (or the sign-in retry) for a stopped
+  // agent: a second, primary Start in the header was the same action twice.
+  const bannerActs = !!attnSummary && !agent.running && agent.activity !== 'provider-wait'
   // The office has it online and no loop runs here: it runs on another computer.
   const away = runsElsewhere(agent)
   // "I've signed in — retry" looks again before it starts anything (the shared path).
@@ -408,7 +411,7 @@ function AgentDetailView({
             <AgentLifecycleControls
               variant="button"
               hideRestart
-              hideStart={away}
+              hideStart={away || bannerActs}
               running={agent.running}
               name={agent.name}
               onStart={onStart}
@@ -521,7 +524,7 @@ function AgentDetailView({
                 variant="button"
                 running={agent.running}
                 name={agent.name}
-                hideStart={away}
+                hideStart={away || bannerActs}
                 hideRestart={away}
                 onStart={onStart}
                 onStop={onStop}

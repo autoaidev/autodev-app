@@ -207,7 +207,9 @@ export function ThroughputTile({ bars, closed }: ThroughputTileProps): React.JSX
 
   return (
     <div style={{ ...tileBase, flex: '1 1 224px', minWidth: 200 }}>
-      <SectionLabel>Throughput · 24h</SectionLabel>
+      {/* Not "Throughput · 24h": the bars are samples since the app opened and the
+          figure is every ticked task. */}
+      <SectionLabel>Tasks done</SectionLabel>
       <div
         style={{
           display: 'flex',
@@ -296,7 +298,7 @@ export function ThroughputTile({ bars, closed }: ThroughputTileProps): React.JSX
             color: 'var(--tx-dim)'
           }}
         >
-          {closed === 1 ? 'task done' : 'tasks done'}
+          in all
         </span>
       </div>
     </div>

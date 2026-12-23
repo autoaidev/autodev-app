@@ -299,9 +299,10 @@ export function describeExit(code?: number | null): string {
  * TIMED OUT — so the badge never disagrees with the exit reason shown elsewhere.
  */
 export function stateLabelForAgent(a: AgentState): string {
-  // A crashed run whose loop has exited (or was interrupted/terminated) really is
-  // stopped; one whose loop is still alive has failed and offers Retry.
-  if (a.activity === 'crashed' && (!a.running || a.exitCode === 130 || a.exitCode === 143))
+  // A run the user (or the system) interrupted or terminated really is stopped. Any
+  // other crashed run FAILED, whether or not its loop is still alive: the pill used
+  // to say "Stopped" over a banner and a rail row that said "failed (exit code 1)".
+  if (a.activity === 'crashed' && (a.exitCode === 130 || a.exitCode === 143))
     return STATE_LABEL.stopped
   if (a.activity === 'provider-wait') return waitingLabel(providerWaitOf(a))
   return STATE_LABEL[a.activity]

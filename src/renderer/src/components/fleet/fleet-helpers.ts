@@ -77,8 +77,14 @@ export function anyRunning(agents: AgentState[]): boolean {
  * rows was the part that got cut. Lead with the model; the column stays narrow.
  */
 export function fleetModelLabel(display: string): string {
+  const p = fleetModelParts(display)
+  return p.isDefault ? `${p.name} · default` : p.name
+}
+
+/** The same, in parts: a narrow window shows the name alone (fleet.css hides the suffix). */
+export function fleetModelParts(display: string): { name: string; isDefault: boolean } {
   const m = /^Provider default \((.+)\)$/.exec(display)
-  return m ? `${m[1]} · default` : display
+  return m ? { name: m[1], isDefault: true } : { name: display, isDefault: false }
 }
 
 /**
@@ -88,6 +94,6 @@ export function fleetModelLabel(display: string): string {
  * fix, so the reason only has to name it.
  */
 export function needsYouReason(a: Pick<AgentState, 'activity' | 'error' | 'authProvider' | 'provider'>): string {
-  if (a.activity === 'needs-auth') return `needs sign-in to ${providerAuthFor(a.authProvider || a.provider || 'claude').label}`
+  if (a.activity === 'needs-auth') return `sign in to ${providerAuthFor(a.authProvider || a.provider || 'claude').label}`
   return a.error || ACTIVITY_WORDS[a.activity]
 }

@@ -53,6 +53,11 @@ export function errorFallbackCopy(label: string | undefined, attempts: number): 
       }
 }
 
+/** What a navigation leaves behind: no error, and no memory of earlier crashes. Exported for tests. */
+export function stateAfterNavigation(): { error: null; attempts: 0 } {
+  return { error: null, attempts: 0 }
+}
+
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null, attempts: 0 }
   private healthyTimer: number | undefined
@@ -69,8 +74,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidUpdate(prev: ErrorBoundaryProps): void {
-    if (this.state.error && prev.resetKey !== this.props.resetKey) {
-      this.setState({ error: null })
+    // Navigation is a fresh start: clear the error AND the crash count. Left as it
+    // was, the next, unrelated crash opened with "Trying again did not help".
+    if (prev.resetKey !== this.props.resetKey && (this.state.error || this.state.attempts)) {
+      window.clearTimeout(this.healthyTimer)
+      this.setState(stateAfterNavigation())
     }
   }
 
