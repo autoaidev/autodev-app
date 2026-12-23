@@ -6,6 +6,7 @@ import { Inspector } from '@renderer/components/agent/Inspector'
 import { useAgentTasks } from '@renderer/components/agent/useAgentTasks'
 import { AgentState, needsUserAttention, agentHeadline, runsElsewhere } from '@renderer/services/model'
 import { useAgents, getAgents, actions, refreshAgents } from '@renderer/services/agentStore'
+import { collectRestartRefusals, restartRefusalSummary } from '@renderer/services/restartNotices'
 import { appendAgentLog, deleteAgentLog, pruneAgentLogs } from '@renderer/services/logBuffer'
 import { AgentConfigModal } from '@renderer/modals/AgentConfigModal'
 import { McpEditorModal } from '@renderer/modals/McpEditorModal'
@@ -326,14 +327,19 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
         if (paths.length > 0) setMcpPrompt({ paths })
         return
       }
-      for (const p of paths) {
-        if (action === 'start') await actions.start(p)
-        else if (action === 'stop') await actions.stop(p)
-        else if (action === 'restart') await actions.restart(p)
+      if (action === 'restart') {
+        const refused = await collectRestartRefusals(paths, (p) => actions.restart(p))
+        const summary = restartRefusalSummary(refused)
+        if (summary) appActions.toast(summary, true)
+      } else {
+        for (const p of paths) {
+          if (action === 'start') await actions.start(p)
+          else if (action === 'stop') await actions.stop(p)
+        }
       }
       setChecked(new Set())
     },
-    [checked]
+    [checked, appActions]
   )
 
   // Enqueue the one typed task to every agent captured when the prompt opened,

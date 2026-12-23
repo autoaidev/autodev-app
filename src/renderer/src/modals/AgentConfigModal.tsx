@@ -233,12 +233,11 @@ function AgentConfigModal(props: {
     setBusy(true); setStatus('')
     const ok = await persist()
     if (!ok) { setBusy(false); return }
-    try {
-      await actions.restart(agentPath)
-      setStatus('Saved — restarting to apply the new model.')
-    } catch (e) {
-      setStatus(`Saved, but restart failed: ${(e as Error)?.message ?? 'unknown error'}`)
-    }
+    // actions.restart returns a refusal string (runs elsewhere, lock, move). It
+    // does not throw — awaiting it and ignoring the return looked like success.
+    const err = await actions.restart(agentPath)
+    if (err) { setStatus(`Saved, but not restarted: ${err}`); setBusy(false); return }
+    setStatus('Saved — restarting to apply the new model.')
     setBusy(false)
   }, [persist, agentPath])
 

@@ -16,7 +16,7 @@ const minutes = {
   saas_mode: true
 }
 
-type MePlan = { status: number; user: boolean | null; destroy?: boolean; raw?: string }
+type MePlan = { status: number; user: boolean | null; destroy?: boolean; raw?: string; json?: unknown }
 
 interface Office {
   base: string
@@ -42,6 +42,7 @@ function closeOf(server: http.Server): Promise<void> {
 }
 
 function meBody(plan: MePlan): unknown {
+  if (plan.json !== undefined) return plan.json
   if (plan.user === true) return { success: true, data: { user: { id: 1, email: 'a@b.c' } } }
   if (plan.user === null) return { success: true, data: { user: null } }
   return { message: 'nope' }
@@ -457,5 +458,103 @@ describe('pixel office session epoch and token re-auth', { concurrency: false },
     // token's file is deleted on a definite rejection.
     assert.equal(existsSync(c._cfg), true, 'cookie 401 deleted the saved session')
     assert.equal(c.jar.has('remember_web_xxx'), true)
+  })
+
+  test('autoConnect: a cookie /me with no user stays signed out; a user connects', async () => {
+    const dead = await office()
+    servers.push(dead)
+    dead.mePlans = [{ status: 200, user: null, json: { success: true, user: null } }]
+    const c = new Client()
+    writeFileSync(c._cfg, JSON.stringify({ baseUrl: dead.base, email: 'a@b.c', cookies: [['remember_web_xxx', 'tok']] }), { mode: 0o600 })
+    assert.equal(await c.autoConnect(), false)
+    assert.equal(c._authed, false)
+    assert.equal(c._pat, '')
+
+    const live = await office()
+    servers.push(live)
+    live.mePlans = [{ status: 200, user: true, json: { success: true, data: { user: { id: 1, email: 'a@b.c' } } } }]
+    const c2 = new Client()
+    writeFileSync(c2._cfg, JSON.stringify({ baseUrl: live.base, email: 'a@b.c', cookies: [['remember_web_xxx', 'tok']] }), { mode: 0o600 })
+    assert.equal(await c2.autoConnect(), true)
+    assert.equal(c2._authed, true)
+    assert.equal(c2._pat, '')
+  })
+
+  test('a cookie /me with no user signs out; a /me with a user heals the 401', async () => {
+    const deadBodies = [
+      { success: true, user: null },
+      { success: true, data: { user: null } }
+    ]
+    for (const json of deadBodies) {
+      const a = await office()
+      servers.push(a)
+      a.get401s = 1
+      a.mePlans = [{ status: 200, user: null, json }]
+      const c = cookieClient(a.base)
+      const view = await c.cloudAgents()
+      assert.equal(view.state, 'signed-out', JSON.stringify(json))
+      assert.equal(c._authed, false, JSON.stringify(json))
+      assert.equal(c._pat, '')
+      assert.equal(existsSync(c._cfg), true, 'dead cookie /me deleted the session file')
+      assert.equal(c.jar.has('remember_web_xxx'), true)
+      assert.equal(a.hits.filter((h) => h.path === '/api/account/cloud-agents').length, 1, 'user-less /me retried the GET')
+    }
+
+    const liveBodies = [
+      { success: true, user: { id: 1, email: 'a@b.c' } },
+      { success: true, data: { user: { id: 1, email: 'a@b.c' } } }
+    ]
+    for (const json of liveBodies) {
+      const a = await office()
+      servers.push(a)
+      a.get401s = 1
+      a.mePlans = [{ status: 200, user: true, json }]
+      const c = cookieClient(a.base)
+      const view = await c.cloudAgents()
+      assert.equal(view.state, 'ok', JSON.stringify(json))
+      assert.equal(c._authed, true, JSON.stringify(json))
+      assert.equal(c._pat, '')
+      assert.equal(a.meSeen, 1)
+      assert.equal(a.hits.filter((h) => h.path === '/api/account/cloud-agents').length, 2, 'a /me with a user healed and retried the GET')
+    }
+  })
+
+  test('a 401 write whose retry is in flight when the session switches says signed-out mid-send', async () => {
+    const { a, b } = await pair()
+    a.failWrites = 2
+    a.failWriteStatus = 401
+    a.mePlans = [{ status: 200, user: true }]
+    const meGate = gate()
+    a.meGates = [meGate.promise]
+    const c = client(a.base, 'pat_a')
+    const pending = c.setCloudAgents({ remote_enabled: true, ephemeral_enabled: false })
+    await waitFor(() => a.meSeen >= 1 && a.hits.filter((h) => h.method === 'PUT').length >= 1, 'reauth started after the first 401')
+    const retryHold = gate()
+    a.writeHold = retryHold.promise
+    meGate.release()
+    await waitFor(() => a.hits.filter((h) => h.method === 'PUT').length >= 2, 'retry sent')
+    switchTo(c, b.base, 'pat_b')
+    retryHold.release()
+    const result = await pending
+    assert.match(result.error, /Signed out while this was sending/)
+    assert.doesNotMatch(result.error, /Session expired/)
+    assert.equal(a.hits.filter((h) => h.method === 'PUT').length, 2, 'the retry was followed by another write')
+    assert.equal(b.hits.length, 0, 'the retry reached the new server')
+    assert.ok(c._pat === 'pat_b' && c._authed === true && c.base === b.base, 'mid-retry switch cleared the new session')
+  })
+
+  test('a 401 write that stays on this session still says the session expired', async () => {
+    const a = await office()
+    servers.push(a)
+    a.failWrites = 2
+    a.mePlans = [{ status: 200, user: true }]
+    const c = client(a.base, 'pat_a')
+    writeFileSync(c._cfg, JSON.stringify({ pat: 'pat_a' }), { mode: 0o600 })
+    const result = await c.setCloudAgents({ remote_enabled: true, ephemeral_enabled: false })
+    assert.match(result.error, /Session expired — reconnect/)
+    assert.doesNotMatch(result.error, /Signed out while this was sending/)
+    assert.equal(c._pat, '')
+    assert.equal(c._authed, false)
+    assert.equal(a.hits.filter((h) => h.method === 'PUT').length, 2)
   })
 })

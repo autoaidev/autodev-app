@@ -688,6 +688,8 @@ test('a personal token is not connected when /api/auth/me has no user', async ()
   assert.equal(authMeHasUser({ success: true }), false)
   assert.equal(authMeHasUser(null), false)
   assert.equal(authMeHasUser({ success: true, data: { user: { email: 'ada@example.com' } } }), true)
+  assert.equal(authMeHasUser({ success: true, user: null }), false)
+  assert.equal(authMeHasUser({ success: true, user: { email: 'ada@example.com' } }), true)
 
   const issuer = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')

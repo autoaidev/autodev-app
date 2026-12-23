@@ -4,6 +4,7 @@ import { ModelSelect } from '@renderer/components/ModelSelect'
 import { NativeSelect } from '@renderer/components/NativeSelect'
 import { AgentState } from '@renderer/services/model'
 import { actions } from '@renderer/services/agentStore'
+import { collectRestartRefusals, restartRefusalSummary } from '@renderer/services/restartNotices'
 import { useAppActions } from '@renderer/services/appActions'
 import { modelKeyFor, vendorOf, PROVIDER_GROUPS, ENGINE_FAMILIES, defaultProviderIdForFamily, providerLabel } from '@renderer/lib/providers'
 
@@ -71,8 +72,10 @@ export interface BulkModelApplyNow {
   pendingLabel: string
   /** Confirmation toast after kicking off the follow-up, e.g. "Reconnecting this office…". */
   toast: (n: number) => string
-  /** Run the follow-up over the active items' keys. */
-  run: (activeKeys: string[]) => Promise<void>
+  /** Run the follow-up over the active items' keys.
+   *  Optional `report` receives restart refusals (local agents). Office reconnect
+   *  leaves it unused. A function with fewer parameters still satisfies this. */
+  run: (activeKeys: string[], report?: (refusals: readonly string[]) => void) => Promise<void>
 }
 
 /** The full backend the modal drives — selection + per-item write + optional follow-up. */
@@ -148,14 +151,9 @@ export function BulkModelModal({ open, agents, paths, adapter, onClose, onApplie
         buttonLabel: (n) => `Restart ${n} running`,
         pendingLabel: 'Restarting…',
         toast: (n) => `Restarting ${n} agent${n === 1 ? '' : 's'}…`,
-        run: async (keys) => {
-          for (const k of keys) {
-            try {
-              await actions.restart(k)
-            } catch {
-              /* a failed restart still leaves the model saved; next start applies it */
-            }
-          }
+        run: async (keys, report) => {
+          const refused = await collectRestartRefusals(keys, (k) => actions.restart(k))
+          report?.(refused)
         }
       }
     }
@@ -253,12 +251,14 @@ export function BulkModelModal({ open, agents, paths, adapter, onClose, onApplie
   const runFollowUp = async (): Promise<void> => {
     if (!eff.applyNow) return
     setBusy(true)
+    let refused: readonly string[] = []
     try {
-      await eff.applyNow.run(activeAfter.map((it) => it.key))
+      await eff.applyNow.run(activeAfter.map((it) => it.key), (lines) => { refused = lines })
     } finally {
       setBusy(false)
     }
-    appActions.toast(eff.applyNow.toast(activeAfter.length))
+    const summary = restartRefusalSummary(refused)
+    appActions.toast(summary ?? eff.applyNow.toast(activeAfter.length), summary != null)
     onApplied?.()
     onClose()
   }
