@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Pill, StatusPill, StatusDot, InfoTip, Icon, IconButton, AdvancedSection } from '@renderer/ui'
-import { runnerBadge, vendorBadge } from '@renderer/lib/providerStatus'
+import { runnerBadge, vendorBadge, signInFamilies } from '@renderer/lib/providerStatus'
 import {
   PROVIDER_GROUPS,
   ALL_PROVIDER_IDS,
@@ -110,9 +110,9 @@ const PROVIDER_HINTS: Record<string, string> = {
   'opencode-sdk':
     'OpenCode run headless via its SDK — no terminal UI, ideal for long unattended loops. Same `opencode auth login`.',
   'grok-cli':
-    'xAI Grok, driven through its CLI. Authenticate with `grok`; tokens refresh automatically but can still expire.',
+    'xAI Grok, driven through its CLI. Authenticate with `grok login`; tokens refresh automatically but can still expire.',
   'grok-tui':
-    'xAI Grok via its interactive TUI. Same `grok` sign-in as the CLI variant.',
+    'xAI Grok via its interactive TUI. Same `grok login` sign-in as the CLI variant.',
   'grok-acp':
     'xAI Grok driven through its persistent ACP session — one warm session kept alive across turns. Same `grok` sign-in as the other variants.'
 }
@@ -156,7 +156,8 @@ function runnerState(r: RunnerStatus | undefined): { tone: 'ok' | 'warn' | 'bad'
   if (!r) return { tone: 'muted', text: '', suffix: '' }
   if (!r.installed) return { tone: 'bad', text: `Not installed on this computer. ${r.hint || ''}`.trim(), suffix: ' · not installed' }
   if (r.auth === 'signed-out') return { tone: 'warn', text: `Installed, but not signed in. ${r.hint || ''}`.trim(), suffix: ' · needs sign-in' }
-  if (r.auth === 'signed-in') return { tone: 'ok', text: 'Installed and signed in.', suffix: '' }
+  // The CLI sees that a login exists (a file or a key), not that it still works.
+  if (r.auth === 'signed-in') return { tone: 'ok', text: 'Installed, and a login was found.', suffix: '' }
   return { tone: 'muted', text: `Installed. Sign-in can't be checked from here — if an agent asks you to log in, run \`${providerAuthFor(r.id).cmd}\`.`, suffix: '' }
 }
 /** Pill skin + text ink for a provider status (lib/providerStatus). */
@@ -346,8 +347,15 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   const [runners, setRunners] = useState<RunnerStatus[] | null>(null)
   const [runnersNote, setRunnersNote] = useState('')
   const [runnersChecking, setRunnersChecking] = useState(false)
+  // One check at a time: coming back to Settings while a check is still running must
+  // not start another (main also answers concurrent requests with one CLI run).
+  const runnersBusy = useRef(false)
   const loadRunners = useCallback(async () => {
+    if (runnersBusy.current) return
+    runnersBusy.current = true
     setRunnersChecking(true)
+    // A stale "Couldn't check…" beside "Checking…" said two things at once.
+    setRunnersNote('')
     try {
       const r = await window.api.listProviders?.()
       if (r && 'providers' in r && Array.isArray(r.providers) && r.providers.length) {
@@ -363,6 +371,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
       setRunners(ALL_PROVIDER_IDS.map((id) => ({ id, label: providerLabel(id), family: vendorOf(id), runMode: runModeLabel(id), bin: '', installed: true, auth: 'unknown' as const, hint: '' })))
       setRunnersNote(`Couldn't check which runners are installed (${String((e as Error)?.message ?? e)}).`)
     } finally {
+      runnersBusy.current = false
       setRunnersChecking(false)
     }
   }, [])
@@ -372,7 +381,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // every 20s — each check starts the CLI once).
   const runnersCheckedAt = useRef(Date.now())
   useEffect(() => {
-    if (!visible || Date.now() - runnersCheckedAt.current < 20_000) return
+    if (!visible || runnersBusy.current || Date.now() - runnersCheckedAt.current < 20_000) return
     runnersCheckedAt.current = Date.now()
     void loadRunners()
   }, [visible, loadRunners])
@@ -407,6 +416,8 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // (+ on agents:changed), which missed agents discovered by the 5 s poll (office
   // loops found in /proc emit no change event) and kept saying "no agents".
   const fleet = useAgents()
+  // Vendors with an agent on this computer that is paused for sign-in right now.
+  const familiesNeedingSignIn = useMemo(() => signInFamilies(fleet, vendorOf), [fleet])
   // Office team leaders first (same order as the Fleet + Agents lists).
   const agents = useMemo<AgentLite[]>(() => leaderFirst(fleet, isLeaderRow).map((a) => ({ path: a.path, name: a.name, isLeader: a.isLeader })), [fleet])
 
@@ -1538,7 +1549,10 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
               // The check itself failed: the list is then a stand-in ("installed" for
               // every runner), which must not be shown as a finding.
               const unchecked = runners != null && !!runnersNote
-              const vb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : unchecked ? vendorBadge([]) : vendorBadge(mine)
+              // An agent of this vendor that is paused for sign-in outranks the file
+              // check: a login that expired still has its file.
+              const asked = familiesNeedingSignIn.has(family)
+              const vb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : unchecked ? vendorBadge([], asked) : vendorBadge(mine, asked)
               return (
                 <div key={g.vendor} style={S.providerGroup}>
                   <div style={S.providerGroupHead}>
@@ -1552,7 +1566,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     </span>
                   </div>
                   {advanced && g.options.map((o, i) => {
-                    const rb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : runnerBadge(unchecked ? undefined : mine.find((r) => r.id === o.id))
+                    const rb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : runnerBadge(unchecked ? undefined : mine.find((r) => r.id === o.id), asked)
                     return (
                       <SettingRow
                         key={o.id}
@@ -1615,7 +1629,8 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             <div style={{ ...S.helpText, borderTop: 'none', paddingTop: 8 }}>
               <strong style={{ color: 'var(--tx-3)' }}>Sign in to the ones you want to use before you start agents.</strong>{' '}
               Open a terminal, run the command shown for that tool and follow its login, then press
-              Check again. If an agent stops with “Needs sign-in” later, the same command fixes it.
+              Check again. “Login found” means a saved login exists on this computer; the app cannot
+              tell whether it still works. If an agent stops with “Needs sign-in”, run the same command again.
             </div>
           </Section>
 
