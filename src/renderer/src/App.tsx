@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { AppShell, ErrorBoundary, CommandPalette, type Command } from '@renderer/ui'
+import { AppShell, ErrorBoundary, CommandPalette, Icon, type Command } from '@renderer/ui'
+import { nextToast, type ToastState } from '@renderer/services/toastModel'
 import { CliStatusProvider } from '@renderer/services/cliStatus'
 import { AdvancedModeProvider } from '@renderer/services/advancedMode'
 import { ThemeProvider } from '@renderer/services/theme'
@@ -103,7 +104,11 @@ function AppBody(): JSX.Element {
   // the AppShell we wrap the content views in. Sourced from the shared agent store
   // so every consumer sees one live tally (no per-view listAgents poll).
   const { running, needsYou } = useFleetCounts()
-  const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null)
+  const [toast, setToastState] = useState<ToastState | null>(null)
+  // Every toast in the app comes through here: one style, one place, no duplicates.
+  const setToast = useCallback((t: { msg: string; err?: boolean } | null) => {
+    setToastState((prev) => (t ? nextToast(prev, t) : null))
+  }, [])
   // Optional folder seed for the Make-app funnel — set when a caller routes to
   // "new agent" with a specific folder (e.g. Sessions' "Open as agent" on a
   // non-workspace folder). Pre-fills the target folder in MakeAppView.
@@ -158,12 +163,6 @@ function AppBody(): JSX.Element {
     [go]
   )
 
-  // Auto-dismiss the toast (matches the legacy 4s behaviour).
-  useEffect(() => {
-    if (!toast) return
-    const id = window.setTimeout(() => setToast(null), 4000)
-    return () => window.clearTimeout(id)
-  }, [toast])
 
   // ⌘K / Ctrl+K opens the global command palette — a real command surface that
   // works from every screen (nav + primary actions), not just a jump to Agents.
@@ -276,14 +275,14 @@ function AppBody(): JSX.Element {
       {/* Agents + Fleet bring their own AppShell (own search/rail state). */}
       {opened.has('agents') && (
         <div style={layer(nav === 'agents')}>
-          <ErrorBoundary resetKey={nav} label="Agents">
+          <ErrorBoundary resetKey={nav} label="Agents" onLeave={() => go('office')} leaveLabel="Go to Office">
             <AgentsView visible={nav === 'agents'} />
           </ErrorBoundary>
         </div>
       )}
       {opened.has('fleet') && (
         <div style={layer(nav === 'fleet')}>
-          <ErrorBoundary resetKey={nav} label="Fleet">
+          <ErrorBoundary resetKey={nav} label="Fleet" onLeave={() => go('office')} leaveLabel="Go to Office">
             <Suspense fallback={null}>
               <FleetView visible={nav === 'fleet'} />
             </Suspense>
@@ -293,28 +292,28 @@ function AppBody(): JSX.Element {
       {/* Content-only screens get the shell from here; kept mounted for keep-alive. */}
       {opened.has('office') && (
         <div style={officeLayer(nav === 'office')} aria-hidden={nav !== 'office' || undefined}>
-          <ErrorBoundary resetKey={nav} label="Office">
+          <ErrorBoundary resetKey={nav} label="Office" onLeave={() => go('agents')} leaveLabel="Go to Agents">
             {contentShell(<OfficeView visible={nav === 'office'} />, true)}
           </ErrorBoundary>
         </div>
       )}
       {opened.has('sessions') && (
         <div style={layer(nav === 'sessions')}>
-          <ErrorBoundary resetKey={nav} label="Sessions">
+          <ErrorBoundary resetKey={nav} label="Sessions" onLeave={() => go('office')} leaveLabel="Go to Office">
             {contentShell(<SessionsView active={nav === 'sessions'} />)}
           </ErrorBoundary>
         </div>
       )}
       {opened.has('makeapp') && (
         <div style={layer(nav === 'makeapp')}>
-          <ErrorBoundary resetKey={nav} label="Make-app">
+          <ErrorBoundary resetKey={nav} label="Make app" onLeave={() => go('office')} leaveLabel="Go to Office">
             {contentShell(<Suspense fallback={null}><MakeAppView initialFolder={makeSeedFolder} /></Suspense>)}
           </ErrorBoundary>
         </div>
       )}
       {opened.has('settings') && (
         <div style={layer(nav === 'settings')}>
-          <ErrorBoundary resetKey={nav} label="Settings">
+          <ErrorBoundary resetKey={nav} label="Settings" onLeave={() => go('office')} leaveLabel="Go to Office">
             {contentShell(<Suspense fallback={null}><SettingsView2 visible={nav === 'settings'} /></Suspense>)}
           </ErrorBoundary>
         </div>
@@ -322,7 +321,7 @@ function AppBody(): JSX.Element {
 
       </div>
 
-      {toast && <Toast msg={toast.msg} err={toast.err} />}
+      {toast && <Toast toast={toast} onClose={() => setToastState(null)} />}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       <HelpPanel open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
@@ -367,31 +366,55 @@ function OpenFolderBridge(): null {
   return null
 }
 
-/** Global toast — floats above every screen; tokenised, no legacy CSS. */
-function Toast({ msg, err }: { msg: string; err?: boolean }): JSX.Element {
+/**
+ * Global toast — floats above every screen; tokenised, no legacy CSS.
+ * It stays as long as its text needs (toastModel), waits while the pointer or the
+ * keyboard focus is on it, and can be closed. An error is announced at once.
+ */
+function Toast({ toast, onClose }: { toast: ToastState; onClose: () => void }): JSX.Element {
+  const [held, setHeld] = useState(false)
+  // `toast` is a new object whenever the same message is sent again, so the time
+  // renews; `id` stays, so the element (and its entry motion) does not restart.
+  useEffect(() => {
+    if (held) return
+    const t = window.setTimeout(onClose, toast.ms)
+    return () => window.clearTimeout(t)
+  }, [toast, held, onClose])
+  const err = toast.err
   return (
     <div
-      role="status"
+      key={toast.id}
+      className="ad-toast"
+      role={err ? 'alert' : 'status'}
       aria-live={err ? 'assertive' : 'polite'}
+      onMouseEnter={() => setHeld(true)}
+      onMouseLeave={() => setHeld(false)}
+      onFocus={() => setHeld(true)}
+      onBlur={() => setHeld(false)}
       style={{
         position: 'fixed',
-        bottom: 20,
+        bottom: 24,
         left: '50%',
-        transform: 'translateX(-50%)',
         maxWidth: 'min(560px, 92vw)',
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 8,
         background: err ? 'var(--st-error-soft)' : 'var(--bg-elev)',
         border: `1px solid ${err ? 'var(--st-error-bd)' : 'var(--bd-1)'}`,
         color: err ? 'var(--st-error-bright)' : 'var(--tx-1)',
-        padding: '10px 16px',
+        padding: '8px 8px 8px 16px',
         borderRadius: 'var(--r-card)',
         fontFamily: 'var(--font-sans)',
         fontSize: 'var(--fs-body)',
-        boxShadow: '0 6px 24px rgba(0,0,0,.4)',
+        lineHeight: 1.45,
+        boxShadow: 'var(--depth-pop, 0 6px 24px rgba(0,0,0,.25))',
         zIndex: 1000
       }}
     >
-      {msg}
+      <span style={{ flex: 1, minWidth: 0, padding: '4px 0', overflowWrap: 'anywhere' }}>{toast.msg}</span>
+      <button type="button" className="ad-toast__close" aria-label="Dismiss message" title="Dismiss" onClick={onClose}>
+        <Icon name="close" size={12} />
+      </button>
     </div>
   )
 }
-
