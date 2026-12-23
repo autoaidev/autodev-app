@@ -318,6 +318,11 @@ test('google sign-in opens the social redirect and still finishes on the loopbac
   let port = 0
   const issuer = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'GET' && url.pathname === '/auth/google/redirect') {
+      res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth' })
+      res.end()
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/oauth/token') {
       const chunks: Buffer[] = []
       req.on('data', (c) => chunks.push(c))
@@ -377,6 +382,100 @@ test('google sign-in opens the social redirect and still finishes on the loopbac
     assert.equal(tokenBody?.code, 'one-time-code')
     const again = codeChallengeS256(tokenBody!.code_verifier)
     assert.equal(again, seen?.searchParams.get('code_challenge'))
+    assert.equal(oauthInFlight(), false)
+  } finally {
+    await new Promise<void>((resolve) => issuer.close(() => resolve()))
+  }
+})
+
+test('a 404 from the provider redirect does not open the browser', async () => {
+  for (const via of ['google', 'github'] as const) {
+    let opened = false
+    const issuer = createServer((_req, res) => {
+      res.writeHead(404)
+      res.end('missing')
+    })
+    await new Promise<void>((resolve) => issuer.listen(0, '127.0.0.1', () => resolve()))
+    const addr = issuer.address()
+    const port = addr && typeof addr === 'object' ? addr.port : 0
+    try {
+      const result = await runDesktopOAuth({
+        issuer: `http://127.0.0.1:${port}`,
+        scope: 'account',
+        deviceName: 'ci-box',
+        timeoutMs: 4000,
+        via,
+        openBrowser: () => { opened = true }
+      })
+      assert.equal(opened, false, via)
+      const name = via === 'google' ? 'Google' : 'GitHub'
+      assert.deepEqual(result, {
+        error: `${name} sign-in is not available on this server. Use Sign in with your browser.`
+      })
+      assert.equal(oauthInFlight(), false)
+    } finally {
+      await new Promise<void>((resolve) => issuer.close(() => resolve()))
+    }
+  }
+})
+
+test('cancel during the provider check does not open the browser', async () => {
+  let opened = false
+  const issuer = createServer((_req, res) => {
+    const timer = setTimeout(() => {
+      try { res.writeHead(404); res.end('missing') } catch { /* client already gone */ }
+    }, 8_000)
+    res.on('close', () => clearTimeout(timer))
+  })
+  await new Promise<void>((resolve) => issuer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = issuer.address()
+  const port = addr && typeof addr === 'object' ? addr.port : 0
+  const started = Date.now()
+  try {
+    const pending = runDesktopOAuth({
+      issuer: `http://127.0.0.1:${port}`,
+      scope: 'account',
+      deviceName: 'ci-box',
+      timeoutMs: 4000,
+      via: 'google',
+      openBrowser: () => { opened = true }
+    })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(cancelDesktopOAuth(), true)
+    const result = await pending
+    assert.equal(opened, false)
+    assert.deepEqual(result, { error: 'The browser sign-in was cancelled.' })
+    assert.ok(Date.now() - started < 2000, `cancel took ${Date.now() - started}ms`)
+    assert.equal(oauthInFlight(), false)
+  } finally {
+    await new Promise<void>((resolve) => issuer.close(() => resolve()))
+  }
+})
+
+test('a google sign-in that times out names Continue with Google', async () => {
+  const issuer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (url.pathname === '/auth/google/redirect') {
+      res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth' })
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise<void>((resolve) => issuer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = issuer.address()
+  const port = addr && typeof addr === 'object' ? addr.port : 0
+  try {
+    const result = await runDesktopOAuth({
+      issuer: `http://127.0.0.1:${port}`,
+      scope: 'account',
+      deviceName: 'ci-box',
+      timeoutMs: 250,
+      via: 'google',
+      openBrowser: () => { /* the user never comes back */ }
+    })
+    assert.deepEqual(result, { error: 'The browser sign-in timed out. Try Continue with Google again.' })
     assert.equal(oauthInFlight(), false)
   } finally {
     await new Promise<void>((resolve) => issuer.close(() => resolve()))
@@ -461,7 +560,7 @@ test('a mismatched state is ignored and the code is not exchanged', async () => 
         assert.equal(res.status, 400)
       }
     })
-    assert.deepEqual(result, { error: 'The browser sign-in timed out. Try Connect again.' })
+    assert.deepEqual(result, { error: 'The browser sign-in timed out. Try Sign in with your browser again.' })
     assert.equal(tokenHits, 0)
   } finally {
     await new Promise<void>((resolve) => issuer.close(() => resolve()))

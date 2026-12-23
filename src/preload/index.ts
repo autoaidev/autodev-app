@@ -471,9 +471,10 @@ const api = {
     ipcRenderer.invoke('office:oauth', baseUrl, via),
   /** Stop a browser sign-in that is still waiting on the loopback redirect. */
   oauthCancel: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('oauth:cancel'),
-  /** Public sign-in providers for a server. Null when the server can't say. */
-  officeAuthProviders: (baseUrl: string): Promise<AuthProviders | null> =>
-    ipcRenderer.invoke('office:authProviders', baseUrl),
+  /** Public sign-in providers for a server. Null when the server can't say.
+   *  `fresh` skips the few-minute success cache (the card opens, or the window focuses). */
+  officeAuthProviders: (baseUrl: string, fresh?: boolean): Promise<AuthProviders | null> =>
+    ipcRenderer.invoke('office:authProviders', baseUrl, fresh === true),
   /** One-click SyntheticMem connect. Main wires the MCP bearer; the renderer gets the agent name only. */
   syntheticMemOAuth: (issuer: string, agentPath: string): Promise<{ ok: true; agentName: string } | { error: string }> =>
     ipcRenderer.invoke('syntheticmem:oauth', issuer, agentPath),

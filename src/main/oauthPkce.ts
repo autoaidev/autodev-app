@@ -339,19 +339,19 @@ export function oauthErrorMessage(error: unknown, description?: unknown): string
   const code = typeof error === 'string' ? error : ''
   const known: Record<string, string> = {
     access_denied: 'You cancelled the connection.',
-    invalid_grant: 'That sign-in code was rejected or already used. Try Connect again.',
+    invalid_grant: 'That sign-in code was rejected or already used. Try again.',
     invalid_client: 'This app is not registered for one-click connect.',
     invalid_request: 'The server rejected the sign-in request.',
     unauthorized_client: 'This app is not allowed to connect.',
     unsupported_grant_type: 'This server does not accept the authorization-code grant.',
     invalid_scope: 'This server does not offer that connection.',
     server_error: 'The server could not finish sign-in. Try again.',
-    temporarily_unavailable: 'The server is busy. Try Connect again.'
+    temporarily_unavailable: 'The server is busy. Try again.'
   }
   if (known[code]) return known[code]
   const desc = typeof description === 'string' ? description.replace(/\s+/g, ' ').trim().slice(0, 180) : ''
   if (desc && !/pat_|agt_|msk_|bearer/i.test(desc)) return desc
-  return 'Sign-in failed. Try Connect again.'
+  return 'Sign-in failed. Try again.'
 }
 
 /** Headers for an office admin call. A personal token is Bearer-only: no cookie, no CSRF. */

@@ -1058,7 +1058,9 @@ ipcMain.handle('office:oauth', async (_e, baseUrl: string, via?: unknown) => {
 ipcMain.handle('oauth:cancel', () => ({ ok: cancelDesktopOAuth() }))
 // Which social buttons the sign-in card may show. Public, unauthenticated, and
 // null on any failure so a down server still offers browser sign-in.
-ipcMain.handle('office:authProviders', (_e, baseUrl: unknown) => fetchAuthProviders(String(baseUrl ?? '')))
+ipcMain.handle('office:authProviders', (_e, baseUrl: unknown, fresh?: unknown) => (
+  fetchAuthProviders(String(baseUrl ?? ''), { fresh: fresh === true })
+))
 ipcMain.handle('syntheticmem:oauth', async (_e, issuer?: string, agentPath?: string) => {
   // The bearer is wired here. The renderer only learns whether it worked and the
   // memory agent's name — never the token.

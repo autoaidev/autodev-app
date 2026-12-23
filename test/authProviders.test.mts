@@ -7,7 +7,16 @@ import assert from 'node:assert/strict'
 import { importBundled } from './_bundle.mts'
 
 const mod = await importBundled<typeof import('../src/main/authProviders.ts')>('src/main/authProviders.ts')
-const { fetchAuthProviders, clearAuthProvidersCache, AUTH_PROVIDERS_TIMEOUT_MS, AUTH_PROVIDERS_CACHE_MS } = mod
+const {
+  fetchAuthProviders,
+  clearAuthProvidersCache,
+  forgetAuthProviders,
+  readBoundedText,
+  AUTH_PROVIDERS_TIMEOUT_MS,
+  AUTH_PROVIDERS_CACHE_MS,
+  AUTH_PROVIDERS_MAX_BODY_BYTES
+} = mod
+const shared = await importBundled<typeof import('../src/shared/authProviders.ts')>('src/shared/authProviders.ts')
 
 const OK = { success: true, data: { google: true, github: false, signup: true } }
 
@@ -182,4 +191,201 @@ test('a live loopback server is read with no cookie header', async () => {
   } finally {
     await new Promise<void>((resolve) => issuer.close(() => resolve()))
   }
+})
+
+test('a redirect is not followed', async () => {
+  let followed = false
+  const issuer = createServer((req, res) => {
+    const url = req.url ?? ''
+    if (url.startsWith('/api/auth/providers')) {
+      res.writeHead(302, { Location: '/secret' })
+      res.end()
+      return
+    }
+    followed = true
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(OK))
+  })
+  await new Promise<void>((resolve) => issuer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = issuer.address()
+  const port = addr && typeof addr === 'object' ? addr.port : 0
+  try {
+    const got = await fetchAuthProviders(`http://127.0.0.1:${port}`, { cache: new Map() })
+    assert.equal(got, null)
+    assert.equal(followed, false)
+  } finally {
+    await new Promise<void>((resolve) => issuer.close(() => resolve()))
+  }
+})
+
+test('an oversize providers reply stops at 4 KB while it streams', async () => {
+  let written = 0
+  const issuer = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    const chunk = Buffer.alloc(1024, 0x78)
+    const timer = setInterval(() => {
+      if (res.destroyed || res.writableEnded) {
+        clearInterval(timer)
+        return
+      }
+      res.write(chunk)
+      written += chunk.length
+      if (written >= 256 * 1024) {
+        clearInterval(timer)
+        res.end()
+      }
+    }, 5)
+    const stop = (): void => { clearInterval(timer) }
+    res.on('close', stop)
+    res.on('error', stop)
+  })
+  await new Promise<void>((resolve) => issuer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = issuer.address()
+  const port = addr && typeof addr === 'object' ? addr.port : 0
+  try {
+    const started = Date.now()
+    const got = await fetchAuthProviders(`http://127.0.0.1:${port}`, { cache: new Map(), timeoutMs: 3000 })
+    assert.equal(got, null)
+    assert.ok(Date.now() - started < 2000, `took ${Date.now() - started}ms`)
+    assert.ok(written < 64 * 1024, `streamed ${written} bytes before the cap`)
+  } finally {
+    await new Promise<void>((resolve) => issuer.close(() => resolve()))
+  }
+})
+
+test('a declared Content-Length over 4 KB is refused before the body is read', async () => {
+  let pulled = false
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled = true
+      controller.enqueue(new Uint8Array(1024))
+    }
+  })
+  const response = new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'application/json', 'Content-Length': '20000' }
+  })
+  const text = await readBoundedText(response, AUTH_PROVIDERS_MAX_BODY_BYTES)
+  assert.equal(text, null)
+  assert.equal(pulled, false)
+})
+
+test('exactly 4 KB of providers JSON is accepted', async () => {
+  const payload = JSON.stringify(OK)
+  const pad = AUTH_PROVIDERS_MAX_BODY_BYTES - Buffer.byteLength(payload)
+  assert.ok(pad >= 0)
+  const exact = payload + ' '.repeat(pad)
+  assert.equal(Buffer.byteLength(exact), AUTH_PROVIDERS_MAX_BODY_BYTES)
+  const got = await fetchAuthProviders('https://office.example', {
+    cache: new Map(),
+    fetchImpl: (async () => new Response(exact, {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    })) as typeof fetch
+  })
+  assert.deepEqual(got, OK.data)
+})
+
+test('a fresh read replaces a cached providers answer', async () => {
+  const cache = new Map()
+  let google = true
+  let hits = 0
+  const fetchImpl = (async () => {
+    hits++
+    return jsonResponse({ success: true, data: { google, github: false, signup: true } })
+  }) as typeof fetch
+  const first = await fetchAuthProviders('https://office.example', { fetchImpl, cache })
+  assert.equal(first?.google, true)
+  google = false
+  const cached = await fetchAuthProviders('https://office.example', { fetchImpl, cache })
+  assert.equal(cached?.google, true)
+  assert.equal(hits, 1)
+  const fresh = await fetchAuthProviders('https://office.example', { fetchImpl, cache, fresh: true })
+  assert.equal(fresh?.google, false)
+  assert.equal(hits, 2)
+  forgetAuthProviders('https://office.example/anywhere', cache)
+  google = true
+  const again = await fetchAuthProviders('https://office.example', { fetchImpl, cache })
+  assert.equal(again?.google, true)
+  assert.equal(hits, 3)
+})
+
+test('providers are fetched only for a real origin, on blur or after an idle pause', () => {
+  const { providersFetchDelay, PROVIDERS_IDLE_MS, authProvidersOrigin } = shared
+  assert.equal(PROVIDERS_IDLE_MS, 800)
+  assert.equal(providersFetchDelay({
+    browserOffered: true,
+    typed: 'https://ap',
+    server: 'https://ap',
+    fieldFocused: true
+  }), 800, 'a half-typed host waits until the field is idle')
+  assert.equal(providersFetchDelay({
+    browserOffered: true,
+    typed: 'https://',
+    server: 'https://',
+    fieldFocused: false
+  }), null, 'an unparsable address is not an origin')
+  assert.equal(providersFetchDelay({
+    browserOffered: true,
+    typed: 'http://10.1.2.3',
+    server: 'http://10.1.2.3',
+    fieldFocused: false
+  }), null)
+  assert.equal(providersFetchDelay({
+    browserOffered: false,
+    typed: '',
+    server: 'https://app.pixeloffice.org',
+    fieldFocused: false
+  }), null)
+  assert.equal(providersFetchDelay({
+    browserOffered: true,
+    typed: '',
+    server: 'https://app.pixeloffice.org',
+    fieldFocused: false
+  }), 0, 'a blurred valid origin fetches at once')
+  assert.equal(providersFetchDelay({
+    browserOffered: true,
+    typed: 'https://app.pixeloffice.org',
+    server: 'https://app.pixeloffice.org',
+    fieldFocused: true
+  }), 800)
+  assert.equal(providersFetchDelay({
+    browserOffered: true,
+    typed: 'https://app.pixeloffice.org',
+    server: 'https://app.pixeloffice.org',
+    fieldFocused: false
+  }), 0, 'leaving the field fetches at once')
+  assert.equal(authProvidersOrigin('https://user:pass@app.pixeloffice.org'), null)
+  assert.equal(authProvidersOrigin('http://127.0.0.1:8787/x'), 'http://127.0.0.1:8787')
+  assert.equal(authProvidersOrigin('https://a'), 'https://a')
+})
+
+test('sign-in copy says sign-up is closed once and names the button that failed', () => {
+  const {
+    SIGNIN_SIGNUP_CLOSED,
+    signInBrowserNote,
+    signInProblemSlot,
+    browserSignInRetry,
+    socialProviderUnavailable
+  } = shared
+  assert.equal(SIGNIN_SIGNUP_CLOSED, 'Sign-up is closed on this server. Use an existing account.')
+  const closedSocial = signInBrowserNote(true, true)
+  const closedPlain = signInBrowserNote(true, false)
+  assert.equal(closedSocial.includes('closed'), false)
+  assert.equal(closedPlain.includes('closed'), false)
+  assert.equal(closedSocial.includes('Or sign in on the office page'), false)
+  assert.equal(signInBrowserNote(false, true).includes('Or sign in on the office page'), false)
+  assert.match(signInBrowserNote(false, true), /create an account/)
+  assert.equal(signInProblemSlot('google', { google: true, github: true }), 'google')
+  assert.equal(signInProblemSlot('github', { google: true, github: true }), 'github')
+  assert.equal(signInProblemSlot('google', { google: false, github: true }), 'browser')
+  assert.equal(signInProblemSlot('browser', { google: true, github: false }), 'browser')
+  assert.equal(signInProblemSlot('email', { google: true, github: true }), 'email')
+  assert.equal(browserSignInRetry('google', 'account'), 'Try Continue with Google again.')
+  assert.equal(browserSignInRetry('github', 'account'), 'Try Continue with GitHub again.')
+  assert.equal(browserSignInRetry(undefined, 'account'), 'Try Sign in with your browser again.')
+  assert.equal(browserSignInRetry(undefined, 'memory'), 'Try Connect in browser again.')
+  assert.match(socialProviderUnavailable('google'), /Google sign-in is not available/)
+  assert.match(socialProviderUnavailable('google'), /Sign in with your browser/)
+  assert.match(socialProviderUnavailable('github'), /GitHub sign-in is not available/)
 })
