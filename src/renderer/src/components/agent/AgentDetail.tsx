@@ -235,7 +235,8 @@ function AgentDetailView({
           : r === 'locked' ? UNSEEN_LOOP_LOCK_NOTE
             : ''
       )
-    } finally { setRetrying(false) }
+    } catch (e) { setRetryNote(String((e as Error)?.message ?? e)) }
+    finally { setRetrying(false) }
   }
 
   // Reconcile the office indicator with the ONE live session truth (R4 + R6): the

@@ -42,7 +42,7 @@
  * logStore can mirror this pattern; the AgentState loop each view ran is replaced.
  */
 import { useEffect, useSyncExternalStore } from 'react'
-import { needsUserAttention, agentEqual, runsElsewhere, startRefusal, unseenRetrySettled, type AgentState } from './model'
+import { needsUserAttention, agentEqual, runsElsewhere, startRefusal, unseenRetrySettled, retryStartKind, type AgentState } from './model'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 import { OutputWatch, type OutputSnapshot } from './outputWatch'
 
@@ -465,8 +465,9 @@ export const actions = {
     const unseen = !!a && a.online === true && a.localLoop !== true && !a.officeOperate && !runsElsewhere(a)
     const err = await actions.restart(path)
     if (err) {
-      if (/another computer/i.test(err)) return 'elsewhere'
-      if (/harness\.lock|workspace/i.test(err)) return 'locked'
+      const kind = retryStartKind(err)
+      if (kind === 'elsewhere') return 'elsewhere'
+      if (kind === 'locked') return 'locked'
       throw new Error(err)
     }
     if (unseen) {

@@ -617,6 +617,17 @@ export function unseenRetrySettled(s: { localLoop?: boolean; exitCode?: number |
   return 'pending'
 }
 
+/**
+ * How a retry reads the string `agent:start` refused with.
+ * The workspace lock is not one of those strings — it shows up later as exit 75.
+ * A move in progress ("your workspace folder is being changed") must not match.
+ */
+export function retryStartKind(err: string): 'elsewhere' | 'locked' | 'other' {
+  if (/another computer/i.test(err)) return 'elsewhere'
+  if (/harness\.lock/i.test(err)) return 'locked'
+  return 'other'
+}
+
 /** What a retry says when the workspace lock refused the second loop. Not "Restarted". */
 export const UNSEEN_LOOP_LOCK_NOTE = 'Not restarted. A loop is already running in this folder, and the workspace lock refused a second one. Sign in on this computer; that loop carries on.'
 

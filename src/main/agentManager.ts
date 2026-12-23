@@ -1288,6 +1288,12 @@ export class AgentManager extends EventEmitter {
       else if (unseen === 'rate-limited') { activity = 'rate-limited'; error = 'Rate-limited by the provider — auto-resumes when the window clears.' }
       else if (unseen === 'working') activity = 'working'
       else activity = this._officeActivity(presence?.status)
+      // This branch is the unseen loop (office says it is here, /proc cannot see
+      // it), so the exit is never read below. A retry's second loop that the
+      // workspace lock refused (exit 75) must still surface, or the retry waits
+      // out its poll and says "Restarted". start() clears _lastExit, so a 75
+      // from an earlier attempt cannot leak into the next one.
+      if (this._lastExit.get(path) === EXIT_ROOT_BUSY) exitCode = EXIT_ROOT_BUSY
     } else {
       exitCode = this._lastExit.get(path)
       if (exitCode === EXIT_ROOT_BUSY) {

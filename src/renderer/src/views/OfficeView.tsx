@@ -1038,7 +1038,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       if (r === 'elsewhere') actions.toast(`${a.name} runs on another computer — sign in there.`)
       else if (r === 'resumed') actions.toast(`${a.name} is already running again.`)
       // 'locked' is already toasted by retryCharacterSignIn (it owns that outcome).
-    } finally { setSignInRetrying(false); setSignInAgent(null) }
+    } catch (e) { actions.toast(String((e as Error)?.message ?? e), true) }
+    finally { setSignInRetrying(false); setSignInAgent(null) }
   }, [actions])
   // Defined further down (it needs helpers declared after this point).
   const retryCharacterSignInRef = useRef<(a: OfficeAgent) => Promise<RetryOutcome>>(async () => 'restarted')

@@ -698,7 +698,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
             if (r === 'elsewhere') toast(`${a.name} runs on another computer — sign in there.`)
             else if (r === 'resumed') toast(`${a.name} is already running again.`)
             else if (r === 'locked') toast(`${a.name}: ${UNSEEN_LOOP_LOCK_NOTE}`, true)
-          }).finally(() => { setSignInRetrying(false); setSignInAgent(null) })
+          }).catch((e) => toast(String((e as Error)?.message ?? e), true)).finally(() => { setSignInRetrying(false); setSignInAgent(null) })
         }}
         retrying={signInRetrying}
       />

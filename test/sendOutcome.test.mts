@@ -10,7 +10,7 @@ import { classifyHookActivity, unseenLoopActivity, ORPHAN_PAUSE_MAX_AGE_MS } fro
 import { hostPlaceOf, officeSignInOf } from '../src/main/machineIdentity.ts'
 import { importBundled } from './_bundle.mts'
 
-const { runsElsewhere, startRefusal, unseenRetrySettled, UNSEEN_LOOP_LOCK_NOTE, EXIT_ROOT_BUSY, reauthNoFolderText } = await importBundled<typeof import('../src/renderer/src/services/model.ts')>('src/renderer/src/services/model.ts')
+const { runsElsewhere, startRefusal, unseenRetrySettled, retryStartKind, UNSEEN_LOOP_LOCK_NOTE, EXIT_ROOT_BUSY, reauthNoFolderText } = await importBundled<typeof import('../src/renderer/src/services/model.ts')>('src/renderer/src/services/model.ts')
 
 const read = (p: string): string => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 
@@ -177,11 +177,27 @@ test('a second loop the workspace lock refused is not "Restarted"', () => {
   assert.equal(unseenRetrySettled({ localLoop: false, exitCode: EXIT_ROOT_BUSY }), 'locked')
   assert.equal(unseenRetrySettled({ localLoop: false, exitCode: 0 }), 'pending')
   assert.equal(unseenRetrySettled(null), 'pending')
+  // agent:start never returns the lock sentence. A move says "workspace" and is
+  // a different refusal; only the harness.lock text is the lock.
+  const MOVE_BUSY = 'Your workspace folder is being changed — try again when it finishes.'
+  const OWN_SESSION = 'This character is run by your own session in this folder, so AutoDev doesn’t start a loop here.'
+  const LOOP_WOULD_JOIN = 'Not started: your own session has, or may have, the conversation open that this agent would continue.'
+  assert.equal(retryStartKind('QA runs on another computer, so it is not started here.'), 'elsewhere')
+  assert.equal(retryStartKind('Already running in this workspace — another autodev loop or harness owns it (.autodev/harness.lock). Stop that one first, then Start.'), 'locked')
+  assert.equal(retryStartKind(MOVE_BUSY), 'other')
+  assert.equal(retryStartKind(OWN_SESSION), 'other')
+  assert.equal(retryStartKind(LOOP_WOULD_JOIN), 'other')
   assert.match(UNSEEN_LOOP_LOCK_NOTE, /lock|refused/i)
   assert.doesNotMatch(UNSEEN_LOOP_LOCK_NOTE, /Restarted/)
   assert.match(read('src/renderer/src/views/OfficeView.tsx'), /r === 'locked'/)
   assert.match(read('src/renderer/src/components/agent/ReauthHint.tsx'), /outcome === 'locked'/)
   assert.match(read('src/renderer/src/components/agent/AgentDetail.tsx'), /r === 'locked'/)
+  // A refusal that is not the lock is thrown. Each retry button catches it and
+  // shows the sentence, instead of an unhandled rejection and a silent button.
+  assert.match(read('src/renderer/src/components/agent/AgentDetail.tsx'), /catch \(e\) \{ setRetryNote\(String\(\(e as Error\)\?\.message \?\? e\)\) \}/)
+  assert.match(read('src/renderer/src/views/OfficeView.tsx'), /catch \(e\) \{ actions\.toast\(String\(\(e as Error\)\?\.message \?\? e\), true\) \}/)
+  assert.match(read('src/renderer/src/views/FleetView.tsx'), /\.catch\(\(e\) => toast\(String\(\(e as Error\)\?\.message \?\? e\), true\)\)/)
+  assert.match(read('src/renderer/src/components/agent/ReauthHint.tsx'), /catch \(e\) \{ setError\(String\(\(e as Error\)\?\.message \?\? e\)\) \}/)
   assert.equal(startRefusal({ error: 'nope' }), 'nope')
   assert.equal(startRefusal({ ok: true }), undefined)
   assert.equal(startRefusal(null), undefined)
