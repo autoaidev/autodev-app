@@ -42,7 +42,7 @@
  * logStore can mirror this pattern; the AgentState loop each view ran is replaced.
  */
 import { useEffect, useSyncExternalStore } from 'react'
-import { needsUserAttention, agentEqual, runsElsewhere, type AgentState } from './model'
+import { needsUserAttention, agentEqual, runsElsewhere, startRefusal, unseenRetrySettled, retryStartKind, type AgentState } from './model'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 import { OutputWatch, type OutputSnapshot } from './outputWatch'
 
@@ -418,13 +418,18 @@ export function refreshAgents(): void {
  * (mirrors AgentsView's teardown).
  */
 export const actions = {
-  start(path: string, provider?: string): Promise<void> {
-    return Promise.resolve(api().startAgent(path, provider)).then(() => void reload())
+  start(path: string, provider?: string): Promise<string | void> {
+    return Promise.resolve(api().startAgent(path, provider)).then((r) => {
+      void reload()
+      // `{ error }` is a refusal (runs elsewhere, own session, move in flight).
+      // Callers show it at the button; swallowing it made the click a no-op.
+      return startRefusal(r)
+    })
   },
   stop(path: string): Promise<void> {
     return Promise.resolve(api().stopAgent(path)).then(() => void reload())
   },
-  async restart(path: string): Promise<void> {
+  async restart(path: string): Promise<string | void> {
     try {
       // keepLeader: preserve an always-open grok agent's warm leader/keepalive
       // across the stop→gap→start bounce so the fresh loop re-attaches without a
@@ -434,12 +439,8 @@ export const actions = {
       /* may not be running */
     }
     await new Promise((r) => setTimeout(r, RESTART_GAP_MS))
-    try {
-      await api().startAgent(path)
-    } catch {
-      /* surfaced via state on the next reload */
-    }
-    void reload()
+    // A refusal from agent:start is returned, not swallowed. The button shows it.
+    return actions.start(path)
   },
   /**
    * "I've signed in — retry", for every screen (Agents banner, office banner, Fleet).
@@ -449,14 +450,37 @@ export const actions = {
    *  - 'resumed'   — it is no longer waiting for a sign-in (a recent CLI carries on
    *    by itself once the login is back): nothing to restart.
    *  - 'restarted' — it runs here and still waits: stop and start it.
+   *  - 'locked'    — an unseen loop on this computer already holds the folder.
+   *    The CLI's workspace lock refuses the second loop (exit 75). That is not
+   *    a restart.
    */
-  async retryAfterSignIn(path: string): Promise<'restarted' | 'resumed' | 'elsewhere'> {
+  async retryAfterSignIn(path: string): Promise<'restarted' | 'resumed' | 'elsewhere' | 'locked'> {
     let fresh: AgentState | null = null
     try { fresh = ((await api().agentState(path)) as AgentState | undefined) ?? null } catch { /* fall through to the last known state */ }
     const a = fresh ?? getAgent(path)
     if (runsElsewhere(a)) { void reload(); return 'elsewhere' }
     if (a && a.activity !== 'needs-auth') { void reload(); return 'resumed' }
-    await actions.restart(path)
+    // Online, no loop found here, and not "another computer": the loop is in
+    // this folder where /proc cannot see it. A second start is what the lock refuses.
+    const unseen = !!a && a.online === true && a.localLoop !== true && !a.officeOperate && !runsElsewhere(a)
+    const err = await actions.restart(path)
+    if (err) {
+      const kind = retryStartKind(err)
+      if (kind === 'elsewhere') return 'elsewhere'
+      if (kind === 'locked') return 'locked'
+      throw new Error(err)
+    }
+    if (unseen) {
+      // The child stays "running" through the CLI's lock wait (~4.5s), then
+      // exits 75. Wait that out before claiming "Restarted".
+      const deadline = Date.now() + 6_500
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200))
+        let next: AgentState | null = null
+        try { next = ((await api().agentState(path)) as AgentState | undefined) ?? null } catch { next = null }
+        if (unseenRetrySettled(next) === 'locked') { void reload(); return 'locked' }
+      }
+    }
     return 'restarted'
   },
   async remove(path: string): Promise<void> {

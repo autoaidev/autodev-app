@@ -1,6 +1,6 @@
 import React from 'react'
 import { Button, Icon, Modal, StatusDot } from '@renderer/ui'
-import { RUNS_ELSEWHERE_NOTE } from '@renderer/services/model'
+import { RUNS_ELSEWHERE_NOTE, UNSEEN_LOOP_LOCK_NOTE, reauthNoFolderText } from '@renderer/services/model'
 import { providerAuthFor } from '@renderer/lib/providers'
 
 /**
@@ -18,9 +18,16 @@ import { providerAuthFor } from '@renderer/lib/providers'
  * caller's onRetry is agentStore.retryAfterSignIn, which looks again first, and
  * `elsewhere` shows "Running on another computer" with no button at all.
  */
-export function ReauthHint({ provider }: { provider?: string }): React.JSX.Element {
+export function ReauthHint({ provider, noFolder = false }: { provider?: string; noFolder?: boolean }): React.JSX.Element {
   const auth = providerAuthFor(provider || 'claude')
   const [copied, setCopied] = React.useState<'idle' | 'ok' | 'fail'>('idle')
+  if (noFolder) {
+    return (
+      <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>
+        {reauthNoFolderText(auth.label)}
+      </span>
+    )
+  }
   const copy = (): void => {
     void navigator.clipboard?.writeText(auth.cmd).then(
       () => { setCopied('ok'); setTimeout(() => setCopied('idle'), 1600) },
@@ -47,7 +54,7 @@ export function ReauthHint({ provider }: { provider?: string }): React.JSX.Eleme
 }
 
 /** What a retry did (agentStore.retryAfterSignIn). */
-export type RetryOutcome = 'restarted' | 'resumed' | 'elsewhere'
+export type RetryOutcome = 'restarted' | 'resumed' | 'elsewhere' | 'locked'
 
 export interface ReauthBannerProps {
   /** Who is waiting ("QA Tester"). */
@@ -57,7 +64,7 @@ export interface ReauthBannerProps {
   /** It runs on another computer: explain, and offer nothing to start here. */
   elsewhere?: boolean
   /** Restart the agent now that the user has signed in. Leave out when nothing of
-   *  this app runs it (no folder here): the command is shown, with no button. */
+   *  this app runs it (no folder here): no command and no retry — it may run elsewhere. */
   onRetry?: () => void | RetryOutcome | Promise<void | RetryOutcome>
   /** A guided sign-in for this provider (grok's device-code terminal), when there is one. */
   onSignIn?: () => void
@@ -65,15 +72,20 @@ export interface ReauthBannerProps {
   column?: boolean
 }
 
-function useRetry(onRetry: ReauthBannerProps['onRetry']): { busy: boolean; outcome: RetryOutcome | null; retry: () => Promise<void> } {
+function useRetry(onRetry: ReauthBannerProps['onRetry']): { busy: boolean; outcome: RetryOutcome | null; error: string; retry: () => Promise<void> } {
   const [busy, setBusy] = React.useState(false)
   const [outcome, setOutcome] = React.useState<RetryOutcome | null>(null)
+  const [error, setError] = React.useState('')
   const retry = async (): Promise<void> => {
     if (busy) return
     setBusy(true)
-    try { setOutcome((await onRetry?.()) || null) } finally { setBusy(false) }
+    setOutcome(null)
+    setError('')
+    try { setOutcome((await onRetry?.()) || null) }
+    catch (e) { setError(String((e as Error)?.message ?? e)) }
+    finally { setBusy(false) }
   }
-  return { busy, outcome, retry }
+  return { busy, outcome, error, retry }
 }
 
 function ElsewhereText({ name, label }: { name: string; label: string }): React.JSX.Element {
@@ -89,7 +101,7 @@ function ElsewhereText({ name, label }: { name: string; label: string }): React.
 
 export function ReauthBanner({ name, provider, elsewhere = false, onRetry, onSignIn, column = false }: ReauthBannerProps): React.JSX.Element {
   const auth = providerAuthFor(provider || 'claude')
-  const { busy, outcome, retry } = useRetry(onRetry)
+  const { busy, outcome, error, retry } = useRetry(onRetry)
   const away = elsewhere || outcome === 'elsewhere'
   return (
     <div role="alert" style={{ background: 'var(--st-needsyou-wash)', borderBottom: '1px solid var(--st-needsyou-bd)' }}>
@@ -114,8 +126,10 @@ export function ReauthBanner({ name, provider, elsewhere = false, onRetry, onSig
               {name} is paused: {auth.label} asked you to sign in again.
               {onSignIn
                 ? <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>Sign in, then retry. Its work carries on where it stopped.</span>
-                : <ReauthHint provider={provider} />}
+                : <ReauthHint provider={provider} noFolder={!onRetry} />}
               {outcome === 'resumed' && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>It is already running again. Nothing to restart.</span>}
+              {outcome === 'locked' && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>{UNSEEN_LOOP_LOCK_NOTE}</span>}
+              {error && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>{error}</span>}
             </>
           )}
         </span>
@@ -152,7 +166,7 @@ export interface SignInHelpModalProps {
 /** The sign-in help as a dialog: provider, command + Copy, and the checked retry. */
 export function SignInHelpModal({ open, onClose, name = 'This agent', provider, elsewhere = false, onRetry, onOpenAgent }: SignInHelpModalProps): React.JSX.Element {
   const auth = providerAuthFor(provider || 'claude')
-  const { busy, outcome, retry } = useRetry(onRetry)
+  const { busy, outcome, error, retry } = useRetry(onRetry)
   const away = elsewhere || outcome === 'elsewhere'
   React.useEffect(() => { if (outcome === 'restarted') onClose() }, [outcome]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
@@ -183,6 +197,8 @@ export function SignInHelpModal({ open, onClose, name = 'This agent', provider, 
             {auth.label} asked {name} to sign in again.
             <ReauthHint provider={provider} />
             {outcome === 'resumed' && <div role="status" style={{ marginTop: 8, color: 'var(--st-good-ink)' }}>✓ It is already running again. Nothing to restart.</div>}
+            {outcome === 'locked' && <div role="status" style={{ marginTop: 8, color: 'var(--tx-2)' }}>{UNSEEN_LOOP_LOCK_NOTE}</div>}
+            {error && <div role="status" style={{ marginTop: 8, color: 'var(--tx-2)' }}>{error}</div>}
           </>
         )}
       </div>

@@ -14,7 +14,7 @@ import {
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
 import { useAppActions } from '@renderer/services/appActions'
 import { useAgentLastOutput, actions as agentActions } from '@renderer/services/agentStore'
-import { runsElsewhere, RUNS_ELSEWHERE_NOTE } from '@renderer/services/model'
+import { runsElsewhere, RUNS_ELSEWHERE_NOTE, UNSEEN_LOOP_LOCK_NOTE } from '@renderer/services/model'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
 import { AgentLifecycleControls } from './AgentLifecycleControls'
 import { ReauthHint } from './ReauthHint'
@@ -143,9 +143,9 @@ export interface AgentDetailProps {
   taskCount?: { done: number; total: number }
   tab: DetailTab
   onTabChange: (t: DetailTab) => void
-  onStart: () => void
+  onStart: () => void | string | Promise<void | string>
   onStop: () => void
-  onRestart: () => void
+  onRestart: () => void | string | Promise<void | string>
   onOpenFolder: () => void
   onAddTask: (text: string) => void
   onMenu: (e: React.MouseEvent, agent: AgentState) => void
@@ -230,8 +230,13 @@ function AgentDetailView({
     setRetrying(true)
     try {
       const r = await agentActions.retryAfterSignIn(agent.path)
-      setRetryNote(r === 'resumed' ? 'It is already running again. Nothing to restart.' : '')
-    } finally { setRetrying(false) }
+      setRetryNote(
+        r === 'resumed' ? 'It is already running again. Nothing to restart.'
+          : r === 'locked' ? UNSEEN_LOOP_LOCK_NOTE
+            : ''
+      )
+    } catch (e) { setRetryNote(String((e as Error)?.message ?? e)) }
+    finally { setRetrying(false) }
   }
 
   // Reconcile the office indicator with the ONE live session truth (R4 + R6): the
@@ -399,6 +404,7 @@ function AgentDetailView({
             <AgentLifecycleControls
               variant="button"
               hideRestart
+              hideStart={away}
               running={agent.running}
               name={agent.name}
               onStart={onStart}
@@ -511,6 +517,8 @@ function AgentDetailView({
                 variant="button"
                 running={agent.running}
                 name={agent.name}
+                hideStart={away}
+                hideRestart={away}
                 onStart={onStart}
                 onStop={onStop}
                 onRestart={onRestart}

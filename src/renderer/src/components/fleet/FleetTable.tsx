@@ -17,7 +17,7 @@ import {
   tasksLabel,
   washTone
 } from './fleet-helpers'
-import { agentStatus, needsUserAttention, isError } from '@renderer/services/model'
+import { agentStatus, needsUserAttention, isError, runsElsewhere } from '@renderer/services/model'
 
 /**
  * A row's left spine color: STATE first (running → green, needs-you → amber,
@@ -373,12 +373,12 @@ export interface FleetRowProps {
   onSetModel: (a: AgentState, id: string) => Promise<void> | void
   onToggleSelect: () => void
   onOpen: () => void
-  /** Manager lifecycle — Start the agent loop (stopped → running). */
-  onStart: (path: string) => void
+  /** Manager lifecycle — Start the agent loop (stopped → running). A string is a refusal. */
+  onStart: (path: string) => void | string | Promise<void | string>
   /** Stop the agent loop (running → stopped). */
   onStop: (path: string) => void
-  /** Restart (stop then start) — available whenever the agent has a workspace. */
-  onRestart: (path: string) => void
+  /** Restart (stop then start). A string is a refusal to show at the button. */
+  onRestart: (path: string) => void | string | Promise<void | string>
 }
 
 function FleetRowView({
@@ -403,6 +403,8 @@ function FleetRowView({
   const action: RowAction = { kind: actionKind, label: actionLabel, onClick: onAction }
   // Running truth for the lifecycle control: a live loop OR actively working.
   const running = agent.running || agent.activity === 'working'
+  // Online on another computer: Start/Restart are refused, so they are not offered.
+  const away = runsElsewhere(agent)
   const tone = washTone(agent)
   const office = fleetOffice(agent)
   const cls = [
@@ -567,9 +569,9 @@ function FleetRowView({
       )}
 
       {/* ACTION — explicit manager lifecycle (Start when stopped, Stop when running;
-          Restart always, since the agent has a workspace) ahead of the contextual
-          action (Add task / ··· menu). Retry/Re-auth on attention rows is itself a
-          restart, so the Restart button covers it too. */}
+          Restart when the agent has a workspace here). A character that runs on
+          another computer is not started from this one — hide both, and if a
+          refusal still comes back, the control shows it. */}
       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
         <AgentLifecycleControls
           running={running}
@@ -577,6 +579,8 @@ function FleetRowView({
           size={22}
           iconSize={11}
           style={{ gap: 6 }}
+          hideStart={away}
+          hideRestart={away}
           onStart={() => onStart(agent.path)}
           onStop={() => onStop(agent.path)}
           onRestart={() => onRestart(agent.path)}
@@ -633,10 +637,11 @@ export interface FleetTableProps {
   onSetModel: (a: AgentState, id: string) => Promise<void> | void
   onToggleSelect: (path: string) => void
   onOpen: (path: string) => void
-  /** Manager lifecycle actions per row — Start / Stop / Restart the agent loop. */
-  onStart: (path: string) => void
+  /** Manager lifecycle actions per row — Start / Stop / Restart the agent loop.
+   *  Start and Restart may resolve to a refusal string the row shows at the button. */
+  onStart: (path: string) => void | string | Promise<void | string>
   onStop: (path: string) => void
-  onRestart: (path: string) => void
+  onRestart: (path: string) => void | string | Promise<void | string>
   /** What to show when `agents` is empty (first-run vs "no match" differ). */
   empty?: React.ReactNode
 }

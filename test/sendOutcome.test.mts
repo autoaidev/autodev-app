@@ -4,12 +4,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { sendNoteFor, deliveredNote, isConfirmed, plainSendError, savedAsTaskText, sendNoteTtlMs } from '../src/renderer/src/components/agent/sendOutcome.ts'
+import { isAuthError } from '../src/renderer/src/components/office/officeTypes.ts'
 import { steerAnswerOf } from '../src/shared/steerAnswer.ts'
 import { classifyHookActivity, unseenLoopActivity, ORPHAN_PAUSE_MAX_AGE_MS } from '../src/main/hookActivity.ts'
 import { hostPlaceOf, officeSignInOf } from '../src/main/machineIdentity.ts'
 import { importBundled } from './_bundle.mts'
 
-const { runsElsewhere } = await importBundled<typeof import('../src/renderer/src/services/model.ts')>('src/renderer/src/services/model.ts')
+const { runsElsewhere, startRefusal, unseenRetrySettled, retryStartKind, UNSEEN_LOOP_LOCK_NOTE, EXIT_ROOT_BUSY, reauthNoFolderText } = await importBundled<typeof import('../src/renderer/src/services/model.ts')>('src/renderer/src/services/model.ts')
 
 const read = (p: string): string => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 
@@ -80,7 +81,7 @@ test('a sign-in pause with no loop here is believed only while it is recent', ()
   // No loop here: two hours old is history, a minute old still counts.
   assert.equal(classifyHookActivity(tail(twoHours), NOW, NOW - twoHours, undefined, ORPHAN_PAUSE_MAX_AGE_MS), 'idle')
   assert.equal(classifyHookActivity(tail(60_000), NOW, NOW - 60_000, undefined, ORPHAN_PAUSE_MAX_AGE_MS), 'needs-auth')
-  assert.match(read('src/main/agentManager.ts'), /since === undefined \? ORPHAN_PAUSE_MAX_AGE_MS : undefined/)
+  assert.match(read('src/main/agentManager.ts'), /since === undefined && !runsHere \? ORPHAN_PAUSE_MAX_AGE_MS : undefined/)
 })
 
 test('"another computer" only when the office says so; an unseen local loop keeps the command and the retry', () => {
@@ -138,7 +139,8 @@ test('a paused loop the app cannot see never drops out: the office signal outliv
   assert.equal(unseenLoopActivity('working', false), 'working')
   // Wired: the roster's signal reaches readState, and it is asked before the local file.
   const mgr = read('src/main/agentManager.ts')
-  assert.match(mgr, /unseenLoopActivity\(this\._localHookActivity\(path\), !!presence\?\.signIn\)/)
+  assert.match(mgr, /const runsHere = presence\?\.hostPlace === 'here'/)
+  assert.match(mgr, /unseenLoopActivity\(this\._localHookActivity\(path, runsHere\), !!presence\?\.signIn\)/)
   assert.match(mgr, /runsOn: presence\?\.hostPlace/)
   assert.match(read('src/main/index.ts'), /hostPlace: a\.hostPlace, signIn: a\.signIn/)
   assert.match(read('src/main/pixelOffice.ts'), /hostPlace: hostPlaceOf\(a\.host, machineSelf\(\)\),\s+signIn: officeSignInOf\(a\)/)
@@ -151,4 +153,60 @@ test('an unseen loop paused on this computer: the banner has the command and the
   assert.doesNotMatch(office, /if \(a\.online\) return 'elsewhere'/, 'online without a folder is not proof of another computer')
   const banner = read('src/renderer/src/components/agent/ReauthHint.tsx')
   assert.match(banner, /away \? \(\s*<ElsewhereText/, 'the command is hidden only when it runs elsewhere')
+  assert.match(banner, /noFolder=\{!onRetry\}/, 'no folder here: the hint says so, and there is no retry button')
+  assert.match(banner, /reauthNoFolderText/)
+  assert.doesNotMatch(reauthNoFolderText('Claude'), /retry/i)
+  assert.match(reauthNoFolderText('Claude'), /no folder/i)
+  assert.match(reauthNoFolderText('Claude'), /somewhere else/)
+})
+
+test('signed out mid-send is shown, and does not refresh the office list', () => {
+  const sentence = 'Signed out while this was sending.'
+  assert.equal(isAuthError(sentence), false)
+  assert.equal(isAuthError('Session expired — reconnect.'), true)
+  assert.equal(plainSendError(sentence), sentence)
+  assert.match(plainSendError('POST /api/agents/21/steer → 401'), /sign-in has ended/)
+  const office = read('src/renderer/src/views/OfficeView.tsx')
+  assert.match(office, /isAuthError\(/)
+  assert.match(office, /else setActionErr/)
+  assert.match(read('src/main/pixelOffice.ts'), /SIGNED_OUT_MID_SEND/)
+})
+
+test('a second loop the workspace lock refused is not "Restarted"', () => {
+  assert.equal(unseenRetrySettled({ localLoop: true, exitCode: null }), 'pending')
+  assert.equal(unseenRetrySettled({ localLoop: false, exitCode: EXIT_ROOT_BUSY }), 'locked')
+  assert.equal(unseenRetrySettled({ localLoop: false, exitCode: 0 }), 'pending')
+  assert.equal(unseenRetrySettled(null), 'pending')
+  // agent:start never returns the lock sentence. A move says "workspace" and is
+  // a different refusal; only the harness.lock text is the lock.
+  const MOVE_BUSY = 'Your workspace folder is being changed — try again when it finishes.'
+  const OWN_SESSION = 'This character is run by your own session in this folder, so AutoDev doesn’t start a loop here.'
+  const LOOP_WOULD_JOIN = 'Not started: your own session has, or may have, the conversation open that this agent would continue.'
+  assert.equal(retryStartKind('QA runs on another computer, so it is not started here.'), 'elsewhere')
+  assert.equal(retryStartKind('Already running in this workspace — another autodev loop or harness owns it (.autodev/harness.lock). Stop that one first, then Start.'), 'locked')
+  assert.equal(retryStartKind(MOVE_BUSY), 'other')
+  assert.equal(retryStartKind(OWN_SESSION), 'other')
+  assert.equal(retryStartKind(LOOP_WOULD_JOIN), 'other')
+  assert.match(UNSEEN_LOOP_LOCK_NOTE, /lock|refused/i)
+  assert.doesNotMatch(UNSEEN_LOOP_LOCK_NOTE, /Restarted/)
+  assert.match(read('src/renderer/src/views/OfficeView.tsx'), /r === 'locked'/)
+  assert.match(read('src/renderer/src/components/agent/ReauthHint.tsx'), /outcome === 'locked'/)
+  assert.match(read('src/renderer/src/components/agent/AgentDetail.tsx'), /r === 'locked'/)
+  // A refusal that is not the lock is thrown. Each retry button catches it and
+  // shows the sentence, instead of an unhandled rejection and a silent button.
+  assert.match(read('src/renderer/src/components/agent/AgentDetail.tsx'), /catch \(e\) \{ setRetryNote\(String\(\(e as Error\)\?\.message \?\? e\)\) \}/)
+  assert.match(read('src/renderer/src/views/OfficeView.tsx'), /catch \(e\) \{ actions\.toast\(String\(\(e as Error\)\?\.message \?\? e\), true\) \}/)
+  assert.match(read('src/renderer/src/views/FleetView.tsx'), /\.catch\(\(e\) => toast\(String\(\(e as Error\)\?\.message \?\? e\), true\)\)/)
+  assert.match(read('src/renderer/src/components/agent/ReauthHint.tsx'), /catch \(e\) \{ setError\(String\(\(e as Error\)\?\.message \?\? e\)\) \}/)
+  assert.equal(startRefusal({ error: 'nope' }), 'nope')
+  assert.equal(startRefusal({ ok: true }), undefined)
+  assert.equal(startRefusal(null), undefined)
+  const fleet = read('src/renderer/src/components/fleet/FleetTable.tsx')
+  assert.match(fleet, /hideStart=\{away\}/)
+  assert.match(fleet, /hideRestart=\{away\}/)
+  assert.match(fleet, /runsElsewhere\(agent\)/)
+  const agents = read('src/renderer/src/views/AgentsView.tsx')
+  assert.match(agents, /disabled: runsElsewhere\(a\)/)
+  assert.match(read('src/renderer/src/components/agent/AgentLifecycleControls.tsx'), /role="alert"/)
+  assert.ok((read('src/renderer/src/components/agent/AgentLifecycleControls.tsx').match(/!hideRestart/g) || []).length >= 2)
 })

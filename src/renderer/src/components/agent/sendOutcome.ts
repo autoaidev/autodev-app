@@ -47,6 +47,9 @@ export function savedAsTaskText(name: string, reach?: SteerReach): string {
 export function plainSendError(raw: unknown): string {
   const s = String(raw ?? '')
   const code = Number((s.match(/(?:→|->|\bstatus\b|\bHTTP\b)\s*:?\s*(\d{3})\b/i) ?? s.match(/\b([45]\d{2})\b/))?.[1] ?? 0)
+  // Signed out while this send was in flight. Not a dead session, and not a
+  // reason to reload the office list — say what happened to this message.
+  if (/signed out while this was sending/i.test(s)) return 'Signed out while this was sending.'
   if (/not connected to a pixel-office|unauthenticated|session expired|\bexpired\b/i.test(s) || code === 401 || code === 419) {
     return 'Your Pixel Office sign-in has ended. Sign in again, then send it.'
   }

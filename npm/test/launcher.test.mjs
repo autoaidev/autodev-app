@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
@@ -105,8 +106,11 @@ test('ELECTRON_RUN_AS_NODE is stripped from the child environment', () => {
   // Verified empirically: with this set, Electron runs as plain Node and the app
   // exits 0 with no window and no error. Claude Code and some Electron-hosted
   // terminals export it, so a user in one would see "nothing happened".
-  assert.match(SRC, /delete env\.ELECTRON_RUN_AS_NODE/, 'the launcher must delete it');
-  assert.match(SRC, /env: cleanEnv\(\)/, 'and must use the cleaned env when spawning');
+  // Behaviour, not a source-text match: cleanEnv() removes the variable.
+  const { cleanEnv } = createRequire(import.meta.url)(BIN);
+  const env = cleanEnv({ ...process.env, ELECTRON_RUN_AS_NODE: '1', KEEP: '1' });
+  assert.ok(!Object.prototype.hasOwnProperty.call(env, 'ELECTRON_RUN_AS_NODE'), 'cleanEnv removes ELECTRON_RUN_AS_NODE');
+  assert.strictEqual(env.KEEP, '1', 'other variables survive');
   assert.ok(
     !/env: \{ \.\.\.process\.env, ELECTRON_RUN_AS_NODE: undefined \}/.test(SRC),
     'assigning undefined into an env object is not a reliable delete'

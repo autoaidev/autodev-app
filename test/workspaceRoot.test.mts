@@ -239,10 +239,14 @@ test('E2E bug A: a cached "missing" root never hides a root we created; user-fac
   assert.deepEqual(listLocalOffices().map((o) => o.slug), [], 'cached verdict still says missing')
   await probeRootsFresh()
   assert.deepEqual(listLocalOffices().map((o) => o.slug), ['later'])
-  // configure primes probes: a missing legacy root drops out without an explicit probe
+  // configure primes probes: a missing legacy root drops out without an explicit probe.
+  // rootAvailable() would start a probe itself, so this must wait on the cache.
   const gone = path.join(t2.dir, 'gone')
   configureWorkspaceRoots({ custom: t2.custom, legacy: [gone], defaultRoot: t2.def })
-  await new Promise((r) => setTimeout(r, 50))
+  for (const end = Date.now() + 3000; cachedRootAvailability(gone) !== false && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.equal(cachedRootAvailability(gone), false)
   assert.ok(!knownWorkspaceRoots().includes(gone))
 })
 

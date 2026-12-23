@@ -4,7 +4,7 @@ import { AgentRail, AgentAction, BulkAction } from '@renderer/components/agent/A
 import { AgentDetail, DetailTab } from '@renderer/components/agent/AgentDetail'
 import { Inspector } from '@renderer/components/agent/Inspector'
 import { useAgentTasks } from '@renderer/components/agent/useAgentTasks'
-import { AgentState, needsUserAttention, agentHeadline } from '@renderer/services/model'
+import { AgentState, needsUserAttention, agentHeadline, runsElsewhere } from '@renderer/services/model'
 import { useAgents, getAgents, actions, refreshAgents } from '@renderer/services/agentStore'
 import { appendAgentLog, deleteAgentLog, pruneAgentLogs } from '@renderer/services/logBuffer'
 import { AgentConfigModal } from '@renderer/modals/AgentConfigModal'
@@ -265,9 +265,14 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
         case 'stop':
           await actions.stop(p)
           break
-        case 'restart':
-          await actions.restart(p)
+        case 'restart': {
+          // The menu item is disabled when it runs elsewhere. If a refusal still
+          // comes back, say so — restart used to swallow `{ error }` and the click
+          // looked like it did nothing.
+          const err = await actions.restart(p)
+          if (err) appActions.toast(err, true)
           break
+        }
         case 'setup':
           setConfigPath(p)
           break
@@ -392,7 +397,13 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
       : []),
     { separator: true },
     { label: 'Stop loop', icon: 'stop', disabled: !a.running, onClick: () => void onAction('stop', a) },
-    { label: 'Restart', icon: 'restart', onClick: () => void onAction('restart', a) },
+    {
+      label: 'Restart',
+      icon: 'restart',
+      disabled: runsElsewhere(a),
+      title: runsElsewhere(a) ? `${a.name} runs on another computer, so it is not started here. Stop it there first.` : undefined,
+      onClick: () => void onAction('restart', a)
+    },
     // Modern keeps one action in the header (Start/Stop); this one moves here.
     ...(modern
       ? ([{
@@ -460,9 +471,9 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
               taskCount={{ done: todo.done, total: todo.total }}
               tab={detailTab}
               onTabChange={setDetailTab}
-              onStart={() => void actions.start(displayAgent.path)}
-              onStop={() => void actions.stop(displayAgent.path)}
-              onRestart={() => void actions.restart(displayAgent.path)}
+              onStart={() => actions.start(displayAgent.path)}
+              onStop={() => actions.stop(displayAgent.path)}
+              onRestart={() => actions.restart(displayAgent.path)}
               onOpenFolder={() => window.api.openPath(displayAgent.path)}
               onAddTask={(text) => void addTask(displayAgent.path, text)}
               onMenu={openMenu}
