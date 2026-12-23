@@ -18,10 +18,13 @@ const {
   DESKTOP_CLIENT_ID,
   DESKTOP_PROTOCOL_REDIRECT,
   buildAuthorizeUrl,
+  buildSocialRedirectUrl,
   codeChallengeS256,
   generateCodeVerifier,
   isAllowedDesktopRedirect,
+  isBrowserSignInUrl,
   loopbackRedirect,
+  SOCIAL_NEXT_MAX_BYTES,
   officeAuthHeaders,
   parseAccountGrant,
   parseMemoryGrant,
@@ -91,6 +94,67 @@ test('authorize URL is the shared contract and carries no client secret', () => 
   assert.equal(url.searchParams.get('scope'), 'account')
   assert.equal(url.searchParams.get('device_name'), 'desk top')
   assert.equal(url.searchParams.get('client_secret'), null)
+})
+
+test('social redirect wraps the same authorize URL and allow-lists the provider', () => {
+  const authorize = buildAuthorizeUrl({
+    issuer: 'https://app.pixeloffice.org/',
+    redirectUri: 'http://127.0.0.1:54321/callback',
+    state: 'state-value-state-value-state-value',
+    codeChallenge: RFC_CHALLENGE,
+    scope: 'account',
+    deviceName: 'desk'
+  })
+  const authorizeUrl = new URL(authorize)
+  const next = authorizeUrl.pathname + authorizeUrl.search
+  for (const via of ['google', 'github'] as const) {
+    const social = new URL(buildSocialRedirectUrl(authorize, via))
+    assert.equal(social.origin, 'https://app.pixeloffice.org')
+    assert.equal(social.pathname, `/auth/${via}/redirect`)
+    assert.deepEqual([...social.searchParams.keys()], ['next'])
+    assert.equal(social.searchParams.get('next'), next)
+    assert.equal(social.href.includes('code_verifier'), false)
+    assert.equal(isBrowserSignInUrl(social.href), true)
+    const inner = new URL(social.searchParams.get('next')!, social.origin)
+    assert.equal(inner.searchParams.get('state'), 'state-value-state-value-state-value')
+    assert.equal(inner.searchParams.get('code_challenge'), RFC_CHALLENGE)
+    assert.equal(inner.searchParams.get('redirect_uri'), 'http://127.0.0.1:54321/callback')
+    assert.equal(inner.searchParams.get('client_id'), DESKTOP_CLIENT_ID)
+  }
+  const loop = buildSocialRedirectUrl('http://127.0.0.1:8787/oauth/authorize?a=1', 'github')
+  assert.equal(new URL(loop).origin, 'http://127.0.0.1:8787')
+  assert.equal(new URL(loop).pathname, '/auth/github/redirect')
+  assert.equal(isBrowserSignInUrl(loop), true)
+  for (const bad of ['facebook', 'Google', 'google ', '', 'google/../../evil', '../google']) {
+    assert.throws(() => buildSocialRedirectUrl(authorize, bad as 'google'), /not available/)
+  }
+  assert.throws(() => buildSocialRedirectUrl('https://user:pass@app.pixeloffice.org/oauth/authorize?a=1', 'google'))
+  assert.throws(() => buildSocialRedirectUrl('http://evil.example/oauth/authorize?a=1', 'google'))
+  assert.throws(() => buildSocialRedirectUrl('https://app.pixeloffice.org/login', 'google'))
+  assert.throws(() => buildSocialRedirectUrl('https://app.pixeloffice.org/oauth/authorize/extra?a=1', 'google'))
+  const prefix = '/oauth/authorize?'
+  const exact = `https://app.pixeloffice.org${prefix}${'a'.repeat(SOCIAL_NEXT_MAX_BYTES - prefix.length)}`
+  assert.equal(prefix.length + (SOCIAL_NEXT_MAX_BYTES - prefix.length), SOCIAL_NEXT_MAX_BYTES)
+  assert.doesNotThrow(() => buildSocialRedirectUrl(exact, 'google'))
+  assert.throws(() => buildSocialRedirectUrl(exact + 'b', 'google'), /too long/)
+})
+
+test('the browser sign-in guard is https, or http only on 127.0.0.1', () => {
+  assert.equal(isBrowserSignInUrl('https://app.pixeloffice.org/auth/google/redirect?next=%2Foauth%2Fauthorize'), true)
+  assert.equal(isBrowserSignInUrl('http://127.0.0.1:54321/auth/github/redirect?next=%2F'), true)
+  assert.equal(isBrowserSignInUrl('http://127.0.0.1/oauth/authorize'), true)
+  for (const bad of [
+    'http://localhost:54321/auth/google/redirect',
+    'http://[::1]:54321/auth/google/redirect',
+    'http://evil.example/auth/google/redirect',
+    'http://127.0.0.1.evil.example/auth/google/redirect',
+    'https://user:pass@app.pixeloffice.org/auth/google/redirect',
+    'file:///etc/passwd',
+    'autodev://connect',
+    'not a url'
+  ]) {
+    assert.equal(isBrowserSignInUrl(bad), false, bad)
+  }
 })
 
 test('token fields are the authorization-code grant with PKCE and no secret', () => {
@@ -246,6 +310,102 @@ test('end-to-end PKCE against a fake issuer: code is single-use at the client an
   } finally {
     await new Promise<void>((resolve) => issuer.close(() => resolve()))
   }
+})
+
+test('google sign-in opens the social redirect and still finishes on the loopback', async () => {
+  let seen: URL | null = null
+  let tokenBody: Record<string, string> | null = null
+  let port = 0
+  const issuer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'POST' && url.pathname === '/oauth/token') {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        tokenBody = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        const challenge = seen?.searchParams.get('code_challenge')
+        const hashed = createHash('sha256').update(tokenBody!.code_verifier).digest('base64url')
+        if (tokenBody!.code !== 'one-time-code' || hashed !== challenge || tokenBody!.client_id !== DESKTOP_CLIENT_ID) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'invalid_grant' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({
+          access_token: 'pat_fromgoogle1',
+          token_type: 'Bearer',
+          user: { name: 'Ada Lovelace' },
+          api_url: `http://127.0.0.1:${port}`,
+          ws_url: `ws://127.0.0.1:${port}/ws`
+        }))
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise<void>((resolve) => issuer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = issuer.address()
+  port = addr && typeof addr === 'object' ? addr.port : 0
+  try {
+    const result = await runDesktopOAuth({
+      issuer: `http://127.0.0.1:${port}`,
+      scope: 'account',
+      deviceName: 'ci-box',
+      timeoutMs: 4000,
+      via: 'google',
+      openBrowser: async (opened) => {
+        const social = new URL(opened)
+        assert.equal(social.origin, `http://127.0.0.1:${port}`)
+        assert.equal(social.pathname, '/auth/google/redirect')
+        assert.equal(isBrowserSignInUrl(opened), true)
+        const next = social.searchParams.get('next')
+        assert.ok(next?.startsWith('/oauth/authorize?'))
+        seen = new URL(next!, social.origin)
+        assert.equal(seen.searchParams.get('client_id'), 'autodev-desktop')
+        assert.equal(seen.searchParams.get('scope'), 'account')
+        assert.equal(opened.includes('code_verifier'), false)
+        const redirect = seen.searchParams.get('redirect_uri')!
+        const state = seen.searchParams.get('state')!
+        const page = await fetch(`${redirect}?code=one-time-code&state=${encodeURIComponent(state)}`)
+        assert.equal(page.status, 200)
+      }
+    })
+    assert.ok(!('error' in result), 'error' in result ? result.error : '')
+    if ('error' in result) return
+    assert.equal(result.access_token, 'pat_fromgoogle1')
+    assert.equal(tokenBody?.code, 'one-time-code')
+    const again = codeChallengeS256(tokenBody!.code_verifier)
+    assert.equal(again, seen?.searchParams.get('code_challenge'))
+    assert.equal(oauthInFlight(), false)
+  } finally {
+    await new Promise<void>((resolve) => issuer.close(() => resolve()))
+  }
+})
+
+test('a provider that is not google or github is refused before the browser opens', async () => {
+  for (const via of ['facebook', 'Google', 'google ', '', 'google/../../x']) {
+    let opened = false
+    const result = await runDesktopOAuth({
+      issuer: 'https://app.pixeloffice.org',
+      scope: 'account',
+      deviceName: 'ci-box',
+      via,
+      openBrowser: () => { opened = true }
+    })
+    assert.equal(opened, false, via)
+    assert.deepEqual(result, { error: 'That sign-in provider is not available.' })
+    assert.equal(oauthInFlight(), false)
+  }
+  const memory = await runDesktopOAuth({
+    issuer: 'https://syntheticmem.com',
+    scope: 'memory',
+    deviceName: 'ci-box',
+    via: 'google',
+    openBrowser: () => { throw new Error('browser should not open') }
+  })
+  assert.deepEqual(memory, { error: 'That sign-in provider is not available.' })
+  assert.equal(oauthInFlight(), false)
 })
 
 test('access_denied comes back as a cancellation and does not call the token endpoint', async () => {

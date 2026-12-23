@@ -21,6 +21,7 @@
  * This module is pure (no Electron) so the contract can be tested on its own.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { isSocialVia, type SocialVia } from '../shared/authProviders'
 import { isSecureBaseUrl, safeWsUrl } from './officeSanitize'
 
 export const DESKTOP_CLIENT_ID = 'autodev-desktop'
@@ -91,6 +92,19 @@ export function loopbackRedirect(port: number): string {
   return uri
 }
 
+/**
+ * A URL the system browser may open for sign-in. https, or http only when the
+ * host is exactly 127.0.0.1 (not localhost, not ::1). No userinfo. Social
+ * sign-in opens `{origin}/auth/google|github/redirect` and has to pass this too.
+ */
+export function isBrowserSignInUrl(url: string): boolean {
+  let u: URL
+  try { u = new URL(url) } catch { return false }
+  if (u.username || u.password) return false
+  if (u.protocol === 'https:') return true
+  return u.protocol === 'http:' && u.hostname === '127.0.0.1'
+}
+
 /** Origin of a server URL the user typed. https, or http only on loopback. */
 export function issuerOrigin(input: string): string | null {
   const raw = String(input ?? '').trim()
@@ -135,6 +149,41 @@ export function buildAuthorizeUrl(opts: {
     device_name: sanitizeDeviceName(opts.deviceName)
   })
   return `${origin}/oauth/authorize?${q.toString()}`
+}
+
+/**
+ * Pixel Office SafeNext cap. The social hop sends the browser back to
+ * `/oauth/authorize?...` (pathname + search, not an absolute URL). Longer than
+ * this and the server refuses the redirect.
+ */
+export const SOCIAL_NEXT_MAX_BYTES = 8192
+
+/**
+ * Same PKCE authorize URL, opened as a social sign-in.
+ * `GET {origin}/auth/{google|github}/redirect?next=<pathname+search>`.
+ * After the provider, the server redirects to that relative path — the existing
+ * connect screen — and the loopback still receives the code.
+ *
+ * `via` is an allow-list. It is checked before it is placed in the path.
+ */
+export function buildSocialRedirectUrl(authorizeUrl: string, via: SocialVia): string {
+  if (!isSocialVia(via)) throw new Error('That sign-in provider is not available.')
+  let u: URL
+  try { u = new URL(authorizeUrl) } catch { throw new Error('The sign-in link could not be built.') }
+  if (u.username || u.password) throw new Error('Server URL must use https:// (http is only allowed for localhost).')
+  const origin = issuerOrigin(u.origin)
+  if (!origin || origin !== u.origin) throw new Error('Server URL must use https:// (http is only allowed for localhost).')
+  if (u.pathname !== '/oauth/authorize') throw new Error('The sign-in link could not be built.')
+  // Relative path only. SafeNext will not follow an absolute URL, and we will
+  // not hand it one. Hash is not part of the authorize contract.
+  const next = `${u.pathname}${u.search}`
+  if (!next.startsWith('/oauth/authorize') || next.startsWith('//')) {
+    throw new Error('The sign-in link could not be built.')
+  }
+  if (Buffer.byteLength(next) > SOCIAL_NEXT_MAX_BYTES) {
+    throw new Error('The sign-in link is too long for this server.')
+  }
+  return `${origin}/auth/${via}/redirect?next=${encodeURIComponent(next)}`
 }
 
 /** Token-endpoint body. No client_secret. JSON or form — the caller picks the encoding. */

@@ -894,10 +894,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     if (!('error' in r)) setPassword('')
   }, [base, email, password])
   const [browserBusy, setBrowserBusy] = useState(false)
-  const connectBrowser = useCallback(async (server?: string) => {
+  const connectBrowser = useCallback(async (server?: string, via?: 'google' | 'github') => {
     setBrowserBusy(true)
     try {
-      await officeService.connectOAuth(server || base.trim() || 'https://app.pixeloffice.org')
+      await officeService.connectOAuth(server || base.trim() || 'https://app.pixeloffice.org', via)
     } finally {
       setBrowserBusy(false)
     }
@@ -1549,7 +1549,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         onEmail={setEmail}
         onPassword={setPassword}
         onSubmit={(server) => void connect(server)}
-        onBrowserConnect={(server) => void connectBrowser(server)}
+        onBrowserConnect={(server, via) => void connectBrowser(server, via)}
         onBrowserCancel={cancelBrowser}
         browserBusy={browserBusy}
         loading={office.loading}

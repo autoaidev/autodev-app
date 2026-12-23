@@ -369,10 +369,10 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   }, [base, email, password, officeSel])
   const [browserBusy, setBrowserBusy] = useState(false)
   const [oauthNotice, setOauthNotice] = useState('')
-  const connectBrowser = useCallback(async (server?: string) => {
+  const connectBrowser = useCallback(async (server?: string, via?: 'google' | 'github') => {
     setBrowserBusy(true); setErr(''); setOauthNotice('')
     try {
-      const r = await officeService.connectOAuth(server || base.trim() || 'https://app.pixeloffice.org')
+      const r = await officeService.connectOAuth(server || base.trim() || 'https://app.pixeloffice.org', via)
       if ('error' in r) { setErr(r.error); return }
       if (r.notice) setOauthNotice(r.notice)
       setPassword(''); officeSel.setConnected(true); officeSel.setUseOffice(true); setLocalOnly(false); setSignInRequested(false)
@@ -697,7 +697,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
         onEmail={setEmail}
         onPassword={setPassword}
         onSubmit={(server) => void connect(server)}
-        onBrowserConnect={(server) => void connectBrowser(server)}
+        onBrowserConnect={(server, via) => void connectBrowser(server, via)}
         onBrowserCancel={cancelBrowser}
         browserBusy={browserBusy}
         loading={busy}

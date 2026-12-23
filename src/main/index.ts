@@ -34,8 +34,9 @@ import {
 } from './shellIntegration'
 import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
 import { homedir, hostname } from 'os'
+import { fetchAuthProviders } from './authProviders'
 import { cancelDesktopOAuth, runDesktopOAuth } from './oauthFlow'
-import { sanitizeDeviceName } from './oauthPkce'
+import { isBrowserSignInUrl, sanitizeDeviceName } from './oauthPkce'
 import { connectSyntheticMem, removeSyntheticMem } from './syntheticMemConnect'
 import * as ws from './workspaceRoot'
 import * as cf from './characterFolders'
@@ -221,11 +222,13 @@ function deliverOpenFolder(p: string): void {
  * custom protocol handlers) are a known local-file / code-execution vector — and
  * some of these URLs are built from remote pixel-office data (e.g. office.slug).
  */
-/** OAuth authorize URL — https, or http only when the flow already constrained it to loopback. */
+/**
+ * URL the system browser may open for sign-in. https, or http only for
+ * 127.0.0.1 (`isBrowserSignInUrl`). Social sign-in uses the same rule: the page
+ * is `{origin}/auth/google|github/redirect`, still https or that loopback.
+ */
 async function openAuthorizeUrl(url: string): Promise<void> {
-  const u = new URL(url)
-  const loopback = u.protocol === 'http:' && u.hostname === '127.0.0.1'
-  if (u.protocol !== 'https:' && !loopback) throw new Error('Refusing to open a non-http sign-in URL.')
+  if (!isBrowserSignInUrl(url)) throw new Error('Refusing to open a non-http sign-in URL.')
   await shell.openExternal(url)
 }
 
@@ -1032,8 +1035,9 @@ ipcMain.handle('pty:kill', (_e, id: string) => { ptys.kill(id); ownSessionEnded(
 // --- Remote pixel-office: connect + list + operate agents -------------------
 // After a fresh login / token re-verify, immediately refresh office presence so
 // the Agents list reflects online characters without waiting for the 8s poll.
-ipcMain.handle('office:oauth', async (_e, baseUrl: string) => {
+ipcMain.handle('office:oauth', async (_e, baseUrl: string, via?: unknown) => {
   // One-click connect: system browser, PKCE, personal API token (pat_…).
+  // `via` is optional google|github. The flow allow-lists it; anything else errors.
   if (office.hasPendingPurge()) {
     if (moveInFlight || officeOpsInFlight > 0) return { error: 'Finishing the previous sign-out — wait for the workspace folder change to finish, then sign in again.' }
     try { office.stripDeferredKeys() } catch { /* best effort */ }
@@ -1042,7 +1046,8 @@ ipcMain.handle('office:oauth', async (_e, baseUrl: string) => {
     issuer: String(baseUrl ?? ''),
     scope: 'account',
     deviceName: sanitizeDeviceName(hostname()),
-    openBrowser: (url) => openAuthorizeUrl(url)
+    openBrowser: (url) => openAuthorizeUrl(url),
+    ...(via !== undefined && via !== null ? { via } : {})
   })
   if ('error' in grant) return grant
   if (grant.scope !== 'account') return { error: 'The office did not return an account connection.' }
@@ -1051,6 +1056,9 @@ ipcMain.handle('office:oauth', async (_e, baseUrl: string) => {
   return r
 })
 ipcMain.handle('oauth:cancel', () => ({ ok: cancelDesktopOAuth() }))
+// Which social buttons the sign-in card may show. Public, unauthenticated, and
+// null on any failure so a down server still offers browser sign-in.
+ipcMain.handle('office:authProviders', (_e, baseUrl: unknown) => fetchAuthProviders(String(baseUrl ?? '')))
 ipcMain.handle('syntheticmem:oauth', async (_e, issuer?: string, agentPath?: string) => {
   // The bearer is wired here. The renderer only learns whether it worked and the
   // memory agent's name — never the token.

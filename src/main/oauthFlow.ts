@@ -3,8 +3,10 @@
  * POST /oauth/token. No client secret. The browser opener is injected so tests
  * (and Electron) decide how the system browser is launched.
  */
+import { isSocialVia } from '../shared/authProviders'
 import {
   buildAuthorizeUrl,
+  buildSocialRedirectUrl,
   codeChallengeS256,
   generateCodeVerifier,
   generateState,
@@ -32,6 +34,13 @@ export interface OAuthFlowOptions {
   openBrowser: (url: string) => void | Promise<void>
   fetchImpl?: typeof fetch
   timeoutMs?: number
+  /**
+   * Pixel Office social sign-in. Same state, verifier, and loopback as a normal
+   * connect; the browser opens `/auth/{via}/redirect?next=<authorize path>`
+   * instead of `/oauth/authorize`. Allow-list is `google` | `github`. Anything
+   * else is an error and the browser is not opened. Account scope only.
+   */
+  via?: unknown
 }
 
 let inflight = false
@@ -55,6 +64,12 @@ export async function runDesktopOAuth(
   if (inflight) return { error: 'A browser sign-in is already open.' }
   const origin = issuerOrigin(opts.issuer)
   if (!origin) return { error: 'Server URL must use https:// (http is only allowed for localhost).' }
+  // Checked before the loopback exists, so a bad provider cannot hold the
+  // single-flight lock or leave a port open. Omitted `via` is the normal connect.
+  if (opts.via !== undefined && (opts.scope !== 'account' || !isSocialVia(opts.via))) {
+    return { error: 'That sign-in provider is not available.' }
+  }
+  const via = isSocialVia(opts.via) ? opts.via : undefined
   const deviceName = sanitizeDeviceName(opts.deviceName)
   const fetchImpl = opts.fetchImpl ?? fetch
   const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS
@@ -83,10 +98,18 @@ export async function runDesktopOAuth(
       scope: opts.scope,
       deviceName
     })
+    // Social sign-in is the same authorize URL, wrapped as `next`. The provider
+    // sends the user back to it, so state, challenge, and the loopback redirect
+    // do not change.
+    let openUrl = authorizeUrl
+    if (via) {
+      try { openUrl = buildSocialRedirectUrl(authorizeUrl, via) }
+      catch (e) { return { error: String((e as Error)?.message ?? e) } }
+    }
     // Don't block the loopback timer on shell.openExternal. A hung opener used to
     // hold the single-flight lock until it returned.
     const opening = Promise.resolve()
-      .then(() => opts.openBrowser(authorizeUrl))
+      .then(() => opts.openBrowser(openUrl))
       .then(() => '')
       .catch(() => 'Could not open the browser for sign-in.')
     const winner = await Promise.race([

@@ -1,5 +1,6 @@
 import React from 'react'
 import { Button, InfoTip } from '@renderer/ui'
+import { isAuthProviders, type AuthProviders, type SocialVia } from '../../../../shared/authProviders'
 
 /**
  * SignInForm — the ONE shared pixel-office credential form (R11 + R12).
@@ -30,6 +31,11 @@ import { Button, InfoTip } from '@renderer/ui'
  * expert's fields are one click away; the beginner never has to pick between them.
  * Both submit callbacks receive the server that will be used, so a blank field
  * means the default instead of a "Enter the Server URL" refusal.
+ *
+ * When that server says Google or GitHub sign-in is on (`/api/auth/providers`),
+ * those are the first buttons — the same labels as app.pixeloffice.org. They run
+ * the same browser connect, starting at the provider. A server that doesn't say
+ * so keeps the single "Sign in with your browser" button.
  */
 
 export interface SignInFormProps {
@@ -44,8 +50,9 @@ export interface SignInFormProps {
   /** Email + password sign-in. `server` is the URL to use (never blank). */
   onSubmit: (server: string) => void
   /** One-click OAuth (system browser, PKCE). When set, it is the primary action.
-   *  `server` is the URL to use (never blank). */
-  onBrowserConnect?: (server: string) => void
+   *  `server` is the URL to use (never blank). `via` is Google or GitHub when
+   *  the user picked that provider; omitted for the office's own sign-in page. */
+  onBrowserConnect?: (server: string, via?: SocialVia) => void
   /** Shown while the browser sign-in is waiting. Closes the loopback. */
   onBrowserCancel?: () => void
   browserBusy?: boolean
@@ -169,7 +176,10 @@ export function SignInForm({
   const [serverOpen, setServerOpen] = React.useState(false)
   const [emailOpen, setEmailOpen] = React.useState(!onBrowserConnect)
   // Which action the user last pressed, so its answer shows AT that button.
-  const [lastAction, setLastAction] = React.useState<'browser' | 'email'>(onBrowserConnect ? 'browser' : 'email')
+  const [lastAction, setLastAction] = React.useState<'browser' | 'google' | 'github' | 'email'>(onBrowserConnect ? 'browser' : 'email')
+  // What this server offers. Null until it answers — and on any failure — so we
+  // never show "Continue with Google" for a server that didn't say yes.
+  const [providers, setProviders] = React.useState<AuthProviders | null>(null)
 
   const baseValid = urlLooksValid(base)
   const baseMalformed = base.trim() !== '' && !baseValid
@@ -178,6 +188,43 @@ export function SignInForm({
   const isDefaultServer = server.replace(/\/+$/, '') === DEFAULT_BASE
   const showServerField = serverOpen || baseMalformed
   const showEmail = emailOpen || !onBrowserConnect
+  const showGoogle = !!providers?.google
+  const showGithub = !!providers?.github
+  const showSocial = showGoogle || showGithub
+  // Boolean, not the callback. Callers pass a fresh function every render; depending
+  // on that would clear the buttons and refetch on every parent update.
+  const browserOffered = !!onBrowserConnect
+  const providersServer = React.useRef<string | null>(null)
+
+  // Ask the chosen server which social buttons to show. The first load for a server
+  // is immediate. A later edit waits a beat so a half-typed address does not fetch,
+  // and the previous host's Google button is cleared at once.
+  React.useEffect(() => {
+    if (!browserOffered || baseMalformed) {
+      setProviders(null)
+      return
+    }
+    let cancelled = false
+    const sameServer = providersServer.current === server
+    const delay = providersServer.current === null || sameServer ? 0 : 250
+    if (providersServer.current !== null && !sameServer) setProviders(null)
+    providersServer.current = server
+    const timer = window.setTimeout(() => {
+      const load = window.api?.officeAuthProviders
+      if (!load) return
+      void load(server).then(
+        (p) => {
+          if (cancelled) return
+          setProviders(isAuthProviders(p) ? { google: p.google, github: p.github, signup: p.signup } : null)
+        },
+        () => { if (!cancelled) setProviders(null) }
+      )
+    }, delay)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [browserOffered, baseMalformed, server])
 
   // Clear any prior test result when the URL changes.
   const onBaseChange = (v: string): void => {
@@ -194,12 +241,12 @@ export function SignInForm({
     return true
   }
 
-  const browser = (): void => {
+  const browser = (via?: SocialVia): void => {
     if (!onBrowserConnect || loading || browserBusy) return
-    setLastAction('browser')
+    setLastAction(via ?? 'browser')
     if (refuseBadServer()) return
     setMissing(null)
-    onBrowserConnect(server)
+    onBrowserConnect(server, via)
   }
 
   const submit = (): void => {
@@ -284,6 +331,13 @@ export function SignInForm({
 .signin-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
 .signin-reveal{animation:signin-reveal .22s ease-out}
 @keyframes signin-reveal{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.signin-social{box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:44px;padding:10px 14px;border-radius:var(--r-button);border:1px solid var(--bd-strong);background:var(--bg-panel);color:var(--tx-1);font-family:var(--font-sans);font-size:var(--fs-body);font-weight:600;line-height:1.2;cursor:pointer}
+.signin-social:hover:not(:disabled){border-color:var(--accent)}
+.signin-social:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.signin-social:disabled{cursor:not-allowed;opacity:.55}
+.signin-social-mark{flex:none;display:block}
+.signin-or{display:flex;align-items:center;gap:10px;margin:10px 0 0;color:var(--tx-4);font-size:11px;letter-spacing:.04em}
+.signin-or:before,.signin-or:after{content:"";flex:1;height:1px;background:var(--bd-1)}
 @media (prefers-reduced-motion: reduce){.signin-reveal{animation:none}}`}</style>
       <form
         onSubmit={(e) => {
@@ -315,8 +369,25 @@ export function SignInForm({
 
         {onBrowserConnect && (
           <>
-            <Button variant="cta" type="button" block disabled={loading || browserBusy} onClick={browser}>
-              {browserBusy ? 'Waiting for your browser…' : 'Sign in with your browser'}
+            {showSocial && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {showGoogle && (
+                  <button type="button" className="signin-social" disabled={loading || browserBusy} onClick={() => browser('google')}>
+                    <GoogleMark />
+                    {browserBusy && lastAction === 'google' ? 'Waiting for your browser…' : 'Continue with Google'}
+                  </button>
+                )}
+                {showGithub && (
+                  <button type="button" className="signin-social" disabled={loading || browserBusy} onClick={() => browser('github')}>
+                    <GitHubMark />
+                    {browserBusy && lastAction === 'github' ? 'Waiting for your browser…' : 'Continue with GitHub'}
+                  </button>
+                )}
+              </div>
+            )}
+            {showSocial && <div className="signin-or" role="separator">or</div>}
+            <Button variant={showSocial ? 'secondary' : 'cta'} type="button" block disabled={loading || browserBusy} onClick={() => browser()} style={showSocial ? { marginTop: 10 } : undefined}>
+              {browserBusy && lastAction === 'browser' ? 'Waiting for your browser…' : 'Sign in with your browser'}
             </Button>
             {browserBusy && (
               <p role="status" className="signin-reveal" style={{ margin: '8px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-3)', lineHeight: 1.45 }}>
@@ -328,10 +399,14 @@ export function SignInForm({
                 Cancel
               </Button>
             )}
-            {problem && lastAction === 'browser' && !browserBusy && problemLine}
+            {problem && lastAction !== 'email' && !browserBusy && problemLine}
             {!browserBusy && (
               <p style={{ margin: '8px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
-                Sign in or create a free account. The app never sees your password.
+                {providers?.signup === false
+                  ? 'Sign in with an existing account. The app never sees your password.'
+                  : showSocial
+                    ? 'Or sign in on the office page. The app never sees your password.'
+                    : 'Sign in or create a free account. The app never sees your password.'}
               </p>
             )}
           </>
@@ -456,16 +531,43 @@ export function SignInForm({
           </div>
         )}
 
-        {/* Create-account line — never a dead click (see openSignUp). */}
-        <p style={{ margin: '16px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
-          No account yet?{' '}
-          <button type="button" className="signin-link" onClick={openSignUp} style={linkButton}>
-            {isDefaultServer ? 'See what a Pixel Office is and sign up' : `Open ${host}`}
-          </button>
-        </p>
+        {/* Create-account line — never a dead click (see openSignUp). Hidden when
+            this server has said sign-up is closed; an unknown server keeps the link. */}
+        {providers && providers.signup === false ? (
+          <p style={{ margin: '16px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
+            Sign-up is closed on this server. Use an existing account.
+          </p>
+        ) : (
+          <p style={{ margin: '16px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.45 }}>
+            No account yet?{' '}
+            <button type="button" className="signin-link" onClick={openSignUp} style={linkButton}>
+              {isDefaultServer ? 'See what a Pixel Office is and sign up' : `Open ${host}`}
+            </button>
+          </p>
+        )}
         {footer && <div style={{ marginTop: 16 }}>{footer}</div>}
       </form>
     </div>
+  )
+}
+
+/** The same marks as app.pixeloffice.org's sign-in buttons. Decorative. */
+function GoogleMark(): React.JSX.Element {
+  return (
+    <svg className="signin-social-mark" viewBox="0 0 48 48" width="18" height="18" aria-hidden="true">
+      <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.7-.4-3.5z" />
+      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.6 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.3 0-9.7-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.3 4.2-4.2 5.6l6.2 5.2C37.4 38.4 44 34 44 24c0-1.3-.1-2.7-.4-3.5z" />
+    </svg>
+  )
+}
+
+function GitHubMark(): React.JSX.Element {
+  return (
+    <svg className="signin-social-mark" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+      <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+    </svg>
   )
 }
 

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { CloudTeammateOptions, CloudPayload } from '../shared/cloudTeammate'
 import type { CloudAgentsFetch, CloudAgentsPrefs, CloudAgentsSave } from '../shared/cloudAgentsAccount'
+import type { AuthProviders, SocialVia } from '../shared/authProviders'
 
 /** "Run remotely" (AUT-54) — mirrors main/remoteRunArgs.ts (CLI `autodev remote run` contract). */
 export interface RemoteRunRequest {
@@ -464,11 +465,15 @@ const api = {
   // Remote pixel-office — connect + list + operate agents
   officeLogin: (baseUrl: string, email: string, password: string) => ipcRenderer.invoke('office:login', baseUrl, email, password),
   /** One-click Pixel Office connect (OAuth PKCE, scope account → pat_…).
-   *  `notice` is set when the personal token could not be sealed and stays in memory only. */
-  officeOAuth: (baseUrl: string): Promise<{ ok: true; user: unknown; notice?: string } | { error: string }> =>
-    ipcRenderer.invoke('office:oauth', baseUrl),
+   *  `notice` is set when the personal token could not be sealed and stays in memory only.
+   *  `via` starts the same flow at Google or GitHub (`/auth/{via}/redirect`). */
+  officeOAuth: (baseUrl: string, via?: SocialVia): Promise<{ ok: true; user: unknown; notice?: string } | { error: string }> =>
+    ipcRenderer.invoke('office:oauth', baseUrl, via),
   /** Stop a browser sign-in that is still waiting on the loopback redirect. */
   oauthCancel: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('oauth:cancel'),
+  /** Public sign-in providers for a server. Null when the server can't say. */
+  officeAuthProviders: (baseUrl: string): Promise<AuthProviders | null> =>
+    ipcRenderer.invoke('office:authProviders', baseUrl),
   /** One-click SyntheticMem connect. Main wires the MCP bearer; the renderer gets the agent name only. */
   syntheticMemOAuth: (issuer: string, agentPath: string): Promise<{ ok: true; agentName: string } | { error: string }> =>
     ipcRenderer.invoke('syntheticmem:oauth', issuer, agentPath),
