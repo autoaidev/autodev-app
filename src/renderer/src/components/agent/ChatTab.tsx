@@ -381,6 +381,19 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
     }
   }
 
+  // Every hook stays ABOVE the early return below: the "unavailable" card comes and
+  // goes (the agent list loads, the office session connects), and a hook after that
+  // return changes the hook count between renders — React then throws and the whole
+  // Agents screen is replaced by "Agents hit an error".
+  // The newest message this user steered — the one bubble that carries Sent / Delivered.
+  const lastSteerId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'user' && messages[i].kind === 'steer') return messages[i].id
+    return ''
+  }, [messages])
+  // The composer's "Sent" becomes "Delivered" when the office reports the confirmation.
+  useEffect(() => {
+    if (isConfirmed(note, messages)) setNote(deliveredNote(shownName))
+  }, [note, messages, shownName])
   if (agent !== null && unavailable) {
     return (
       <div className="dv-chat" ref={rootRef}>
@@ -405,15 +418,6 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
   // The feed error is the service's load error. A send failure is shown at the
   // composer instead (see note) — up here it was a screen away from the button.
   const shownError = error
-  // The newest message this user steered — the one bubble that carries Sent / Delivered.
-  const lastSteerId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'user' && messages[i].kind === 'steer') return messages[i].id
-    return ''
-  }, [messages])
-  // The composer's "Sent" becomes "Delivered" when the office reports the confirmation.
-  useEffect(() => {
-    if (isConfirmed(note, messages)) setNote(deliveredNote(shownName))
-  }, [note, messages, shownName])
   // The route is not settled yet (the office list is still loading): show that, and
   // send nothing until it is.
   const routing = !!route && !route.ok
