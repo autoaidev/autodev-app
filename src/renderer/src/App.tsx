@@ -108,6 +108,8 @@ function AppBody(): JSX.Element {
   // duplicates. It owns the clock, so a re-render of this shell never restarts it.
   const [toast, setToastState] = useState<ToastState | null>(null)
   const toastFocusRef = useRef(false)
+  // Where the keyboard focus was before it went into a toast, to give it back on Dismiss.
+  const toastReturnRef = useRef<HTMLElement | null>(null)
   const toastCtl = useRef<ToastController | null>(null)
   if (!toastCtl.current) toastCtl.current = new ToastController(setToastState)
   const setToast = useCallback((t: { msg: string; err?: boolean }) => {
@@ -328,7 +330,7 @@ function AppBody(): JSX.Element {
 
       </div>
 
-      {toast && <Toast key={toast.id} toast={toast} ctl={toastCtl.current!} takeFocus={toastFocusRef.current} />}
+      {toast && <Toast key={toast.id} toast={toast} ctl={toastCtl.current!} takeFocus={toastFocusRef.current} returnRef={toastReturnRef} />}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       <HelpPanel open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
@@ -378,7 +380,7 @@ function OpenFolderBridge(): null {
  * It stays as long as its text needs (toastModel), waits while the pointer or the
  * keyboard focus is on it, and can be closed. An error is announced at once.
  */
-function Toast({ toast, ctl, takeFocus }: { toast: ToastState; ctl: ToastController; takeFocus: boolean }): JSX.Element {
+function Toast({ toast, ctl, takeFocus, returnRef }: { toast: ToastState; ctl: ToastController; takeFocus: boolean; returnRef: React.MutableRefObject<HTMLElement | null> }): JSX.Element {
   // One element per message (keyed by its id in AppBody): the timing and the
   // hover / focus holds live in the controller, which starts each message clean.
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -387,7 +389,14 @@ function Toast({ toast, ctl, takeFocus }: { toast: ToastState; ctl: ToastControl
     // only when this message appears
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  const onClose = (): void => ctl.dismiss()
+  const onClose = (): void => {
+    // Dismiss removes the focused button: hand the focus back to where it came from
+    // instead of dropping it on <body> (the user would Tab from the top again).
+    const back = returnRef.current
+    returnRef.current = null
+    ctl.dismiss()
+    if (back && back.isConnected) back.focus()
+  }
   const err = toast.err
   return (
     <div
@@ -396,7 +405,11 @@ function Toast({ toast, ctl, takeFocus }: { toast: ToastState; ctl: ToastControl
       aria-live={err ? 'assertive' : 'polite'}
       onMouseEnter={() => ctl.hold('hover', true)}
       onMouseLeave={() => ctl.hold('hover', false)}
-      onFocus={() => ctl.hold('focus', true)}
+      onFocus={(e) => {
+        const from = e.relatedTarget as HTMLElement | null
+        if (from && !from.closest('.ad-toast')) returnRef.current = from
+        ctl.hold('focus', true)
+      }}
       onBlur={() => ctl.hold('focus', false)}
       style={{
         position: 'fixed',
