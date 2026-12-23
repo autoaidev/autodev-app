@@ -107,7 +107,7 @@ export function rowViewOf(c: {
   const pin = st.key === 'sign-in' || st.key === 'needs-you'
   const tone: NavTone = pin ? 'attention' : st.key === 'waiting' ? 'waiting' : st.key === 'working' ? 'working' : st.key === 'offline' ? 'offline' : 'idle'
   const preview = pin && c.needsAuth
-    ? 'Sign-in needed'
+    ? 'Needs sign-in'
     : st.key === 'waiting'
       ? 'Continues by itself when the provider is back'
       : c.working && c.text

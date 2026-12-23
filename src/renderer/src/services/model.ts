@@ -361,7 +361,9 @@ export type MetaTone = 'default' | 'amber' | 'red' | 'idle'
  * we surface that instead of the bare id, since it's the most differentiating bit.
  */
 export function rowMeta(a: AgentState, modelLabel?: string, advanced = true): { text: string; tone: MetaTone; mono: boolean } {
-  if (a.activity === 'needs-auth') return { text: 'waiting on you', tone: 'amber', mono: false }
+  // "needs sign-in", the words every other surface uses for this state — "waiting on
+  // you" did not say for what.
+  if (a.activity === 'needs-auth') return { text: 'needs sign-in', tone: 'amber', mono: false }
   if (a.activity === 'rate-limited') return { text: a.error || 'rate-limited', tone: 'amber', mono: false }
   if (a.activity === 'provider-wait') {
     const w = providerWaitOf(a)
@@ -469,7 +471,7 @@ export function attentionSummary(a: AgentState): string | null {
   const who = agentHeadline(a)
   switch (a.activity) {
     case 'needs-auth':
-      return `${who} needs you to re-authenticate before it can continue.`
+      return `${who} needs you to sign in again before it can continue.`
     case 'rate-limited':
       return a.error || `${who} is rate-limited and waiting to retry.`
     case 'provider-wait': {

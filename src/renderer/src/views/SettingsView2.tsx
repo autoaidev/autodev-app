@@ -1163,7 +1163,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 </div>
                 <div style={S.rowDesc}>
                   Off by default. When on, show OS notifications only for agent
-                  exceptions (needs re-auth, crashed, rate-limited). Routine progress
+                  exceptions (needs sign-in, failed, rate-limited). Routine progress
                   stays in-app.
                 </div>
               </div>
@@ -2221,7 +2221,7 @@ function KeyUsageCard({ u }: { u: KeyUsage }): JSX.Element {
   const title = u.label || providerLabel(u.provider) || u.provider
   const errMsg =
     u.error === 'reauth_required'
-      ? 'Login expired — re-authenticate this account to resume.'
+      ? 'Sign-in expired — sign in to this account again to resume.'
       : u.error === 'rate_limited'
         ? 'Rate-limited by the provider — resumes when the window clears.'
         : u.error

@@ -87,7 +87,7 @@ test('office actions: one rule for the Classic card buttons and the Modern menu'
 test('"Needs you" pins only what the user can unblock, never a provider outage', () => {
   const base = { online: true, needsAuth: false, working: false }
   const signIn = rowViewOf({ ...base, needsAuth: true })
-  assert.deepEqual([signIn.pin, signIn.tone, signIn.status, signIn.preview], [true, 'attention', 'Needs you', 'Sign-in needed'])
+  assert.deepEqual([signIn.pin, signIn.tone, signIn.status, signIn.preview], [true, 'attention', 'Needs you', 'Needs sign-in'])
   // Grok is down: amber on the cards, but it recovers by itself — not pinned.
   const outage = rowViewOf({ ...base, working: true, waitingFor: 'Grok', text: 'Build the table' })
   assert.deepEqual([outage.pin, outage.tone, outage.status], [false, 'waiting', 'Waiting for Grok'])
