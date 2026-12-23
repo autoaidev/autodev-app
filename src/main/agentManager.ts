@@ -1,4 +1,5 @@
 import { spawn, execFile, ChildProcess } from 'child_process'
+import { execFileTimed } from './cliExec'
 import { augmentPath } from './spawnEnv'
 import { EventEmitter } from 'events'
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, statSync, openSync, readSync, closeSync, watch, FSWatcher, readdirSync, readlinkSync, realpathSync, rmSync } from 'fs'
@@ -2277,15 +2278,12 @@ export class AgentManager extends EventEmitter {
   }
 
   // --- CLI passthrough (init/config/connect/export/import/status) ----------
-  runCli(args: string[], cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
-    return new Promise((resolve) => {
-      const cliJs = resolveCliJs()
-      if (!cliJs) return resolve({ stdout: '', stderr: 'autodev CLI not found', code: 1 })
-      const { cmd, baseEnv } = nodeRunner()
-      execFile(cmd, [cliJs, ...args], { cwd, env: baseEnv, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-        resolve({ stdout: stdout || '', stderr: stderr || (err ? String(err.message) : ''), code: err ? (err as any).code ?? 1 : 0 })
-      })
-    })
+  /** `timeoutMs`: kill the CLI and answer with code 124 (EXIT_TIMED_OUT) when it takes longer. */
+  runCli(args: string[], cwd?: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string; code: number }> {
+    const cliJs = resolveCliJs()
+    if (!cliJs) return Promise.resolve({ stdout: '', stderr: 'autodev CLI not found', code: 1 })
+    const { cmd, baseEnv } = nodeRunner()
+    return execFileTimed(cmd, [cliJs, ...args], { cwd, env: baseEnv, maxBuffer: 8 * 1024 * 1024, timeoutMs })
   }
 
   /**
