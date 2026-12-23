@@ -39,3 +39,73 @@ export function nextToast(prev: ToastState | null, incoming: { msg: string; err?
   if (prev && prev.msg === msg && prev.err === err) return { ...prev }
   return { id: (prev?.id ?? 0) + 1, msg, err, ms: toastDuration(msg, err) }
 }
+
+type TimerApi = { set: (fn: () => void, ms: number) => unknown; clear: (h: unknown) => void }
+const REAL_TIMERS: TimerApi = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) }
+
+/**
+ * The one toast on screen and its clock, outside React.
+ *
+ * The clock and the "wait while it is hovered or focused" flags used to live in the
+ * component, which went wrong twice: the flags survived when a DIFFERENT message
+ * replaced the one being hovered (its element was removed, so no mouseleave or blur
+ * ever came and the new toast never left), and the timer restarted on every render
+ * of the app shell. Here a new message starts with no holds, and nothing but
+ * show / hold / dismiss touches the timer.
+ */
+export class ToastController {
+  private toast: ToastState | null = null
+  private holds = new Set<'hover' | 'focus'>()
+  private timer: unknown = null
+
+  private readonly onChange: (t: ToastState | null) => void
+  private readonly timers: TimerApi
+
+  constructor(onChange: (t: ToastState | null) => void, timers: TimerApi = REAL_TIMERS) {
+    this.onChange = onChange
+    this.timers = timers
+  }
+
+  get current(): ToastState | null { return this.toast }
+  get held(): boolean { return this.holds.size > 0 }
+
+  /** Show a message. The same one again renews its time; a different one starts clean. */
+  show(incoming: { msg: string; err?: boolean }): void {
+    const next = nextToast(this.toast, incoming)
+    if (!next || next === this.toast) return
+    const replaced = !this.toast || next.id !== this.toast.id
+    // The old element is gone, and with it the pointer / focus that held it.
+    if (replaced) this.holds.clear()
+    this.toast = next
+    this.arm()
+    if (replaced) this.onChange(next)
+  }
+
+  /** The pointer or the keyboard focus entered (true) or left (false) the toast. */
+  hold(kind: 'hover' | 'focus', on: boolean): void {
+    if (!this.toast || this.holds.has(kind) === on) return
+    if (on) this.holds.add(kind)
+    else this.holds.delete(kind)
+    this.arm()
+  }
+
+  dismiss(): void {
+    this.stop()
+    this.holds.clear()
+    if (!this.toast) return
+    this.toast = null
+    this.onChange(null)
+  }
+
+  private stop(): void {
+    if (this.timer !== null) this.timers.clear(this.timer)
+    this.timer = null
+  }
+
+  /** (Re)start the clock for the current toast, unless something holds it. */
+  private arm(): void {
+    this.stop()
+    if (!this.toast || this.held) return
+    this.timer = this.timers.set(() => { this.timer = null; this.dismiss() }, this.toast.ms)
+  }
+}

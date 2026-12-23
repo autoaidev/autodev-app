@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppShell, ErrorBoundary, CommandPalette, Icon, type Command } from '@renderer/ui'
-import { nextToast, type ToastState } from '@renderer/services/toastModel'
+import { ToastController, type ToastState } from '@renderer/services/toastModel'
 import { CliStatusProvider } from '@renderer/services/cliStatus'
 import { AdvancedModeProvider } from '@renderer/services/advancedMode'
 import { ThemeProvider } from '@renderer/services/theme'
@@ -104,10 +104,17 @@ function AppBody(): JSX.Element {
   // the AppShell we wrap the content views in. Sourced from the shared agent store
   // so every consumer sees one live tally (no per-view listAgents poll).
   const { running, needsYou } = useFleetCounts()
+  // Every toast in the app comes through one controller: one style, one place, no
+  // duplicates. It owns the clock, so a re-render of this shell never restarts it.
   const [toast, setToastState] = useState<ToastState | null>(null)
-  // Every toast in the app comes through here: one style, one place, no duplicates.
-  const setToast = useCallback((t: { msg: string; err?: boolean } | null) => {
-    setToastState((prev) => (t ? nextToast(prev, t) : null))
+  const toastFocusRef = useRef(false)
+  const toastCtl = useRef<ToastController | null>(null)
+  if (!toastCtl.current) toastCtl.current = new ToastController(setToastState)
+  const setToast = useCallback((t: { msg: string; err?: boolean }) => {
+    // Replacing a toast removes its element; if the keyboard focus was on its
+    // Dismiss button, hand it to the new one instead of dropping it on <body>.
+    toastFocusRef.current = !!document.activeElement?.closest?.('.ad-toast')
+    toastCtl.current?.show(t)
   }, [])
   // Optional folder seed for the Make-app funnel — set when a caller routes to
   // "new agent" with a specific folder (e.g. Sessions' "Open as agent" on a
@@ -321,7 +328,7 @@ function AppBody(): JSX.Element {
 
       </div>
 
-      {toast && <Toast toast={toast} onClose={() => setToastState(null)} />}
+      {toast && <Toast key={toast.id} toast={toast} ctl={toastCtl.current!} takeFocus={toastFocusRef.current} />}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       <HelpPanel open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
@@ -371,26 +378,26 @@ function OpenFolderBridge(): null {
  * It stays as long as its text needs (toastModel), waits while the pointer or the
  * keyboard focus is on it, and can be closed. An error is announced at once.
  */
-function Toast({ toast, onClose }: { toast: ToastState; onClose: () => void }): JSX.Element {
-  const [held, setHeld] = useState(false)
-  // `toast` is a new object whenever the same message is sent again, so the time
-  // renews; `id` stays, so the element (and its entry motion) does not restart.
+function Toast({ toast, ctl, takeFocus }: { toast: ToastState; ctl: ToastController; takeFocus: boolean }): JSX.Element {
+  // One element per message (keyed by its id in AppBody): the timing and the
+  // hover / focus holds live in the controller, which starts each message clean.
+  const closeRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    if (held) return
-    const t = window.setTimeout(onClose, toast.ms)
-    return () => window.clearTimeout(t)
-  }, [toast, held, onClose])
+    if (takeFocus) closeRef.current?.focus()
+    // only when this message appears
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const onClose = (): void => ctl.dismiss()
   const err = toast.err
   return (
     <div
-      key={toast.id}
       className="ad-toast"
       role={err ? 'alert' : 'status'}
       aria-live={err ? 'assertive' : 'polite'}
-      onMouseEnter={() => setHeld(true)}
-      onMouseLeave={() => setHeld(false)}
-      onFocus={() => setHeld(true)}
-      onBlur={() => setHeld(false)}
+      onMouseEnter={() => ctl.hold('hover', true)}
+      onMouseLeave={() => ctl.hold('hover', false)}
+      onFocus={() => ctl.hold('focus', true)}
+      onBlur={() => ctl.hold('focus', false)}
       style={{
         position: 'fixed',
         bottom: 24,
@@ -412,7 +419,7 @@ function Toast({ toast, onClose }: { toast: ToastState; onClose: () => void }): 
       }}
     >
       <span style={{ flex: 1, minWidth: 0, padding: '4px 0', overflowWrap: 'anywhere' }}>{toast.msg}</span>
-      <button type="button" className="ad-toast__close" aria-label="Dismiss message" title="Dismiss" onClick={onClose}>
+      <button ref={closeRef} type="button" className="ad-toast__close" aria-label="Dismiss message" title="Dismiss" onClick={onClose}>
         <Icon name="close" size={12} />
       </button>
     </div>
