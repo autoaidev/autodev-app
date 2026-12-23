@@ -9,7 +9,8 @@
  */
 
 import type { AgentState } from '@renderer/services/model'
-import { officeLabel } from '@renderer/services/model'
+import { officeLabel, ACTIVITY_LABEL as ACTIVITY_WORDS } from '@renderer/services/model'
+import { providerAuthFor } from '@renderer/lib/providers'
 
 export type { Activity, AgentState, WashTone } from '@renderer/services/model'
 export {
@@ -68,4 +69,25 @@ export function officeCountOf(agents: AgentState[]): number {
 /** True when any agent in the set is actively running (drives ELAPSED column). */
 export function anyRunning(agents: AgentState[]): boolean {
   return agents.some((a) => a.running || a.activity === 'working')
+}
+
+/**
+ * The MODEL cell's text. The commonest value, "Provider default (Opus 4.8)", was cut
+ * to "Provider default (…" at every window width — the one word that differs between
+ * rows was the part that got cut. Lead with the model; the column stays narrow.
+ */
+export function fleetModelLabel(display: string): string {
+  const m = /^Provider default \((.+)\)$/.exec(display)
+  return m ? `${m[1]} · default` : display
+}
+
+/**
+ * Why an agent is in the "Needs you" tile, in the few words the tile has room for.
+ * For a sign-in pause main's sentence ("Provider login expired — re-authenticate to
+ * resume.") was cut to "Provider login expir…"; the tile's own "Sign in" link is the
+ * fix, so the reason only has to name it.
+ */
+export function needsYouReason(a: Pick<AgentState, 'activity' | 'error' | 'authProvider' | 'provider'>): string {
+  if (a.activity === 'needs-auth') return `needs sign-in to ${providerAuthFor(a.authProvider || a.provider || 'claude').label}`
+  return a.error || ACTIVITY_WORDS[a.activity]
 }

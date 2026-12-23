@@ -2,7 +2,7 @@ import React from 'react'
 import { StatusDot } from '@renderer/ui'
 import { providerAccent } from '@renderer/services/identity'
 import { agentHeadline } from '@renderer/services/model'
-import { AgentState, ACTIVITY_LABEL, dotStatus, providerFamily } from './fleet-helpers'
+import { AgentState, dotStatus, needsYouReason, providerFamily } from './fleet-helpers'
 
 /** Uppercase section label shared by all three tiles. */
 function SectionLabel({
@@ -147,9 +147,9 @@ export function NeedsYouTile({ agents, actionFor }: NeedsYouTileProps): React.JS
                     overflow: 'hidden',
                     textOverflow: 'ellipsis'
                   }}
-                  title={a.error || ACTIVITY_LABEL[a.activity]}
+                  title={needsYouReason(a)}
                 >
-                  {a.error || ACTIVITY_LABEL[a.activity]}
+                  {needsYouReason(a)}
                 </span>
                 <button
                   type="button"

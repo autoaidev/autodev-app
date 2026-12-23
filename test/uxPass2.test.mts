@@ -130,3 +130,15 @@ test('the crash card speaks plainly, and changes its advice when a retry crashed
   assert.equal(errorFallbackCopy(undefined, 1).title, 'This screen ran into a problem')
   for (const c of [first, again]) assert.doesNotMatch(c.title + c.body, /React|minified|invariant/i)
 })
+
+// ── fleet ───────────────────────────────────────────────────────────────────
+test('fleet: the model cell leads with the model, and a sign-in pause names its fix', async () => {
+  const h = await importBundled<typeof import('../src/renderer/src/components/fleet/fleet-helpers.ts')>('src/renderer/src/components/fleet/fleet-helpers.ts')
+  assert.equal(h.fleetModelLabel('Provider default (Opus 4.8)'), 'Opus 4.8 · default')
+  assert.equal(h.fleetModelLabel('Grok 4 · 256k'), 'Grok 4 · 256k')
+  assert.equal(h.fleetModelLabel('Provider default'), 'Provider default')
+  const base = { activity: 'needs-auth', error: 'Provider login expired — re-authenticate to resume.', provider: 'claude-cli' } as const
+  assert.equal(h.needsYouReason(base), 'needs sign-in to Claude')
+  assert.equal(h.needsYouReason({ ...base, authProvider: 'grok' }), 'needs sign-in to Grok')
+  assert.equal(h.needsYouReason({ activity: 'rate-limited', error: 'Rate-limited by the provider — auto-resumes when the window clears.', provider: 'claude-cli' }), 'Rate-limited by the provider — auto-resumes when the window clears.')
+})
