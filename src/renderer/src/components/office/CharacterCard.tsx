@@ -238,7 +238,7 @@ function CharacterCardView({
     : !connected
     ? 'not connected'
     : needsAuth
-      ? `sign in to ${providerAuthFor(authProvider || agent.provider || 'claude').label} to resume`
+      ? `Sign in to ${providerAuthFor(authProvider || agent.provider || 'claude').label} to resume`
       : tick === 'needs-you'
         ? (agent.status || 'asked you a question')
         : (agent.status || 'idle')
@@ -291,9 +291,11 @@ function CharacterCardView({
       </span>
     </div>
   ) : (
-    (connected || advanced || waiting) && (
+    // "idle" beside an "Idle" pill only repeats it: an idle card shows when it was
+    // last active, or nothing at all.
+    (connected || advanced || waiting) && !(subtitle === 'idle' && !idleAgo) && (
       <div
-        title={waiting ? waitingDetail : undefined}
+        title={waiting ? waitingDetail : subtitle === 'idle' && idleAgo ? `Last active ${idleAgo}` : undefined}
         style={{
           fontSize: 'var(--fs-desc)',
           // Waiting-on-you → amber; online-but-quiet → calm grey (idle); offline
@@ -310,14 +312,20 @@ function CharacterCardView({
           textOverflow: 'ellipsis'
         }}
       >
-        {subtitle}
-        {idleAgo && (
-          // Dimmer + smaller than the idle label, so it reads as a quiet timestamp.
-          <span style={{ color: 'var(--tx-ghost)', fontSize: 'var(--fs-tiny)' }}> · {idleAgo}</span>
-        )}
+        {/* "last active" is dropped where the line shares the meta row (office.css):
+            the slot there is about 48px and cut it to "last ac…". "4m ago" beside an
+            Idle pill says the same. */}
+        {subtitle === 'idle' && idleAgo ? <><span className="ad-cc-ago-long">last active </span>{idleAgo}</> : subtitle}
       </div>
     )
   )
+
+  // A line that tells the user something the pill does not (what it is doing, what
+  // it needs, what it waits for) keeps its own full-width row in the compact density
+  // too. Squeezed between the provider and the pill it read "sign in t…" / "Dr…",
+  // which hid the one instruction on the card. "idle" / "not connected" only repeat
+  // the pill, so those stay inline (office.css).
+  const keyLine = working || needsYou || waiting
 
   return (
     <div
@@ -453,7 +461,7 @@ function CharacterCardView({
             {modelLabel}
           </span>
         )}
-        {activity && <div className="ad-cc-act-inline">{activity}</div>}
+        {activity && <div className={`ad-cc-act-inline${keyLine ? ' is-key' : ''}${subtitle === 'idle' && idleAgo ? ' is-ago' : ''}`}>{activity}</div>}
         <StatusPill
           variant={status.variant}
           label={status.label}
@@ -471,7 +479,7 @@ function CharacterCardView({
           green — visually distinct from the calm grey idle line, and never just a
           recolor. When not working, the calm status line (idle / needs-you / raw
           office status). Offline shows only "not connected" (Basic drops it). */}
-      {activity && <div className="ad-cc-act-row" style={{ minWidth: 0 }}>{activity}</div>}
+      {activity && <div className={`ad-cc-act-row${keyLine ? ' is-key' : ''}`} style={{ minWidth: 0 }}>{activity}</div>}
 
       {/* GROK SIGN-IN hint (item 2) — a provider-aware 🔑 affordance for a grok
           character whose loop paused for re-auth. Opens the interactive sign-in

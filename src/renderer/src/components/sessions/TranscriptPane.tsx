@@ -183,18 +183,18 @@ export function TranscriptPane({
             {session.live && <Pill variant="green" mono selected>STREAMING</Pill>}
           </div>
           <div className="sv-pane-sub">
-            {session.provider} · {agent} · {session.id.slice(0, 12)} · started {clock(session.mtime)}
+            {/* `mtime` is the session's last write, not its start: "started 08:15" on a
+                three-day-old session was simply wrong. */}
+            {session.provider} · {agent} · {session.id.slice(0, 12)} · last active {clock(session.mtime)}
+            {/* Why there is no Resume button — said here, not in a tooltip on a dead button. */}
+            {resumeDisabled && resumeTitle && <> · {resumeTitle}</>}
           </div>
         </div>
-        <Button
-          size="sm"
-          onClick={onResume}
-          disabled={resumeDisabled}
-          title={resumeTitle}
-          style={resumeDisabled ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
-        >
-          <Icon name="clock" size={12} /> Resume here
-        </Button>
+        {!resumeDisabled && (
+          <Button size="sm" onClick={onResume} title={resumeTitle}>
+            <Icon name="clock" size={12} /> Resume here
+          </Button>
+        )}
         <Button
           size="sm"
           onClick={onExport}

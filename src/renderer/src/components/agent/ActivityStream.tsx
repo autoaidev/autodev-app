@@ -293,7 +293,8 @@ export function ActivityStream({
               color: 'var(--tx-2)'
             }}
           >
-            {running ? 'Waiting for output…' : hasTask ? 'Agent is idle' : 'No tasks yet'}
+            {/* Same word as the status pill above ("Stopped"): "Agent is idle" contradicted it. */}
+            {running ? 'Waiting for output…' : hasTask ? 'This agent is stopped' : 'No tasks yet'}
             {/* Streaming/thinking indicator — three breathing dots while the loop is
                 live and producing. Motion is disabled under prefers-reduced-motion. */}
             {running && (
@@ -306,10 +307,10 @@ export function ActivityStream({
           </div>
           <div style={{ maxWidth: 420, fontSize: 'var(--fs-meta)', lineHeight: 1.55, color: 'var(--tx-4)' }}>
             {running
-              ? 'This agent is running — its loop output will stream here as it works.'
+              ? 'This agent is running. What it does shows up here as it works.'
               : hasTask
-                ? 'Press Start and it picks up the first unchecked task in TODO.md and works autonomously.'
-                : 'Add a task below (or in TODO.md), then Start — the loop picks up the first unchecked task and works autonomously.'}
+                ? 'Press Start and it works through its task list on its own, beginning with the first open task.'
+                : 'Add a task below, then press Start. The agent works through its tasks on its own.'}
           </div>
           {tasksTotal > 0 && (
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>

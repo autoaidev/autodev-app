@@ -13,6 +13,7 @@ import { FleetStatusBar, BulkVerb } from '@renderer/components/fleet/FleetStatus
 import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed, agentHeadline, runsElsewhere, UNSEEN_LOOP_LOCK_NOTE } from '@renderer/services/model'
 import { SignInHelpModal } from '@renderer/components/agent/ReauthHint'
 import { useAgents, getAgents, getElapsedMs, actions } from '@renderer/services/agentStore'
+import { collectRestartRefusals, refusalSummary } from '@renderer/services/restartNotices'
 import { modelKeyFor } from '@renderer/lib/providers'
 import { isLeaderRow } from '@renderer/lib/leader'
 import { BulkModelModal } from '@renderer/modals/BulkModelModal'
@@ -161,20 +162,13 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
     setBusy(true)
     setBusyAction('start')
     const idle = agents.filter((a) => !a.running && !a.external && !runsElsewhere(a))
-    let failed = 0
-    for (const a of idle) {
-      try {
-        // `{ error }` is a refusal, not a throw. Counting only throws reported
-        // success for a character that was not started.
-        const err = await actions.start(a.path)
-        if (err) failed++
-      } catch {
-        failed++
-      }
-    }
+    // A refusal is a returned string, not a throw; both are collected, with the
+    // reason — "Couldn't start 2 of 4 agents" alone left the user guessing why.
+    const refused = await collectRestartRefusals(idle.map((a) => a.path), (p) => actions.start(p))
     setBusy(false)
     setBusyAction(null)
-    if (failed) toast(`Couldn't start ${failed} of ${idle.length} agent${plural(idle.length)}`, true)
+    const summary = refusalSummary('started', refused)
+    if (summary) toast(summary, true)
     else if (idle.length) toast(`Starting ${idle.length} agent${plural(idle.length)}…`)
   }, [agents])
 

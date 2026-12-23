@@ -287,7 +287,9 @@ export function describeExit(code?: number | null): string {
     case EXIT_ROOT_BUSY:
       return 'already running elsewhere'
     default:
-      return `stopped (code ${code})`
+      // "stopped (code 1)" read as a calm stop; the activity line then said
+      // "Agent stopped — stopped (code 1)". It failed — say so, and keep the code for support.
+      return `failed (exit code ${code})`
   }
 }
 
@@ -297,9 +299,10 @@ export function describeExit(code?: number | null): string {
  * TIMED OUT — so the badge never disagrees with the exit reason shown elsewhere.
  */
 export function stateLabelForAgent(a: AgentState): string {
-  // A crashed run whose loop has exited (or was interrupted/terminated) really is
-  // stopped; one whose loop is still alive has failed and offers Retry.
-  if (a.activity === 'crashed' && (!a.running || a.exitCode === 130 || a.exitCode === 143))
+  // A run the user (or the system) interrupted or terminated really is stopped. Any
+  // other crashed run FAILED, whether or not its loop is still alive: the pill used
+  // to say "Stopped" over a banner and a rail row that said "failed (exit code 1)".
+  if (a.activity === 'crashed' && (a.exitCode === 130 || a.exitCode === 143))
     return STATE_LABEL.stopped
   if (a.activity === 'provider-wait') return waitingLabel(providerWaitOf(a))
   return STATE_LABEL[a.activity]
@@ -359,7 +362,9 @@ export type MetaTone = 'default' | 'amber' | 'red' | 'idle'
  * we surface that instead of the bare id, since it's the most differentiating bit.
  */
 export function rowMeta(a: AgentState, modelLabel?: string, advanced = true): { text: string; tone: MetaTone; mono: boolean } {
-  if (a.activity === 'needs-auth') return { text: 'waiting on you', tone: 'amber', mono: false }
+  // "needs sign-in", the words every other surface uses for this state — "waiting on
+  // you" did not say for what.
+  if (a.activity === 'needs-auth') return { text: 'needs sign-in', tone: 'amber', mono: false }
   if (a.activity === 'rate-limited') return { text: a.error || 'rate-limited', tone: 'amber', mono: false }
   if (a.activity === 'provider-wait') {
     const w = providerWaitOf(a)
@@ -368,7 +373,9 @@ export function rowMeta(a: AgentState, modelLabel?: string, advanced = true): { 
   }
   if (a.activity === 'stalled') return { text: a.error || 'stalled · no output', tone: 'amber', mono: false }
   if (a.activity === 'crashed') {
-    const retry = a.tasks.total > 0 ? ' · retry 2/2' : ''
+    // (A fixed " · retry 2/2" used to follow: no retry count reaches the app, so
+    // the figure was invented.)
+    const retry = ''
     // Plain-language reason (never the raw exit code) so the row can't read
     // "TIMED OUT" while the code says something else (R8).
     const reason = describeExit(a.exitCode) || a.error || 'timed out'
@@ -465,7 +472,7 @@ export function attentionSummary(a: AgentState): string | null {
   const who = agentHeadline(a)
   switch (a.activity) {
     case 'needs-auth':
-      return `${who} needs you to re-authenticate before it can continue.`
+      return `${who} needs you to sign in again before it can continue.`
     case 'rate-limited':
       return a.error || `${who} is rate-limited and waiting to retry.`
     case 'provider-wait': {
@@ -478,8 +485,10 @@ export function attentionSummary(a: AgentState): string | null {
     case 'crashed': {
       const interrupted = a.exitCode === 130 || a.exitCode === 143
       const base = interrupted ? `${who} was interrupted` : `${who} ${describeExit(a.exitCode) || 'stopped unexpectedly'}`
-      const retry = a.tasks.total > 0 ? ' — retries exhausted (2/2)' : ''
-      return base + retry + '.'
+      // What to do next, in the sentence. The old tail, "— retries exhausted (2/2)",
+      // was a fixed string (no retry count reaches the app) next to three buttons.
+      const next = a.running ? 'Retry restarts it.' : 'It is not running now — Retry starts it again.'
+      return `${base}. ${next}`
     }
     case 'stopped':
       return isRootBusyStop(a)

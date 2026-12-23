@@ -12,6 +12,7 @@ import {
   dotStatus
 } from '@renderer/services/model'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
+import { officeLinkWording } from '@renderer/services/officeLinkWording'
 import { useAppActions } from '@renderer/services/appActions'
 import { useAgentLastOutput, actions as agentActions } from '@renderer/services/agentStore'
 import { runsElsewhere, RUNS_ELSEWHERE_NOTE, UNSEEN_LOOP_LOCK_NOTE } from '@renderer/services/model'
@@ -219,6 +220,9 @@ function AgentDetailView({
 
   const count = taskCount ?? { done: agent.tasks.done, total: agent.tasks.total }
   const attnSummary = attentionSummary(agent) // null unless attention (or a root-lock-busy stop)
+  // The attention banner already offers Retry (or the sign-in retry) for a stopped
+  // agent: a second, primary Start in the header was the same action twice.
+  const bannerActs = !!attnSummary && !agent.running && agent.activity !== 'provider-wait'
   // The office has it online and no loop runs here: it runs on another computer.
   const away = runsElsewhere(agent)
   // "I've signed in — retry" looks again before it starts anything (the shared path).
@@ -246,6 +250,8 @@ function AgentDetailView({
   const officeConn = useOfficeConnection()
   const officeLinked = !!(agent.officeAgentId || agent.officeAgentSlug)
   const officeStatus = deriveOfficeLinkStatus(officeLinked, !!agent.online, officeConn)
+  // Signed out and "the sign-in ended" are different things to tell the user.
+  const officeWords = officeLinkWording(officeConn)
 
   // "Open in Pixel Office" — deep-link the linked character straight into its office
   // chat in the web app (the pixel-office route reads ?view=chat&chat=<slug|id>). Uses
@@ -342,15 +348,16 @@ function AgentDetailView({
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <StatusDot status="idle" size={5} />
             <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
-              Pixel Office disconnected — local agent still runs
+              {officeWords.note}
             </span>
             <button
               type="button"
+              className="ad-textlink"
               onClick={() => navigate('office')}
-              title="Reconnect to watch and steer with teammates"
-              style={{ all: 'unset', cursor: 'pointer', color: 'var(--accent)', fontSize: 'var(--fs-tiny)' }}
+              title={officeWords.actionHint}
+              style={{ fontSize: 'var(--fs-tiny)' }}
             >
-              Reconnect
+              {officeWords.action}
             </button>
             <button
               type="button"
@@ -404,7 +411,7 @@ function AgentDetailView({
             <AgentLifecycleControls
               variant="button"
               hideRestart
-              hideStart={away}
+              hideStart={away || bannerActs}
               running={agent.running}
               name={agent.name}
               onStart={onStart}
@@ -517,7 +524,7 @@ function AgentDetailView({
                 variant="button"
                 running={agent.running}
                 name={agent.name}
-                hideStart={away}
+                hideStart={away || bannerActs}
                 hideRestart={away}
                 onStart={onStart}
                 onStop={onStop}
@@ -624,7 +631,10 @@ function AgentDetailView({
                 <Icon name="restart" size={11} color="var(--tx-onaccent)" /> {agent.activity === 'needs-auth' ? (retrying ? 'Checking…' : "I've signed in — retry") : 'Retry'}
               </Button>
             )}
-            {!agent.running && !away && (
+            {/* No second "Start" beside Retry: for a stopped agent both did the same
+                thing, and three equal buttons made the user pick. A provider outage has
+                no Retry, so Start stays there for a loop that is not running. */}
+            {!agent.running && !away && agent.activity === 'provider-wait' && (
               <Button size="sm" onClick={onStart}>
                 <Icon name="play" size={10} /> Start
               </Button>

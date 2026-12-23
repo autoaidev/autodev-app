@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Pill, StatusDot, InfoTip, Icon, IconButton, AdvancedSection } from '@renderer/ui'
+import { Button, Pill, StatusPill, StatusDot, InfoTip, Icon, IconButton, AdvancedSection } from '@renderer/ui'
+import { runnerBadge, vendorBadge, signInFamilies } from '@renderer/lib/providerStatus'
+import { runsElsewhere } from '@renderer/services/model'
 import {
   PROVIDER_GROUPS,
   ALL_PROVIDER_IDS,
@@ -109,11 +111,11 @@ const PROVIDER_HINTS: Record<string, string> = {
   'opencode-sdk':
     'OpenCode run headless via its SDK — no terminal UI, ideal for long unattended loops. Same `opencode auth login`.',
   'grok-cli':
-    'xAI Grok, driven through its CLI. Authenticate with `grok`; tokens refresh automatically but can still expire.',
+    'xAI Grok, driven through its CLI. Authenticate with `grok login`; tokens refresh automatically but can still expire.',
   'grok-tui':
-    'xAI Grok via its interactive TUI. Same `grok` sign-in as the CLI variant.',
+    'xAI Grok via its interactive TUI. Same `grok login` sign-in as the CLI variant.',
   'grok-acp':
-    'xAI Grok driven through its persistent ACP session — one warm session kept alive across turns. Same `grok` sign-in as the other variants.'
+    'xAI Grok driven through its persistent ACP session — one warm session kept alive across turns. Same `grok login` sign-in as the other variants.'
 }
 const providerHint = (id: string): string =>
   PROVIDER_HINTS[id] ??
@@ -155,9 +157,38 @@ function runnerState(r: RunnerStatus | undefined): { tone: 'ok' | 'warn' | 'bad'
   if (!r) return { tone: 'muted', text: '', suffix: '' }
   if (!r.installed) return { tone: 'bad', text: `Not installed on this computer. ${r.hint || ''}`.trim(), suffix: ' · not installed' }
   if (r.auth === 'signed-out') return { tone: 'warn', text: `Installed, but not signed in. ${r.hint || ''}`.trim(), suffix: ' · needs sign-in' }
-  if (r.auth === 'signed-in') return { tone: 'ok', text: 'Installed and signed in.', suffix: '' }
+  // The CLI sees that a login exists (a file or a key), not that it still works.
+  if (r.auth === 'signed-in') return { tone: 'ok', text: 'Installed, and a login was found.', suffix: '' }
   return { tone: 'muted', text: `Installed. Sign-in can't be checked from here — if an agent asks you to log in, run \`${providerAuthFor(r.id).cmd}\`.`, suffix: '' }
 }
+/** Pill skin + text ink for a provider status (lib/providerStatus). */
+const PILL_FOR_TONE = { ok: 'good', warn: 'warn', muted: 'neutral' } as const
+const STATUS_INK = { ok: 'var(--st-good-ink)', warn: 'var(--st-needsyou-ink)', muted: 'var(--tx-3)' } as const
+
+/** Copy a command, and say so at the button for a moment. */
+function CopyCommand({ cmd, what }: { cmd: string; what: string }): React.JSX.Element {
+  const [done, setDone] = useState<'' | 'ok' | 'fail'>('')
+  useEffect(() => {
+    if (!done) return
+    const t = window.setTimeout(() => setDone(''), 2000)
+    return () => window.clearTimeout(t)
+  }, [done])
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      aria-label={`Copy ${what}`}
+      onClick={() => {
+        const p = navigator.clipboard?.writeText(cmd)
+        if (p) p.then(() => setDone('ok'), () => setDone('fail'))
+        else setDone('fail')
+      }}
+    >
+      <span role="status">{done === 'ok' ? 'Copied' : done === 'fail' ? 'Select and copy it' : 'Copy'}</span>
+    </Button>
+  )
+}
+
 const TONE_COLOR = { ok: 'var(--st-running)', warn: 'var(--st-needsyou)', bad: 'var(--st-error)', muted: 'var(--tx-4)' } as const
 /** Render `code` spans in a hint line (the CLI hints quote commands in backticks). */
 function withCode(text: string): React.ReactNode {
@@ -317,8 +348,15 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   const [runners, setRunners] = useState<RunnerStatus[] | null>(null)
   const [runnersNote, setRunnersNote] = useState('')
   const [runnersChecking, setRunnersChecking] = useState(false)
+  // One check at a time: coming back to Settings while a check is still running must
+  // not start another (main also answers concurrent requests with one CLI run).
+  const runnersBusy = useRef(false)
   const loadRunners = useCallback(async () => {
+    if (runnersBusy.current) return
+    runnersBusy.current = true
     setRunnersChecking(true)
+    // A stale "Couldn't check…" beside "Checking…" said two things at once.
+    setRunnersNote('')
     try {
       const r = await window.api.listProviders?.()
       if (r && 'providers' in r && Array.isArray(r.providers) && r.providers.length) {
@@ -334,10 +372,20 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
       setRunners(ALL_PROVIDER_IDS.map((id) => ({ id, label: providerLabel(id), family: vendorOf(id), runMode: runModeLabel(id), bin: '', installed: true, auth: 'unknown' as const, hint: '' })))
       setRunnersNote(`Couldn't check which runners are installed (${String((e as Error)?.message ?? e)}).`)
     } finally {
+      runnersBusy.current = false
       setRunnersChecking(false)
     }
   }, [])
   useEffect(() => { void loadRunners() }, [loadRunners])
+  // Settings stays mounted, and the usual way to fix "Needs sign-in" is to leave the
+  // app for a terminal: check again when the user comes back to this screen (at most
+  // every 20s — each check starts the CLI once).
+  const runnersCheckedAt = useRef(Date.now())
+  useEffect(() => {
+    if (!visible || runnersBusy.current || Date.now() - runnersCheckedAt.current < 20_000) return
+    runnersCheckedAt.current = Date.now()
+    void loadRunners()
+  }, [visible, loadRunners])
   const [otherModelsOpen, setOtherModelsOpen] = useState(false)
 
   // --- REAL, live connection signal for the Pixel Office card header ----------
@@ -369,6 +417,10 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
   // (+ on agents:changed), which missed agents discovered by the 5 s poll (office
   // loops found in /proc emit no change event) and kept saying "no agents".
   const fleet = useAgents()
+  // Vendors with an agent on this computer that is paused for sign-in right now.
+  // Not the ones that run on ANOTHER computer: their sign-in is fixed there, and
+  // says nothing about the logins on this one.
+  const familiesNeedingSignIn = useMemo(() => signInFamilies(fleet, vendorOf, runsElsewhere), [fleet])
   // Office team leaders first (same order as the Fleet + Agents lists).
   const agents = useMemo<AgentLite[]>(() => leaderFirst(fleet, isLeaderRow).map((a) => ({ path: a.path, name: a.name, isLeader: a.isLeader })), [fleet])
 
@@ -1125,7 +1177,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 </div>
                 <div style={S.rowDesc}>
                   Off by default. When on, show OS notifications only for agent
-                  exceptions (needs re-auth, crashed, rate-limited). Routine progress
+                  exceptions (needs sign-in, failed, rate-limited). Routine progress
                   stays in-app.
                 </div>
               </div>
@@ -1487,46 +1539,66 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             id="providers"
             innerRef={setRef('providers')}
             title="Providers"
-            subtitle="The provider CLIs this machine can launch — separate from the AutoDev CLI runner that drives them. Credentials are managed per provider; usage/limits below come from the connected office's key vault."
+            subtitle="The AI tools your agents run on. Each has to be installed and signed in on this computer; its sign-in command is shown beside it."
           >
-            {/* All eight provider variants, grouped by vendor (lib/providers is the
-                single source). Each vendor shows its one sign-in command; each
-                variant reads GREEN "recognized" — the app knows this id — without
-                asserting a sign-in state it can't yet probe. */}
+            {/* One honest status per vendor and per runner, from the bundled CLI's own
+                report (the same one Default runner & model uses below). The old green
+                "recognized" pill only meant "the app knows this id" and lit up for
+                tools that were not installed or not signed in. */}
             {PROVIDER_GROUPS.map((g) => {
               const auth = providerAuthFor(g.options[0].id)
+              const family = vendorOf(g.options[0].id)
+              const mine = (runners ?? []).filter((r) => r.family === family)
+              // The check itself failed: the list is then a stand-in ("installed" for
+              // every runner), which must not be shown as a finding.
+              const unchecked = runners != null && !!runnersNote
+              // An agent of this vendor that is paused for sign-in outranks the file
+              // check: a login that expired still has its file.
+              const asked = familiesNeedingSignIn.has(family)
+              const vb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : unchecked ? vendorBadge([], asked) : vendorBadge(mine, asked)
               return (
                 <div key={g.vendor} style={S.providerGroup}>
                   <div style={S.providerGroupHead}>
-                    <span style={S.providerVendor}>{g.vendor}</span>
-                    <code style={S.authCmd}>sign in:&nbsp;{auth.cmd}</code>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span style={S.providerVendor}>{g.vendor}</span>
+                      <StatusPill variant={PILL_FOR_TONE[vb.tone]} label={vb.label} size="sm" mono={false} />
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <code style={S.authCmd}>sign in:&nbsp;{auth.cmd}</code>
+                      <CopyCommand cmd={auth.cmd} what={`the ${g.vendor} sign-in command`} />
+                    </span>
                   </div>
-                  {/* Basic collapses each vendor to just its sign-in command (the head
-                      above). The per-variant "recognized" rows are an expert detail —
-                      shown only in Advanced. */}
-                  {advanced && g.options.map((o, i) => (
-                    <SettingRow
-                      key={o.id}
-                      label={
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          {providerLabel(o.id)}
-                          <InfoTip label={providerLabel(o.id)} width={260}>
-                            {providerHint(o.id)}
-                          </InfoTip>
+                  {advanced && g.options.map((o, i) => {
+                    const rb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : runnerBadge(unchecked ? undefined : mine.find((r) => r.id === o.id), asked)
+                    return (
+                      <SettingRow
+                        key={o.id}
+                        label={
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            {providerLabel(o.id)}
+                            <InfoTip label={providerLabel(o.id)} width={260}>
+                              {providerHint(o.id)}
+                            </InfoTip>
+                          </span>
+                        }
+                        desc={o.id}
+                        last={i === g.options.length - 1}
+                      >
+                        <span style={{ fontSize: 'var(--fs-desc)', fontWeight: rb.tone === 'muted' ? 400 : 600, color: STATUS_INK[rb.tone], whiteSpace: 'nowrap' }}>
+                          {rb.label}
                         </span>
-                      }
-                      desc={o.id}
-                      last={i === g.options.length - 1}
-                    >
-                      <Pill variant="green" selected style={{ fontSize: 10.5 }}>
-                        <StatusDot status="running" size={6} />
-                        recognized
-                      </Pill>
-                    </SettingRow>
-                  ))}
+                      </SettingRow>
+                    )
+                  })}
                 </div>
               )
             })}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0 0' }}>
+              <Button size="sm" variant="secondary" onClick={() => void loadRunners()} disabled={runnersChecking}>
+                {runnersChecking ? 'Checking…' : 'Check again'}
+              </Button>
+              {runnersNote && <span role="status" style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-3)' }}>{runnersNote}</span>}
+            </div>
 
             {/* Per-account key usage from the office vault (Claude 5h+weekly,
                 OpenRouter credit, …). An expert diagnostic (usage limit bars) — shown
@@ -1558,11 +1630,10 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             )}
 
             <div style={{ ...S.helpText, borderTop: 'none', paddingTop: 8 }}>
-              <strong style={{ color: 'var(--tx-3)' }}>Authenticate each provider before you run agents.</strong>{' '}
-              Every provider signs in through its own CLI on this machine — run the command shown for
-              each vendor and follow its login. The app can’t yet verify which are signed in, so if a
-              headless loop or an office “Connect all” reports a needs-auth error, re-run that
-              provider’s login.
+              <strong style={{ color: 'var(--tx-3)' }}>Sign in to the ones you want to use before you start agents.</strong>{' '}
+              Open a terminal, run the command shown for that tool and follow its login, then press
+              Check again. “Login found” means a saved login exists on this computer; the app cannot
+              tell whether it still works. If an agent stops with “Needs sign-in”, run the same command again.
             </div>
           </Section>
 
@@ -2171,7 +2242,7 @@ function KeyUsageCard({ u }: { u: KeyUsage }): JSX.Element {
   const title = u.label || providerLabel(u.provider) || u.provider
   const errMsg =
     u.error === 'reauth_required'
-      ? 'Login expired — re-authenticate this account to resume.'
+      ? 'Sign-in expired — sign in to this account again to resume.'
       : u.error === 'rate_limited'
         ? 'Rate-limited by the provider — resumes when the window clears.'
         : u.error

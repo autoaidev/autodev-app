@@ -51,6 +51,7 @@ import { installFileLog, fileLogInfo } from './logFile'
 import type { CloudPayload } from '../shared/cloudTeammate'
 import type { CloudAgentsPrefs } from '../shared/cloudAgentsAccount'
 import { getDiskUsage, cancelDiskUsage, clearDiskUsageCache, type DiskUsageResult } from './diskUsage'
+import { makeProvidersLister } from './cliExec'
 import {
   runWorkspaceMove, recoverInterruptedMove, waitForProcessesGone, migrateProviderSessions, processesWithCwdInside, forceRemove,
   agentDirRemaps, type RestartItem, type StopOutcome, type WorkspaceMoveProgress, type PathRemap
@@ -935,17 +936,9 @@ ipcMain.handle('models:list', (): Promise<ModelCatalog> => modelCatalog.get())
 // moment the user installs a CLI or signs in, and the picker has a Re-check button.
 // An older bundled CLI without the command → {error}; the renderer then falls back
 // to its static provider list with status "unknown".
-ipcMain.handle('providers:list', async (): Promise<{ providers: unknown[]; defaults?: unknown } | { error: string }> => {
-  try {
-    const r = await manager.runCli(['providers', '--json'])
-    const out = r.stdout.trim()
-    if (r.code === 0 && out.startsWith('{')) {
-      const parsed = JSON.parse(out) as { providers?: unknown[]; defaults?: unknown }
-      if (Array.isArray(parsed.providers)) return { providers: parsed.providers, defaults: parsed.defaults }
-    }
-    return { error: (r.stderr || r.stdout || 'The bundled CLI could not list runners.').trim().slice(0, 300) }
-  } catch (e) { return { error: String((e as Error)?.message ?? e) } }
-})
+// One check at a time, with a time limit that kills a hung CLI (cliExec.ts).
+const listProviders = makeProvidersLister((args, timeoutMs) => manager.runCli(args, undefined, timeoutMs))
+ipcMain.handle('providers:list', () => listProviders())
 // The pickable MCP catalog (`autodev mcp catalog --json`) — the single source of
 // truth for the app's default/bulk/per-agent MCP pickers. STATIC per CLI version,
 // so cache after the first successful read; if the live CLI run fails, fall back

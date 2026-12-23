@@ -6,7 +6,7 @@ import { Inspector } from '@renderer/components/agent/Inspector'
 import { useAgentTasks } from '@renderer/components/agent/useAgentTasks'
 import { AgentState, needsUserAttention, agentHeadline, runsElsewhere } from '@renderer/services/model'
 import { useAgents, getAgents, actions, refreshAgents } from '@renderer/services/agentStore'
-import { collectRestartRefusals, restartRefusalSummary } from '@renderer/services/restartNotices'
+import { collectRestartRefusals, refusalSummary, restartRefusalSummary } from '@renderer/services/restartNotices'
 import { appendAgentLog, deleteAgentLog, pruneAgentLogs } from '@renderer/services/logBuffer'
 import { AgentConfigModal } from '@renderer/modals/AgentConfigModal'
 import { McpEditorModal } from '@renderer/modals/McpEditorModal'
@@ -331,11 +331,14 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
         const refused = await collectRestartRefusals(paths, (p) => actions.restart(p))
         const summary = restartRefusalSummary(refused)
         if (summary) appActions.toast(summary, true)
+      } else if (action === 'start') {
+        // A start can be refused too (runs on another computer, a folder move, its
+        // own session): say how many did not start and why, like the bulk restart.
+        const refused = await collectRestartRefusals(paths, (p) => actions.start(p))
+        const summary = refusalSummary('started', refused)
+        if (summary) appActions.toast(summary, true)
       } else {
-        for (const p of paths) {
-          if (action === 'start') await actions.start(p)
-          else if (action === 'stop') await actions.stop(p)
-        }
+        for (const p of paths) await actions.stop(p)
       }
       setChecked(new Set())
     },
@@ -368,8 +371,20 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
       appActions.toast('Every agent in that folder is already running.', false)
       return
     }
-    idle.forEach((a) => void actions.start(a.path))
     appActions.toast(`Starting ${idle.length} agent${idle.length === 1 ? '' : 's'}…`)
+    // Still fired together (a big folder must not freeze the rail), but the answers
+    // are read: a refused start used to hide behind "Starting 4 agents…".
+    void Promise.all(
+      idle.map((a) =>
+        Promise.resolve(actions.start(a.path)).then(
+          (err) => (typeof err === 'string' ? err : ''),
+          (e) => String((e as Error)?.message ?? e) || 'it could not be started'
+        )
+      )
+    ).then((answers) => {
+      const summary = refusalSummary('started', answers)
+      if (summary) appActions.toast(summary, true)
+    })
   }, [appActions])
 
   // "Spawn new agent" on a folder group: open the new-agent modal pre-scoped to

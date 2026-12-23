@@ -384,17 +384,32 @@ export function AddCharacterModal({
 
   const accent = providerAccent(family)
 
+  // What still has to be filled in before the main button works (shown beside it).
+  const blocker =
+    mode !== 'one'
+      ? ''
+      : onCloud
+        ? (placement === 'ephemeral' && !brief.trim() ? 'Say what it should do first.' : '')
+        : !name.trim()
+          ? 'Give it a name first.'
+          : folder.kind === 'folder' && !folderOk
+            ? 'Choose a folder first.'
+            : ''
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       width={468}
       title={<>Add a character <span style={{ color: 'var(--tx-5)', fontWeight: 400 }}>· {officeName}</span></>}
-      subtitle={mode === 'one' ? (onCloud ? 'one new agent on its own cloud VM — never started on this computer' : 'one new character — pick its engine and face') : 'AI-author a complementary team — no duplicate roles'}
+      subtitle={mode === 'one' ? (onCloud ? 'one new agent on its own cloud VM — never started on this computer' : 'one new character — give it a name; the rest is already filled in') : 'AI-author a complementary team — no duplicate roles'}
       subtitleMono
       footer={
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
           {status && <span role="alert" style={{ fontSize: 'var(--fs-meta)', maxWidth: 230, lineHeight: 1.35, color: status.startsWith('Saved') ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
+          {/* Why the button is off, next to the button: a greyed "Add character" with
+              no reason reads as a broken dialog. */}
+          {!status && !busy && blocker && <span role="status" style={{ fontSize: 'var(--fs-meta)', maxWidth: 230, lineHeight: 1.35, color: 'var(--tx-3)' }}>{blocker}</span>}
           <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
           {mode === 'one' ? (
             onCloud ? (
@@ -496,7 +511,7 @@ export function AddCharacterModal({
               </div>
             )}
             {placement === 'local'
-              ? 'Local runs wherever this office is run — this computer or `autodev office`. Free.'
+              ? 'Local: it runs on the computer that starts this office — this one, when you connect the office here. Free.'
               : view.options.some((o) => o.value === placement && o.enabled) && cloudOpts
                 ? cloudCostNote(placement as CloudKind, cloud || cloudOpts.defaultCloud)
                 : null}

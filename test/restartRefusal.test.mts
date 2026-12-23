@@ -21,7 +21,7 @@ test('bulk restart collects every refusal, including a throw, and summarizes the
   assert.equal(restartRefusalSummary(['   ']), null)
   assert.equal(
     restartRefusalSummary(refused),
-    '2 agents not restarted: a runs on another computer, so it is not started here.; your workspace folder is being changed'
+    '2 agents not restarted. a runs on another computer, so it is not started here. your workspace folder is being changed.'
   )
-  assert.equal(restartRefusalSummary(['lock held']), '1 agent not restarted: lock held')
+  assert.equal(restartRefusalSummary(['lock held']), '1 agent not restarted. lock held.')
 })

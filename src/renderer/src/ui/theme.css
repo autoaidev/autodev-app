@@ -555,10 +555,13 @@
   --st-error-wash: rgba(214, 69, 69, .07);
 
   /* STATUS TINT PAIRS — deep AA inks over pastel tints for light (beautifui.dev). */
-  --st-good-ink: #1f7a5f;   --st-good-tint: #d9f3e7;
-  --st-warn-ink: #b0590f;   --st-warn-tint: #ffe7d1;
-  --st-crit-ink: #c0362f;   --st-crit-tint: #ffe0dd;
-  --st-info-ink: #2f6fec;   --st-info-tint: #e7efff;
+  /* Measured: the first four inks were 4.47 / 4.11 / 4.45 / 3.95 : 1 on their own
+   * tints — under AA for the 10–11px pill text they are used for. Each is darkened
+   * just enough to pass (4.6+ : 1), hue kept. test/uxPass2.test.mts checks all five. */
+  --st-good-ink: #1e775d;   --st-good-tint: #d9f3e7;
+  --st-warn-ink: #a3520d;   --st-warn-tint: #ffe7d1;
+  --st-crit-ink: #bc342e;   --st-crit-tint: #ffe0dd;
+  --st-info-ink: #2a65d6;   --st-info-tint: #e7efff;
   --st-violet-ink: #6b46d6; --st-violet-tint: #ece4ff;
   --st-neutral-ink: #5f6a79; --st-neutral-tint: #eef1f6;
 
@@ -607,6 +610,58 @@
   outline-offset: 2px;
   border-radius: var(--r-tiny);
 }
+
+/* …and the ring has to WIN. About fifty controls carry an inline `outline: none`
+ * or `all: unset` (filter pills, "Select all", rail folder actions, inspector links,
+ * selects, the splitters), and an inline style beats the rule above — so Tab moved
+ * the focus through them without showing where it was. `!important` in a stylesheet
+ * is the one thing that beats an inline style. Text fields are left alone (their
+ * caret and their own border show the focus); rows that draw their own keyboard
+ * focus are excluded. */
+:is(button, a[href], select, summary, [role="button"], [role="tab"], [role="switch"], [role="radio"], [role="checkbox"], [role="separator"]):focus-visible:not(.ad-menuitem, .ad-at-row, .ad-at-resize) {
+  /* The colour comes from --focus-ring so a skin can keep its own: Modern's accent
+   * is monochrome (it would be a black ring on a black button), so it sets a blue
+   * one in skins/modern.css. It still has to be !important here, or an inline
+   * `outline: none` resets the colour to the text colour. */
+  outline: 2px solid var(--focus-ring, var(--accent)) !important;
+  outline-offset: 2px !important;
+}
+
+/* A link-styled button inside a sentence ("… Sign in"). Underlined, so it does not
+ * depend on colour alone, and it takes the global focus ring. */
+.ad-textlink {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ad-textlink:hover { text-decoration-thickness: 2px; }
+
+/* The global toast (App.tsx). Centred with `translate`, so the entry motion can
+ * use `transform`-free opacity + offset without fighting the centring. */
+.ad-toast { translate: -50% 0; animation: ad-toast-in .22s ease-out both; }
+@keyframes ad-toast-in { from { opacity: 0; translate: -50% 8px; } to { opacity: 1; translate: -50% 0; } }
+.ad-toast__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--r-button);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: .8;
+}
+.ad-toast__close:hover { background: var(--bg-hover); opacity: 1; }
 
 /* Shared modal close-affordance hover (Modal.tsx renders inline styles; hover
  * needs a class). A quiet neutral hover fill + full-contrast ink. */

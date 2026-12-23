@@ -34,7 +34,7 @@ test('sidebar row: the preview line says what the agent is doing', async () => {
   assert.deepEqual(m.rowPreview(agent({ tasks: { total: 3, remaining: 1, done: 2 } })), { text: '2 of 3 tasks done', tone: 'default' })
   assert.deepEqual(m.rowPreview(agent()), { text: 'Waiting for a task', tone: 'default' })
   assert.deepEqual(m.rowPreview(agent({ running: false, activity: 'stopped' })), { text: 'No tasks yet', tone: 'default' })
-  assert.deepEqual(m.rowPreview(agent({ activity: 'needs-auth' })), { text: 'waiting on you', tone: 'attention' })
+  assert.deepEqual(m.rowPreview(agent({ activity: 'needs-auth' })), { text: 'needs sign-in', tone: 'attention' })
   assert.equal(m.rowPreview(agent({ activity: 'crashed', exitCode: 1 })).tone, 'error')
 })
 

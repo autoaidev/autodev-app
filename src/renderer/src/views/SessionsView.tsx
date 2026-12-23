@@ -340,8 +340,8 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
               onResume={() => resume(sel)}
               resumeDisabled={sel.provider !== 'claude'}
               resumeTitle={sel.provider === 'claude'
-                ? 'Bind this session to a pixel office and resume it live as an agent'
-                : 'Resume live is supported for Claude sessions only'}
+                ? 'Carry this session on as an agent, connected to a Pixel Office'
+                : 'read-only here (resume works for Claude sessions)'}
               onExport={() => exportTrace(sel.cwd)}
               exportDisabled={workspace ? !workspace.exists : false}
               exportTitle={workspace && !workspace.exists

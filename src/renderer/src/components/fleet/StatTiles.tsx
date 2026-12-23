@@ -2,7 +2,7 @@ import React from 'react'
 import { StatusDot } from '@renderer/ui'
 import { providerAccent } from '@renderer/services/identity'
 import { agentHeadline } from '@renderer/services/model'
-import { AgentState, ACTIVITY_LABEL, dotStatus, providerFamily } from './fleet-helpers'
+import { AgentState, dotStatus, needsYouReason, providerFamily } from './fleet-helpers'
 
 /** Uppercase section label shared by all three tiles. */
 function SectionLabel({
@@ -147,9 +147,9 @@ export function NeedsYouTile({ agents, actionFor }: NeedsYouTileProps): React.JS
                     overflow: 'hidden',
                     textOverflow: 'ellipsis'
                   }}
-                  title={a.error || ACTIVITY_LABEL[a.activity]}
+                  title={needsYouReason(a)}
                 >
-                  {a.error || ACTIVITY_LABEL[a.activity]}
+                  {needsYouReason(a)}
                 </span>
                 <button
                   type="button"
@@ -207,7 +207,9 @@ export function ThroughputTile({ bars, closed }: ThroughputTileProps): React.JSX
 
   return (
     <div style={{ ...tileBase, flex: '1 1 224px', minWidth: 200 }}>
-      <SectionLabel>Throughput · 24h</SectionLabel>
+      {/* Not "Throughput · 24h": the bars are samples since the app opened and the
+          figure is every ticked task. */}
+      <SectionLabel>Tasks done</SectionLabel>
       <div
         style={{
           display: 'flex',
@@ -296,7 +298,7 @@ export function ThroughputTile({ bars, closed }: ThroughputTileProps): React.JSX
             color: 'var(--tx-dim)'
           }}
         >
-          closed today
+          in all
         </span>
       </div>
     </div>

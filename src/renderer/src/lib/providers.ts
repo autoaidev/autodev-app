@@ -317,7 +317,9 @@ export interface ProviderAuth {
 }
 export const PROVIDER_AUTH: Record<string, ProviderAuth> = {
   claude: { label: 'Claude', cmd: 'claude' },
-  grok: { label: 'Grok', cmd: 'grok' },
+  // `grok login`, the CLI's own sign-in (and the hint `autodev providers` prints):
+  // a bare `grok` opens the tool instead of the login.
+  grok: { label: 'Grok', cmd: 'grok login' },
   opencode: { label: 'OpenCode', cmd: 'opencode auth login' },
   copilot: { label: 'GitHub Copilot', cmd: 'copilot' }
 }

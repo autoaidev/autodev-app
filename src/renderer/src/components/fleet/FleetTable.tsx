@@ -15,7 +15,8 @@ import {
   stripTaskHash,
   tasksFraction,
   tasksLabel,
-  washTone
+  washTone,
+  fleetModelParts
 } from './fleet-helpers'
 import { agentStatus, needsUserAttention, isError, runsElsewhere } from '@renderer/services/model'
 
@@ -264,7 +265,7 @@ function ModelCell({
     <button
       type="button"
       className="fleet-linkbtn"
-      title="Change model"
+      title={`${effectiveModelDisplay(catalog, vendor, a.model || '')} — change model`}
       disabled={saving}
       onClick={(e) => {
         e.stopPropagation()
@@ -289,7 +290,8 @@ function ModelCell({
         cursor: 'pointer'
       }}
     >
-      {effectiveModelDisplay(catalog, vendor, a.model || '')}
+      {fleetModelParts(effectiveModelDisplay(catalog, vendor, a.model || '')).name}
+      {fleetModelParts(effectiveModelDisplay(catalog, vendor, a.model || '')).isDefault && <span className="fleet-model-default"> · default</span>}
     </button>
   )
 }

@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { Button, Icon } from '@renderer/ui'
 import { useAppActions } from '@renderer/services/appActions'
 import { useOfficeMessages, useOfficeConnection, useOfficeAgentsPassive, deriveOfficeLinkStatus, steer } from '@renderer/services/officeService'
+import { officeLinkWording } from '@renderer/services/officeLinkWording'
 import { chatRoute } from '@renderer/components/office/localMatch'
 import type { ChatMessage } from '../office/officeTypes'
 import { renderMarkdown } from './useMarkdown'
@@ -365,17 +366,13 @@ export function ChatTab({ agentPath, displayName, expectAgentId, expectOfficeSlu
         onCta: () => navigate('office')
       }
     } else if (officeStatus === 'reconnecting') {
-      // Linked to a character, but the office session needs the user (expired /
-      // dropped). One neutral reconnect affordance — the local loop is unaffected.
+      // Linked to a character, but the app has no office session: never signed in,
+      // or the sign-in ended. One neutral way back — the local loop is unaffected.
+      const words = officeLinkWording(officeConn)
       unavailable = {
-        title: 'Reconnect to your Pixel Office',
-        body: (
-          <>
-            Your Pixel Office session needs to reconnect, so this conversation is paused.
-            Reconnect to read and steer this agent again — the agent keeps running.
-          </>
-        ),
-        cta: 'Reconnect…',
+        title: words.chatTitle,
+        body: <>{words.chatBody}</>,
+        cta: `${words.action}…`,
         onCta: () => navigate('office')
       }
     }
