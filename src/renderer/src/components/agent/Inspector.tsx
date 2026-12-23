@@ -5,6 +5,7 @@ import type { StatusVariant } from '@renderer/ui'
 import { AgentState, providerShort } from './AgentRow'
 import { attentionSummary } from '@renderer/services/model'
 import { useOfficeConnection, deriveOfficeLinkStatus } from '@renderer/services/officeService'
+import { officeLinkWording } from '@renderer/services/officeLinkWording'
 import { useAppActions } from '@renderer/services/appActions'
 import { useSessionActions } from '@renderer/services/sessionsService'
 import type { SessionMeta } from '@renderer/components/sessions/types'
@@ -187,7 +188,8 @@ function TodoSection({ agent, todo }: { agent: AgentState; todo: AgentTasks }): 
           </>
         }
       >
-        TODO.md
+        {/* "Tasks", as everywhere else in the app; the file name is on the Open file link. */}
+        Tasks
       </SectionLabel>
       <ProgressBar ratio={ratio} tone={attention ? 'idle' : 'accent'} />
       <div style={{ marginTop: 10 }}>
@@ -328,7 +330,8 @@ function SessionSection({ agent, onWatch }: { agent: AgentState; onWatch: () => 
             )}
           </div>
           <div style={{ marginTop: 6, fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)' }}>
-            {session.msgs} msgs · {session.sizeKb}kb
+            {/* One figure that means something; "48 msgs · 0kb" carried a zero for every session the CLI lists. */}
+            {session.msgs > 0 ? `${session.msgs} message${session.msgs === 1 ? '' : 's'}` : session.sizeKb > 0 ? `${session.sizeKb} KB` : 'empty'}
           </div>
           <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
             <Button size="sm" block onClick={onWatch}>
@@ -439,12 +442,13 @@ function SetupSection({ agent, configRev, onEditSetup, onEditMcp }: { agent: Age
   const officeConn = useOfficeConnection()
   const officeLinked = !!(agent.officeAgentId || agent.officeAgentSlug)
   const officeStatus = deriveOfficeLinkStatus(officeLinked, !!agent.online, officeConn)
+  const officeWords = officeLinkWording(officeConn)
   // Office link state → a StatusPill {variant,label}: connected=good, reconnecting=warn,
   // linked-but-offline=neutral, unlinked=null (render a plain "—"). Same derivation as
   // the AgentDetail header so the two can never contradict.
   const officePill: { variant: StatusVariant; label: string } | null =
     officeStatus === 'reconnecting'
-      ? { variant: 'warn', label: 'reconnecting' }
+      ? { variant: officeWords.kind === 'ended' ? 'warn' : 'neutral', label: officeWords.pill }
       : agent.officeSlug
         ? officeStatus === 'connected'
           ? { variant: 'good', label: agent.officeSlug }
@@ -506,12 +510,17 @@ function SetupSection({ agent, configRev, onEditSetup, onEditMcp }: { agent: Age
                 // Persistent affordance: make the auto-save explicit BEFORE interaction so
                 // committing-on-select isn't a surprise (the Setup modal batches; this
                 // inline control saves instantly).
-                <span style={{ marginLeft: 'auto', flex: 'none', fontSize: 'var(--fs-tiny)', color: 'var(--tx-faint)', whiteSpace: 'nowrap' }}>saves on select</span>
+                // (the hint now sits under the dropdown: beside the value it cut
+                // "Provider default (Opus 4.8)" down to "Provider def…")
+                null
               ))}
           </div>
           {/* Inline model dropdown — Advanced only. In Basic the row above is the
               read-only effective value; Edit… (Setup modal) is the change path. */}
           {advanced && <ModelSelect vendor={agent.provider || ''} value={model} onChange={changeModel} compact />}
+          {advanced && !modelNote && (
+            <div style={{ marginTop: 4, fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)' }}>Saved as soon as you pick one.</div>
+          )}
         </DefRow>
 
         {/* Office link state is a teammate-collaboration detail — Advanced only. Provider
