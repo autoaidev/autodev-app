@@ -1,8 +1,8 @@
-version: 0.3.168
+version: 0.3.169
 files:
-  - url: AutoDev-0.3.168-setup.exe
-    sha512: TfJrCyL7VVj1R8OwQVABEdBFmUNEJIbUw+X4ZJu2W5mNXPpfyG17zrqMN4BeFvgbu/SBJpXPPb5quljZrgK5aQ==
-    size: 145399793
-path: AutoDev-0.3.168-setup.exe
-sha512: TfJrCyL7VVj1R8OwQVABEdBFmUNEJIbUw+X4ZJu2W5mNXPpfyG17zrqMN4BeFvgbu/SBJpXPPb5quljZrgK5aQ==
-releaseDate: '2026-12-22T23:26:33.937Z'
+  - url: AutoDev-0.3.169-setup.exe
+    sha512: bY7k1ROmMOc5tl3MOd7PdrtGVnU/362wrGzYnQW8VjGuzUhtMsyKVcDY6OhSOoMZ0rTvG5Q80Mg3VSreHFiLew==
+    size: 145410667
+path: AutoDev-0.3.169-setup.exe
+sha512: bY7k1ROmMOc5tl3MOd7PdrtGVnU/362wrGzYnQW8VjGuzUhtMsyKVcDY6OhSOoMZ0rTvG5Q80Mg3VSreHFiLew==
+releaseDate: '2026-12-23T00:34:17.823Z'
