@@ -142,3 +142,24 @@ test('fleet: the model cell leads with the model, and a sign-in pause names its 
   assert.equal(h.needsYouReason({ ...base, authProvider: 'grok' }), 'needs sign-in to Grok')
   assert.equal(h.needsYouReason({ activity: 'rate-limited', error: 'Rate-limited by the provider — auto-resumes when the window clears.', provider: 'claude-cli' }), 'Rate-limited by the provider — auto-resumes when the window clears.')
 })
+
+// ── status pills, light theme ───────────────────────────────────────────────
+test('light theme: every status pill ink passes WCAG AA on its own tint', async () => {
+  const { readFileSync } = await import('node:fs')
+  const css = readFileSync(new URL('../src/renderer/src/ui/theme.css', import.meta.url), 'utf8')
+  // The light block is the last definition of each token in the sheet.
+  const token = (name: string): string => {
+    const all = [...css.matchAll(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})`, 'g'))]
+    assert.ok(all.length > 0, `--${name} is a hex colour`)
+    return all[all.length - 1][1]
+  }
+  const lum = (hex: string): number => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const ratio = (a: string, b: string): number => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+  for (const tone of ['good', 'warn', 'crit', 'info', 'violet']) {
+    const r = ratio(token(`st-${tone}-ink`), token(`st-${tone}-tint`))
+    assert.ok(r >= 4.5, `--st-${tone}-ink on --st-${tone}-tint is ${r.toFixed(2)}:1, under 4.5:1`)
+  }
+})

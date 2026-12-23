@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Pill, StatusDot, InfoTip, Icon, IconButton, AdvancedSection } from '@renderer/ui'
+import { Button, Pill, StatusPill, StatusDot, InfoTip, Icon, IconButton, AdvancedSection } from '@renderer/ui'
 import { runnerBadge, vendorBadge } from '@renderer/lib/providerStatus'
 import {
   PROVIDER_GROUPS,
@@ -160,7 +160,7 @@ function runnerState(r: RunnerStatus | undefined): { tone: 'ok' | 'warn' | 'bad'
   return { tone: 'muted', text: `Installed. Sign-in can't be checked from here — if an agent asks you to log in, run \`${providerAuthFor(r.id).cmd}\`.`, suffix: '' }
 }
 /** Pill skin + text ink for a provider status (lib/providerStatus). */
-const PILL_FOR_TONE = { ok: 'green', warn: 'amber', muted: 'neutral' } as const
+const PILL_FOR_TONE = { ok: 'good', warn: 'warn', muted: 'neutral' } as const
 const STATUS_INK = { ok: 'var(--st-good-ink)', warn: 'var(--st-needsyou-ink)', muted: 'var(--tx-3)' } as const
 
 /** Copy a command, and say so at the button for a moment. */
@@ -1535,13 +1535,16 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
               const auth = providerAuthFor(g.options[0].id)
               const family = vendorOf(g.options[0].id)
               const mine = (runners ?? []).filter((r) => r.family === family)
-              const vb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : vendorBadge(mine)
+              // The check itself failed: the list is then a stand-in ("installed" for
+              // every runner), which must not be shown as a finding.
+              const unchecked = runners != null && !!runnersNote
+              const vb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : unchecked ? vendorBadge([]) : vendorBadge(mine)
               return (
                 <div key={g.vendor} style={S.providerGroup}>
                   <div style={S.providerGroupHead}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                       <span style={S.providerVendor}>{g.vendor}</span>
-                      <Pill variant={PILL_FOR_TONE[vb.tone]} selected={vb.tone !== 'muted'} style={{ fontSize: 11 }}>{vb.label}</Pill>
+                      <StatusPill variant={PILL_FOR_TONE[vb.tone]} label={vb.label} size="sm" mono={false} />
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                       <code style={S.authCmd}>sign in:&nbsp;{auth.cmd}</code>
@@ -1549,7 +1552,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     </span>
                   </div>
                   {advanced && g.options.map((o, i) => {
-                    const rb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : runnerBadge(mine.find((r) => r.id === o.id))
+                    const rb = runners == null ? { tone: 'muted' as const, label: 'Checking…' } : runnerBadge(unchecked ? undefined : mine.find((r) => r.id === o.id))
                     return (
                       <SettingRow
                         key={o.id}

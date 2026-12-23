@@ -555,10 +555,13 @@
   --st-error-wash: rgba(214, 69, 69, .07);
 
   /* STATUS TINT PAIRS — deep AA inks over pastel tints for light (beautifui.dev). */
-  --st-good-ink: #1f7a5f;   --st-good-tint: #d9f3e7;
-  --st-warn-ink: #b0590f;   --st-warn-tint: #ffe7d1;
-  --st-crit-ink: #c0362f;   --st-crit-tint: #ffe0dd;
-  --st-info-ink: #2f6fec;   --st-info-tint: #e7efff;
+  /* Measured: the first four inks were 4.47 / 4.11 / 4.45 / 3.95 : 1 on their own
+   * tints — under AA for the 10–11px pill text they are used for. Each is darkened
+   * just enough to pass (4.6+ : 1), hue kept. test/uxPass2.test.mts checks all five. */
+  --st-good-ink: #1e775d;   --st-good-tint: #d9f3e7;
+  --st-warn-ink: #a3520d;   --st-warn-tint: #ffe7d1;
+  --st-crit-ink: #bc342e;   --st-crit-tint: #ffe0dd;
+  --st-info-ink: #2a65d6;   --st-info-tint: #e7efff;
   --st-violet-ink: #6b46d6; --st-violet-tint: #ece4ff;
   --st-neutral-ink: #5f6a79; --st-neutral-tint: #eef1f6;
 
