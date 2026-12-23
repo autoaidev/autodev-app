@@ -1,6 +1,6 @@
 import React from 'react'
 import { Button, Icon, Modal, StatusDot } from '@renderer/ui'
-import { RUNS_ELSEWHERE_NOTE } from '@renderer/services/model'
+import { RUNS_ELSEWHERE_NOTE, UNSEEN_LOOP_LOCK_NOTE, reauthNoFolderText } from '@renderer/services/model'
 import { providerAuthFor } from '@renderer/lib/providers'
 
 /**
@@ -18,9 +18,16 @@ import { providerAuthFor } from '@renderer/lib/providers'
  * caller's onRetry is agentStore.retryAfterSignIn, which looks again first, and
  * `elsewhere` shows "Running on another computer" with no button at all.
  */
-export function ReauthHint({ provider }: { provider?: string }): React.JSX.Element {
+export function ReauthHint({ provider, noFolder = false }: { provider?: string; noFolder?: boolean }): React.JSX.Element {
   const auth = providerAuthFor(provider || 'claude')
   const [copied, setCopied] = React.useState<'idle' | 'ok' | 'fail'>('idle')
+  if (noFolder) {
+    return (
+      <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>
+        {reauthNoFolderText(auth.label)}
+      </span>
+    )
+  }
   const copy = (): void => {
     void navigator.clipboard?.writeText(auth.cmd).then(
       () => { setCopied('ok'); setTimeout(() => setCopied('idle'), 1600) },
@@ -47,7 +54,7 @@ export function ReauthHint({ provider }: { provider?: string }): React.JSX.Eleme
 }
 
 /** What a retry did (agentStore.retryAfterSignIn). */
-export type RetryOutcome = 'restarted' | 'resumed' | 'elsewhere'
+export type RetryOutcome = 'restarted' | 'resumed' | 'elsewhere' | 'locked'
 
 export interface ReauthBannerProps {
   /** Who is waiting ("QA Tester"). */
@@ -57,7 +64,7 @@ export interface ReauthBannerProps {
   /** It runs on another computer: explain, and offer nothing to start here. */
   elsewhere?: boolean
   /** Restart the agent now that the user has signed in. Leave out when nothing of
-   *  this app runs it (no folder here): the command is shown, with no button. */
+   *  this app runs it (no folder here): no command and no retry — it may run elsewhere. */
   onRetry?: () => void | RetryOutcome | Promise<void | RetryOutcome>
   /** A guided sign-in for this provider (grok's device-code terminal), when there is one. */
   onSignIn?: () => void
@@ -114,8 +121,9 @@ export function ReauthBanner({ name, provider, elsewhere = false, onRetry, onSig
               {name} is paused: {auth.label} asked you to sign in again.
               {onSignIn
                 ? <span style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)', lineHeight: 1.6 }}>Sign in, then retry. Its work carries on where it stopped.</span>
-                : <ReauthHint provider={provider} />}
+                : <ReauthHint provider={provider} noFolder={!onRetry} />}
               {outcome === 'resumed' && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>It is already running again. Nothing to restart.</span>}
+              {outcome === 'locked' && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>{UNSEEN_LOOP_LOCK_NOTE}</span>}
             </>
           )}
         </span>
@@ -183,6 +191,7 @@ export function SignInHelpModal({ open, onClose, name = 'This agent', provider, 
             {auth.label} asked {name} to sign in again.
             <ReauthHint provider={provider} />
             {outcome === 'resumed' && <div role="status" style={{ marginTop: 8, color: 'var(--st-good-ink)' }}>✓ It is already running again. Nothing to restart.</div>}
+            {outcome === 'locked' && <div role="status" style={{ marginTop: 8, color: 'var(--tx-2)' }}>{UNSEEN_LOOP_LOCK_NOTE}</div>}
           </>
         )}
       </div>

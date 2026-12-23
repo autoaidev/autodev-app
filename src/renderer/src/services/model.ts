@@ -591,3 +591,39 @@ export function runsElsewhere(a: { online?: boolean; localLoop?: boolean; office
   return !!a && a.online === true && a.localLoop === false && a.runsOn === 'elsewhere' && !a.officeOperate
 }
 export const RUNS_ELSEWHERE_NOTE = 'Running on another computer'
+
+/** The sentence `agent:start` returns when it refuses a character that runs elsewhere. */
+export const RUNS_ELSEWHERE_REFUSAL = 'runs on another computer, so it is not started here.'
+
+/**
+ * What `agent:start` handed back. A refusal is `{ error }`; a start that was
+ * accepted (`{ ok: true }`, including one the workspace lock will later exit 75)
+ * is undefined — the caller shows a refusal at the button instead of swallowing it.
+ */
+export function startRefusal(result: unknown): string | undefined {
+  if (!result || typeof result !== 'object') return undefined
+  const err = (result as { error?: unknown }).error
+  return typeof err === 'string' && err.trim() ? err : undefined
+}
+
+/**
+ * After a retry spawned a second loop into a folder whose loop this app could
+ * not see. Exit 75 is the CLI's workspace lock refusing that second loop — the
+ * child is gone (`localLoop` false). While the child is still in its lock wait,
+ * this stays pending.
+ */
+export function unseenRetrySettled(s: { localLoop?: boolean; exitCode?: number | null } | null | undefined): 'locked' | 'pending' {
+  if (s && s.localLoop === false && s.exitCode === EXIT_ROOT_BUSY) return 'locked'
+  return 'pending'
+}
+
+/** What a retry says when the workspace lock refused the second loop. Not "Restarted". */
+export const UNSEEN_LOOP_LOCK_NOTE = 'Not restarted. A loop is already running in this folder, and the workspace lock refused a second one. Sign in on this computer; that loop carries on.'
+
+/**
+ * Sign-in help for a character that has no folder on this computer. There is no
+ * loop here to restart and no retry button — it may be running somewhere else.
+ */
+export function reauthNoFolderText(label: string): string {
+  return `There is no folder for this character on this computer, so there is nothing to restart here. It may be running somewhere else — sign in to ${label} on the computer that runs it.`
+}

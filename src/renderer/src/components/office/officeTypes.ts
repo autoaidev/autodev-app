@@ -296,8 +296,11 @@ export function workingText(status: string | undefined, localTask?: string): str
   return (/^(idle|active|working|reading|thinking|waiting|offline|online)?$/i.test(s) ? '' : s) || localTask || undefined
 }
 
-/** True when an error means the office session is dead and re-login is required. */
+/** True when an error means the office session is dead and re-login is required.
+ *  A write that lost the race with sign-out is not that: the list must stay, and
+ *  the sentence is shown on the action that sent it. */
 export function isAuthError(msg: string): boolean {
+  if (msg.includes('Signed out while this was sending.')) return false
   return /expired|reconnect|not connected|unauthenticated|\b401\b|\b419\b/i.test(msg)
 }
 

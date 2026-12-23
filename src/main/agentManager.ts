@@ -1282,7 +1282,8 @@ export class AgentManager extends EventEmitter {
       // remote / mcp-operate character has no local hooks (null) → office status.
       // The office's own sign-in signal comes first, then a RECENT local pause
       // (see unseenLoopActivity); else the office's status.
-      const unseen = unseenLoopActivity(this._localHookActivity(path), !!presence?.signIn)
+      const runsHere = presence?.hostPlace === 'here'
+      const unseen = unseenLoopActivity(this._localHookActivity(path, runsHere), !!presence?.signIn)
       if (unseen === 'needs-auth') { activity = 'needs-auth'; error = 'Provider login expired — re-authenticate to resume.' }
       else if (unseen === 'rate-limited') { activity = 'rate-limited'; error = 'Rate-limited by the provider — auto-resumes when the window clears.' }
       else if (unseen === 'working') activity = 'working'
@@ -1412,7 +1413,7 @@ export class AgentManager extends EventEmitter {
    * bogus 'working'. This is the immediate, ~1s local signal that a task picked up
    * from pixel-office reflects in the app without waiting for the presence poll.
    */
-  private _localHookActivity(path: string): Activity | null {
+  private _localHookActivity(path: string, runsHere = false): Activity | null {
     try {
       const file = join(path, '.autodev', 'hooks-events.jsonl')
       if (!existsSync(file)) return null
@@ -1440,8 +1441,11 @@ export class AgentManager extends EventEmitter {
       if (wait) this._hookWait.set(path, wait)
       else this._hookWait.delete(path)
       // No loop of ours and none found on this computer: an old sign-in pause in
-      // the file is not this character's state any more (it may run elsewhere).
-      return classifyHookActivity(text, now, st.mtimeMs, since, since === undefined ? ORPHAN_PAUSE_MAX_AGE_MS : undefined)
+      // the file is history (the character may now run elsewhere) — unless the
+      // office places the loop on THIS computer. Then the pause is still its
+      // state however old it is; /proc simply cannot see the process.
+      const pauseMax = since === undefined && !runsHere ? ORPHAN_PAUSE_MAX_AGE_MS : undefined
+      return classifyHookActivity(text, now, st.mtimeMs, since, pauseMax)
     } catch { return null }
   }
 

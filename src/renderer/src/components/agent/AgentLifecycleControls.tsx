@@ -11,8 +11,10 @@ import { Button, IconButton, Icon } from '@renderer/ui'
  * Which control shows follows `running`:
  *   • running  → Stop + Restart
  *   • !running → Start (+ Restart in the compact icon variant only)
- * Restart is always available (the agent has a workspace / session to restart;
- * on an errored agent it doubles as Retry).
+ * Restart is available when the agent has a workspace here. `hideStart` /
+ * `hideRestart` drop the control for a character that runs on another computer
+ * (`agent:start` refuses it). A refusal that still comes back is shown under the
+ * cluster — the click must not look like it did nothing.
  *
  * Two presentations, one behavior:
  *   • variant="icon"   — compact IconButton cluster (CharacterCard, Fleet rows).
@@ -23,12 +25,15 @@ import { Button, IconButton, Icon } from '@renderer/ui'
  * local cards pass agentStore start/stop/restart. This component never reaches for
  * a store itself.
  */
+/** A click may hand back the refusal string (`agent:start`'s `{ error }`) instead of throwing. */
+type LifeHandler = () => void | string | Promise<void | string>
+
 export interface AgentLifecycleControlsProps {
   /** True when a live loop/session this surface can stop is running. */
   running: boolean
-  onStart?: () => void
-  onStop?: () => void
-  onRestart?: () => void
+  onStart?: LifeHandler
+  onStop?: LifeHandler
+  onRestart?: LifeHandler
   /** Disables every control + softens the label (e.g. while an operate call is in flight). */
   busy?: boolean
   /** Disable only Stop (e.g. an external loop this app didn't launch and can't kill). */
@@ -40,9 +45,10 @@ export interface AgentLifecycleControlsProps {
   /** icon variant only — IconButton box + glyph px (defaults 22 / 11). */
   size?: number
   iconSize?: number
-  /** Hide Start when stopped (office cards drive Start through their own Connect CTA). */
+  /** Hide Start when stopped (office cards drive Start through their own Connect CTA,
+   *  or the character runs on another computer and cannot be started here). */
   hideStart?: boolean
-  /** button variant only — leave Restart out (the caller offers it in a menu). */
+  /** Leave Restart out (the caller offers it in a menu, or it runs elsewhere). */
   hideRestart?: boolean
   /** Extra node rendered after the cluster (e.g. an "Open console" link). */
   after?: React.ReactNode
@@ -66,15 +72,33 @@ export function AgentLifecycleControls({
   style
 }: AgentLifecycleControlsProps): React.JSX.Element {
   const who = name ? ` ${name}` : ''
+  // A refusal from the handler (or a thrown error) sits under the buttons.
+  const [refusal, setRefusal] = React.useState('')
+  React.useEffect(() => { setRefusal('') }, [running, name])
   // Keep clicks off the enclosing clickable row/card, then run the handler.
-  const guard = (fn?: () => void) => (e: React.MouseEvent) => {
+  const guard = (fn?: LifeHandler) => (e: React.MouseEvent) => {
     e.stopPropagation()
-    fn?.()
+    if (!fn) return
+    setRefusal('')
+    void Promise.resolve()
+      .then(() => fn())
+      .then((msg) => {
+        if (typeof msg === 'string' && msg.trim()) setRefusal(msg)
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err ?? '')
+        if (msg.trim()) setRefusal(msg)
+      })
   }
+  const refusalNote = refusal ? (
+    <span role="alert" style={{ flex: '1 0 100%', maxWidth: 280, fontSize: 'var(--fs-tiny)', fontWeight: 600, color: 'var(--st-error)', lineHeight: 1.35 }}>
+      {refusal}
+    </span>
+  ) : null
 
   if (variant === 'button') {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, ...style }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, ...style }}>
         {running ? (
           <Button size="sm" variant="secondary" onClick={guard(onStop)} disabled={busy || stopDisabled}>
             <Icon name="stop" size={10} /> Stop
@@ -95,6 +119,7 @@ export function AgentLifecycleControls({
           </Button>
         )}
         {after}
+        {refusalNote}
       </div>
     )
   }
@@ -123,15 +148,18 @@ export function AgentLifecycleControls({
           />
         )
       )}
-      <IconButton
-        label={`Restart${who}`}
-        icon="restart"
-        size={size}
-        iconSize={iconSize}
-        disabled={busy}
-        onClick={guard(onRestart)}
-      />
+      {!hideRestart && (
+        <IconButton
+          label={`Restart${who}`}
+          icon="restart"
+          size={size}
+          iconSize={iconSize}
+          disabled={busy}
+          onClick={guard(onRestart)}
+        />
+      )}
       {after}
+      {refusalNote}
     </div>
   )
 }

@@ -242,7 +242,8 @@ test('E2E bug A: a cached "missing" root never hides a root we created; user-fac
   // configure primes probes: a missing legacy root drops out without an explicit probe
   const gone = path.join(t2.dir, 'gone')
   configureWorkspaceRoots({ custom: t2.custom, legacy: [gone], defaultRoot: t2.def })
-  await new Promise((r) => setTimeout(r, 50))
+  // The probe is async. Wait for its verdict instead of a fixed sleep.
+  assert.equal(await rootAvailable(gone), false)
   assert.ok(!knownWorkspaceRoots().includes(gone))
 })
 

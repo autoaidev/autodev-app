@@ -3,7 +3,7 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { existsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { importBundled } from './_bundle.mts'
 
 const minutes = {
@@ -16,7 +16,7 @@ const minutes = {
   saas_mode: true
 }
 
-type MePlan = { status: number; user: boolean | null; destroy?: boolean }
+type MePlan = { status: number; user: boolean | null; destroy?: boolean; raw?: string }
 
 interface Office {
   base: string
@@ -78,6 +78,13 @@ async function office(): Promise<Office> {
         const gate = o.meGates[i] ?? Promise.resolve()
         void gate.then(() => {
           if (plan.destroy) { req.socket.destroy(); return }
+          // A non-JSON body (an HTML login page on 200) must not be treated as JSON.
+          if (plan.raw != null) {
+            if (res.writableEnded || res.destroyed) return
+            res.writeHead(plan.status, { 'Content-Type': 'text/html; charset=utf-8' })
+            res.end(plan.raw)
+            return
+          }
           send(plan.status, meBody(plan))
         })
         return
@@ -242,7 +249,7 @@ describe('pixel office session epoch and token re-auth', { concurrency: false },
       await waitFor(() => a.hits.some((h) => h.method === item.method), `${item.method} sent`)
       switchTo(c, b.base, 'pat_b')
       held.release()
-      await assert.rejects(pending, /Session expired — reconnect\./)
+      await assert.rejects(pending, /Signed out while this was sending/)
       assert.equal(a.hits.filter((h) => h.method === item.method).length, 1, `${item.method} was resent`)
       assert.equal(b.hits.length, 0, `${item.method} reached the new server`)
       assert.ok(c._pat === 'pat_b' && c._authed === true && c.base === b.base, `${item.method} cleared the new session`)
@@ -264,7 +271,7 @@ describe('pixel office session epoch and token re-auth', { concurrency: false },
     held.release()
     const result = await pending
     assert.equal(result.ok, undefined)
-    assert.match(result.error, /Session expired — reconnect\./)
+    assert.match(result.error, /Signed out while this was sending/)
     assert.equal(b.hits.length, 0)
     assert.equal(a.hits.filter((h) => h.method === 'PUT').length, 1)
     assert.ok(c.isConnected() === true && c._pat === 'pat_b', 'new session was cleared')
@@ -282,7 +289,7 @@ describe('pixel office session epoch and token re-auth', { concurrency: false },
     await waitFor(() => a.hits.some((h) => h.method === 'POST'), 'POST sent')
     switchTo(c, b.base, 'pat_b')
     held.release()
-    await assert.rejects(pending, /Session expired — reconnect\./)
+    await assert.rejects(pending, /Signed out while this was sending/)
     assert.equal(a.hits.filter((h) => h.path === '/api/csrf-token').length, 0)
     assert.equal(b.hits.length, 0)
     assert.ok(c._pat === 'pat_b' && c._authed === true, '419 cleared the new session')
@@ -307,7 +314,9 @@ describe('pixel office session epoch and token re-auth', { concurrency: false },
       { status: 502, user: false },
       { status: 429, user: false },
       { status: 503, user: false },
-      { status: 500, user: false, destroy: true }
+      { status: 500, user: false, destroy: true },
+      // Parsed, but not success:true with no user — not a revocation.
+      { status: 200, user: false }
     ]
     for (const plan of keep) {
       const a = await office()
@@ -386,5 +395,67 @@ describe('pixel office session epoch and token re-auth', { concurrency: false },
     assert.equal(a.meSeen, 1)
     assert.ok(c._pat === 'pat_both' && c._authed === true, 'shared transient failure cleared the token')
     assert.equal(existsSync(c._cfg), true)
+  })
+
+  test('a 200 HTML /me is a transient error and keeps the saved token', async () => {
+    const a = await office()
+    servers.push(a)
+    a.get401s = 1
+    a.mePlans = [{ status: 200, user: null, raw: '<!doctype html><html><body>sign in</body></html>' }]
+    const c = client(a.base, 'pat_html')
+    writeFileSync(c._cfg, JSON.stringify({ pat: 'pat_html' }), { mode: 0o600 })
+    const view = await c.cloudAgents()
+    assert.equal(view.state, 'error')
+    assert.match(view.message, /try again/)
+    assert.doesNotMatch(view.message, /Session expired/)
+    assert.ok(c._pat === 'pat_html' && c._authed === true, 'an HTML 200 revoked the token')
+    assert.equal(existsSync(c._cfg), true)
+  })
+
+  test('reauth logs the error before rethrowing it', () => {
+    const src = readFileSync(new URL('../src/main/pixelOffice.ts', import.meta.url), 'utf8')
+    const fn = src.slice(src.indexOf('private async reauthOnce'), src.indexOf('private async getJson'))
+    const logAt = fn.lastIndexOf('dbg(e)')
+    const rethrow = fn.indexOf('throw new Error(AUTH_RETRY_MSG)', logAt)
+    assert.ok(logAt > 0 && rethrow > logAt, 'dbg(e) runs before the rethrow')
+    assert.match(fn.slice(logAt, rethrow), /if \(\(e as Error\)\?\.message === AUTH_RETRY_MSG\) throw e/)
+  })
+
+  function cookieClient(base: string): any {
+    const c = client(base, '')
+    c._pat = ''
+    c.jar.load([['remember_web_xxx', 'tok']])
+    writeFileSync(c._cfg, JSON.stringify({ base, cookies: [['remember_web_xxx', 'tok']] }), { mode: 0o600 })
+    return c
+  }
+
+  test('a cookie session stays signed in on /me 503 and 429, and signs out on 401 without deleting the cookie file', async () => {
+    for (const status of [503, 429]) {
+      const a = await office()
+      servers.push(a)
+      a.get401s = 1
+      a.mePlans = [{ status, user: false }]
+      const c = cookieClient(a.base)
+      const view = await c.cloudAgents()
+      assert.equal(view.state, 'error', String(status))
+      assert.match(view.message, /try again/)
+      assert.equal(c._authed, true, `${status} signed the cookie session out`)
+      assert.equal(c._pat, '')
+      assert.equal(existsSync(c._cfg), true, `${status} deleted the cookie file`)
+      assert.equal(c.jar.has('remember_web_xxx'), true)
+    }
+    const a = await office()
+    servers.push(a)
+    a.get401s = 1
+    a.mePlans = [{ status: 401, user: false }]
+    const c = cookieClient(a.base)
+    const view = await c.cloudAgents()
+    assert.equal(view.state, 'signed-out')
+    assert.equal(c._authed, false)
+    assert.equal(c._pat, '')
+    // The cookie file stays so autoConnect can try /me again. Only a personal
+    // token's file is deleted on a definite rejection.
+    assert.equal(existsSync(c._cfg), true, 'cookie 401 deleted the saved session')
+    assert.equal(c.jar.has('remember_web_xxx'), true)
   })
 })

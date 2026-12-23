@@ -1,4 +1,5 @@
 import { steerAnswerOf, type SteerAnswer } from '../shared/steerAnswer'
+import { SIGNED_OUT_MID_SEND } from '../shared/officeSession'
 import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
 import { app, safeStorage } from 'electron'
 import { join, resolve, sep } from 'path'
@@ -685,6 +686,18 @@ export function authMeHasUser(body: unknown): boolean {
   return (data as { user?: unknown }).user != null
 }
 
+/**
+ * Body of `/api/auth/me`. A 200 HTML page (a proxy or the SPA) is not JSON:
+ * that is unparseable, not a revocation. Only a parsed object can revoke.
+ */
+async function readMeBody(r: Response): Promise<{ parsed: true; value: unknown } | { parsed: false }> {
+  try {
+    return { parsed: true, value: await r.json() }
+  } catch {
+    return { parsed: false }
+  }
+}
+
 export class PixelOfficeClient {
   private jar = new Jar()
   private base = ''
@@ -1299,9 +1312,11 @@ export class PixelOfficeClient {
    * is the same self-heal the GET path relies on (the renderer retries via
    * officeAutoConnect on a 401); postJson calls it inline so a POST can recover
    * from a routine session-cookie rotation instead of dead-ending. Returns whether
-   * we're authenticated again. A transient /me (5xx, 429, network) throws
-   * AUTH_RETRY_MSG and keeps the saved token. Only a definite 401/403, or a 2xx
-   * that is not a signed-in user, clears a personal token.
+   * we're authenticated again. A transient /me (5xx, 429, network, or a body that
+   * is not JSON — an HTML error page included) throws AUTH_RETRY_MSG and keeps
+   * the saved token. A personal token is cleared only on a definite 401/403, or
+   * a parsed `{ success: true }` whose `data.user` is missing. Anything else
+   * unparseable is not a revocation.
    */
   private reauth(): Promise<boolean> {
     const epoch = this._epoch
@@ -1336,17 +1351,30 @@ export class PixelOfficeClient {
           redirect: 'error'
         })
         if (ep !== this._epoch) return false
-        const j = (await r.json().catch(() => ({}))) as { success?: boolean; data?: { user?: unknown } }
+        const body = await readMeBody(r)
         if (ep !== this._epoch) return false
-        const ok = !!(r.ok && j.success && authMeHasUser(j))
+        // An HTML page (or any non-JSON) on a 200 is not proof the token was
+        // revoked. Only a parsed success:true with no user is. 401/403 stay
+        // definite even when the body will not parse.
+        if (!body.parsed) {
+          if (r.status === 401 || r.status === 403) {
+            if (ep === this._epoch) this.rejectPat()
+            return false
+          }
+          throw new Error(AUTH_RETRY_MSG)
+        }
+        const j = body.value as { success?: boolean; data?: { user?: unknown } }
+        const ok = !!(r.ok && j.success === true && authMeHasUser(j))
         if (ok) { this._authed = true; return true }
-        // 401/403, or a 2xx with no user (revoked pat), is a definite rejection.
-        // 5xx and 429 are not: deleting the token here signs the user out because
-        // the office had a bad minute.
-        if (r.status === 401 || r.status === 403 || r.ok) {
+        if (r.status === 401 || r.status === 403) {
           if (ep === this._epoch) this.rejectPat()
           return false
         }
+        if (r.ok && j.success === true && !authMeHasUser(j)) {
+          if (ep === this._epoch) this.rejectPat()
+          return false
+        }
+        // 5xx, 429, and a 2xx that is not "success: true, no user" keep the token.
         throw new Error(AUTH_RETRY_MSG)
       }
       if (!this.base || this.jar.size() === 0) return false // signed out — nothing to re-auth
@@ -1354,11 +1382,18 @@ export class PixelOfficeClient {
       const base = this.base
       const r = await fetchRetry(`${base}/api/auth/me`, { headers: { Accept: 'application/json', Cookie: before } })
       if (ep !== this._epoch) return false
-      const j = (await r.json().catch(() => ({}))) as { success?: boolean }
+      const body = await readMeBody(r)
       // Parse before touching the jar. A switch during the body read must not
       // fold this response's Set-Cookie into the session that replaced us.
       if (ep !== this._epoch) return false
+      // Same rule as a personal token: an unparseable body is a transient
+      // failure (keep the cookie session), except a definite 401/403.
+      if (!body.parsed) {
+        if (r.status === 401 || r.status === 403) return false
+        throw new Error(AUTH_RETRY_MSG)
+      }
       this.jar.store(r)
+      const j = body.value as { success?: boolean }
       const ok = !!(r.ok && j.success)
       if (ok) { this._authed = true; this.saveToken(); return true }
       if (r.status === 401 || r.status === 403 || r.ok) return false
@@ -1367,6 +1402,7 @@ export class PixelOfficeClient {
       // The newer session is not this probe's to fail. Network errors and the
       // retry thrown above keep the token when this epoch is still current.
       if (ep !== this._epoch) return false
+      dbg(e)
       if ((e as Error)?.message === AUTH_RETRY_MSG) throw e
       throw new Error(AUTH_RETRY_MSG)
     }
@@ -1534,10 +1570,10 @@ export class PixelOfficeClient {
     // that landed while this write was in flight must not resend it.
     if (r.status === 401 && ep === this._epoch) {
       const again = await this.reauth()
-      if (ep !== this._epoch) throw new Error('Session expired — reconnect.')
+      if (ep !== this._epoch) throw new Error(SIGNED_OUT_MID_SEND)
       if (again && ep === this._epoch) ({ r, ep } = await send())
     } else if ((r.status === 401 || r.status === 419) && ep !== this._epoch) {
-      throw new Error('Session expired — reconnect.')
+      throw new Error(SIGNED_OUT_MID_SEND)
     }
     if (r.status === 401 || r.status === 419) {
       if (ep === this._epoch) { this._authed = false; this._pat = '' }

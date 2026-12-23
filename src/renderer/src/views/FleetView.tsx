@@ -10,7 +10,7 @@ import {
 } from '@renderer/components/fleet/StatTiles'
 import { FleetTable, RowAction } from '@renderer/components/fleet/FleetTable'
 import { FleetStatusBar, BulkVerb } from '@renderer/components/fleet/FleetStatusBar'
-import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed, agentHeadline, runsElsewhere } from '@renderer/services/model'
+import { AgentState, ATTENTION_STATES, isAttention, needsUserAttention, formatElapsed, agentHeadline, runsElsewhere, UNSEEN_LOOP_LOCK_NOTE } from '@renderer/services/model'
 import { SignInHelpModal } from '@renderer/components/agent/ReauthHint'
 import { useAgents, getAgents, getElapsedMs, actions } from '@renderer/services/agentStore'
 import { modelKeyFor } from '@renderer/lib/providers'
@@ -160,11 +160,14 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
   const startAllIdle = useCallback(async () => {
     setBusy(true)
     setBusyAction('start')
-    const idle = agents.filter((a) => !a.running && !a.external)
+    const idle = agents.filter((a) => !a.running && !a.external && !runsElsewhere(a))
     let failed = 0
     for (const a of idle) {
       try {
-        await actions.start(a.path)
+        // `{ error }` is a refusal, not a throw. Counting only throws reported
+        // success for a character that was not started.
+        const err = await actions.start(a.path)
+        if (err) failed++
       } catch {
         failed++
       }
@@ -456,16 +459,18 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
               // for now selecting the row is the affordance.
               toggleSelect(path)
             }}
-            onStart={(path) => {
-              void start(path)
+            onStart={async (path) => {
+              const err = await start(path)
+              if (err) return err
               toast('Starting agent…')
             }}
             onStop={(path) => {
               void stop(path)
               toast('Stopping agent…')
             }}
-            onRestart={(path) => {
-              void restart(path)
+            onRestart={async (path) => {
+              const err = await restart(path)
+              if (err) return err
               toast('Restarting agent…')
             }}
             empty={
@@ -692,6 +697,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
           void actions.retryAfterSignIn(a.path).then((r) => {
             if (r === 'elsewhere') toast(`${a.name} runs on another computer — sign in there.`)
             else if (r === 'resumed') toast(`${a.name} is already running again.`)
+            else if (r === 'locked') toast(`${a.name}: ${UNSEEN_LOOP_LOCK_NOTE}`, true)
           }).finally(() => { setSignInRetrying(false); setSignInAgent(null) })
         }}
         retrying={signInRetrying}

@@ -54,7 +54,7 @@ import { spawnPending, startedHere, spawnOutcome, connectLabel, runHereAnywayBlo
 import { onPathRemap } from '../services/pathRemap'
 import { useAgents, useAgentsLoaded, actions as agentActions } from '@renderer/services/agentStore'
 import { ReauthBanner, type RetryOutcome } from '@renderer/components/agent/ReauthHint'
-import { runsElsewhere } from '@renderer/services/model'
+import { runsElsewhere, UNSEEN_LOOP_LOCK_NOTE } from '@renderer/services/model'
 import { useAppActions } from '../services/appActions'
 import { useAdvancedMode } from '../services/advancedMode'
 import { usePinnedAgents } from '../services/pinnedAgents'
@@ -1037,6 +1037,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       const r = await retryCharacterSignInRef.current(a)
       if (r === 'elsewhere') actions.toast(`${a.name} runs on another computer — sign in there.`)
       else if (r === 'resumed') actions.toast(`${a.name} is already running again.`)
+      // 'locked' is already toasted by retryCharacterSignIn (it owns that outcome).
     } finally { setSignInRetrying(false); setSignInAgent(null) }
   }, [actions])
   // Defined further down (it needs helpers declared after this point).
@@ -1606,6 +1607,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     if (!local?.path) return 'resumed'
     const r = await agentActions.retryAfterSignIn(local.path)
     if (r === 'restarted') actions.toast(`Restarted ${a.name}`)
+    else if (r === 'locked') actions.toast(`${a.name}: ${UNSEEN_LOOP_LOCK_NOTE}`, true)
     return r
   }
   retryCharacterSignInRef.current = retryCharacterSignIn
