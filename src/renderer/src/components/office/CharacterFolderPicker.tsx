@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconButton, Icon, ProviderChip } from '@renderer/ui'
-import { WAKE_COPY } from './wakeCopy'
+import { DELIVERY_COPY, WAKE_COPY } from './wakeCopy'
 import { McpDoctorNote } from '../mcp/McpDoctorNote'
 import { providerFamilyOf, type ProviderFamily } from '@renderer/services/identity'
 
@@ -408,6 +408,7 @@ export function CharacterFolderPicker({
                 <span>
                   {WAKE_COPY.toggle}
                   <span style={{ display: 'block', color: 'var(--tx-5)' }}>{WAKE_COPY.what(who)}</span>
+                  {wake && <span style={{ display: 'block', color: 'var(--tx-5)' }}>{DELIVERY_COPY.reconnectGeneric}</span>}
                   {wake && check.bypasses !== false && <span style={{ display: 'block', color: check.bypasses === true ? 'var(--st-error)' : 'var(--st-needsyou)' }}>{check.bypasses === true ? WAKE_COPY.bypass : WAKE_COPY.mayBypass}</span>}
                 </span>
               </label>

@@ -90,6 +90,8 @@ export interface TermState {
   cwd: string
   command?: string
   name?: string
+  /** What connecting the folder changed, when the user should know (reconnect, tracked file). */
+  note?: string
 }
 
 /** Transient export result surfaced in the transcript header. */
@@ -244,6 +246,8 @@ interface ConnectState {
   officeSel: string
   err: string
   busy: boolean
+  /** Ticked: office messages may start a turn in the session being connected. */
+  wake: boolean
   /** The session a pending Resume-into-office bar is bound to. */
   target: SessionMeta | null
 }
@@ -263,7 +267,7 @@ interface TranscriptState extends TranscriptCore {
   connect: ConnectState
 }
 
-const EMPTY_CONNECT: ConnectState = { open: false, offices: [], officeSel: '', err: '', busy: false, target: null }
+const EMPTY_CONNECT: ConnectState = { open: false, offices: [], officeSel: '', err: '', busy: false, wake: true, target: null }
 
 const transcriptStore = createStore<TranscriptState>({
   current: null,
@@ -449,8 +453,13 @@ async function resume(session: SessionMeta): Promise<void> {
     }))
     return
   }
+  let wake = true
+  try {
+    const chk = await window.api.characterFolderCheck(session.cwd)
+    if (chk.ok && chk.wakeRefused) wake = false
+  } catch { /* a fresh folder starts ticked */ }
   transcriptStore.set({
-    connect: { open: true, offices: offs, officeSel: offs[0]?.slug ?? '', err: '', busy: false, target: session }
+    connect: { open: true, offices: offs, officeSel: offs[0]?.slug ?? '', err: '', busy: false, wake, target: session }
   })
 }
 
@@ -470,10 +479,11 @@ async function confirmResume(): Promise<void> {
   )
     return
   transcriptStore.set((s) => ({ connect: { ...s.connect, busy: true, err: '' } }))
-  const r = (await window.api.officeConnectSession(off.slug, off.id, sel.cwd, sel.id, sel.title)) as {
+  const r = (await window.api.officeConnectSession(off.slug, off.id, sel.cwd, sel.id, sel.title, c.wake)) as {
     cwd: string
     sessionId: string
     agentName: string
+    message?: string
     error?: string
   }
   if (r?.error) {
@@ -489,7 +499,8 @@ async function confirmResume(): Promise<void> {
       id: `op-${Date.now()}`,
       cwd: r.cwd,
       command: `claude --resume ${r.sessionId}`,
-      name: `${r.agentName} · live`
+      name: `${r.agentName} · live`,
+      ...(r.message ? { note: r.message } : {})
     }
   }))
 }
@@ -502,6 +513,11 @@ function cancelResume(): void {
 /** Update the selected office in the Resume bar. */
 function setOfficeSel(slug: string): void {
   transcriptStore.set((s) => ({ connect: { ...s.connect, officeSel: slug } }))
+}
+
+/** The tick on the Resume bar: may office messages start a turn in this session? */
+function setWake(on: boolean): void {
+  transcriptStore.set((s) => ({ connect: { ...s.connect, wake: on } }))
 }
 
 /**
@@ -689,6 +705,8 @@ export interface SessionConnectBar {
   officeSel: string
   err: string
   busy: boolean
+  /** Ticked unless this folder already has a stored no. */
+  wake: boolean
 }
 
 export interface SessionActions {
@@ -708,6 +726,8 @@ export interface SessionActions {
   cancelResume: () => void
   /** Change the selected office in the Resume bar. */
   setOfficeSel: (slug: string) => void
+  /** Tick or untick “messages start a turn automatically” on the Resume bar. */
+  setWake: (on: boolean) => void
   /** Spawn a fresh interactive claude PTY in a picked folder. */
   newSession: () => Promise<void>
   /** Queue a message into a session workspace's TODO.md. */
@@ -732,13 +752,15 @@ export function useSessionActions(): SessionActions {
       offices: snap.connect.offices,
       officeSel: snap.connect.officeSel,
       err: snap.connect.err,
-      busy: snap.connect.busy
+      busy: snap.connect.busy,
+      wake: snap.connect.wake
     },
     open: openSession,
     resume,
     confirmResume,
     cancelResume,
     setOfficeSel,
+    setWake,
     newSession,
     interject,
     exportTrace,

@@ -1364,7 +1364,7 @@ ipcMain.handle('office:createCloudTeammate', (_e, officeSlug: string, body: Clou
 ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => office.createCharacter(officeId, name, opts))
 ipcMain.handle('office:offices', () => office.offices())
 ipcMain.handle('office:setupUrl', (_e, officeSlug: string, agentId: string) => office.setupUrl(officeSlug, agentId))
-ipcMain.handle('office:connectSession', (_e, officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string) => office.connectSession(officeSlug, officeId, cwd, sessionId, name))
+ipcMain.handle('office:connectSession', (_e, officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string, wake?: boolean) => office.connectSession(officeSlug, officeId, cwd, sessionId, name, typeof wake === 'boolean' ? wake : undefined))
 ipcMain.handle('office:createOffice', async (_e, name: string, description: string, withLeader?: boolean) => {
   const r = await office.createOffice(name, description, typeof withLeader === 'boolean' ? withLeader : undefined)
   // Made on this computer: give it its folder now, so it is listed under "On this
@@ -1615,6 +1615,10 @@ ipcMain.handle('characterFolder:get', (_e, officeSlug: string, agentSlug: string
 /** How the character's own .mcp.json entry there reaches the office, and switching it
  *  (http ↔ autodev mcp-operate) — only ever on the user's explicit choice. */
 ipcMain.handle('characterFolder:connection', (_e, officeSlug: string, agentId: string) => office.officeConnection(String(officeSlug), String(agentId)))
+/** The plain-http office entry AutoDev added in this character's folder (local files only). */
+ipcMain.handle('characterFolder:httpOurs', (_e, officeSlug: string, agentId: string) => office.ourHttpOffer(String(officeSlug ?? ''), String(agentId ?? '')))
+/** The user's button: replace that entry with the operator bridge. Never someone else's. */
+ipcMain.handle('characterFolder:switchToAutomatic', officeOp((_e: unknown, officeSlug: string, agentId: string) => office.switchToAutomaticDelivery(String(officeSlug), String(agentId))))
 const switchingConnection = new Set<string>()
 ipcMain.handle('characterFolder:switchConnection', officeOp(async (_e: unknown, officeSlug: string, agentId: string, to: 'operate' | 'http', wake?: boolean) => {
   const k = `${officeSlug}/${agentId}`

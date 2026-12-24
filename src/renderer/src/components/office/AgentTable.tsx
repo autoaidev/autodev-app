@@ -8,6 +8,7 @@ import { providerLabel } from './CharacterCard'
 import { CharacterPrimaryAction, CharacterMoreMenu, SignInButton, type CharacterHandlers } from './CharacterActions'
 import { characterStatus, sortAgentRows, nextSort, ariaSort, folderFull, folderLabel, showsSignIn, type AgentSort, type AgentSortKey } from './agentTableModel'
 import { characterFolders } from './characterFolderCache'
+import { AutomaticDelivery } from './AutomaticDelivery'
 import { COLUMNS, COLUMN_LABEL, MAX_WIDTH, MIN_WIDTH, type ColumnKey } from './agentTableColumns'
 import { useColumnWidths } from './useColumnWidths'
 import { existingSessionLabel } from './ownSession'
@@ -293,6 +294,7 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
             <span style={{ fontSize: 'var(--fs-micro)', color: p.folderAttached ? 'var(--accent-ink)' : 'var(--tx-ghost)', fontWeight: p.folderAttached ? 600 : 400 }}>
               {p.folderAttached ? 'Your folder' : 'Default folder'}
             </span>
+            <AutomaticDelivery officeSlug={a.officeSlug} agentId={String(a.id)} attached={!!p.folderAttached} />
           </div>
         ) : (
           <span className="ad-at-muted">—</span>

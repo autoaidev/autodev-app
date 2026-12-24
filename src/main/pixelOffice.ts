@@ -23,12 +23,13 @@ import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedO
 import { isOfficeAgentPresent } from './officePresence'
 import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type ReportResult, type SessionReport } from './ownSessionPresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath } from './workspaceRoot'
-import { refuse, retryTurnOff, turnOff, turnOn, wakeDecision, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
-import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, type CharacterFolderEntry } from './characterFolders'
+import { applyConnectConsent, refuse, retryTurnOff, setConsent, turnOff, turnOn, wakeDecision, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
+import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, setCharacterFolder, clearCharacterFolder, type CharacterFolderEntry } from './characterFolders'
 import { forgetMcpDoctor } from './mcpDoctor'
-import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection, keylessOfficeEntry, officeLauncher, migrateOfficeEntries } from './mcpJsonEdit'
+import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection, keylessOfficeEntry, officeLauncher, migrateOfficeEntries, ourHttpOfficeServer, isOperateEntryFor, parseMcpText, serversOf, entryKey } from './mcpJsonEdit'
 import { cliKnowsWake, tryOfficeBridge } from './cliShim'
-import { connectionState, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
+import { connectionState, switchNamedHttpToOperate, switchToHttp, switchToOperate, type ConnectionState, type SwitchDeps, type SwitchResult } from './officeConnectionSwitch'
+import { DELIVERY_COPY } from '../shared/deliveryCopy'
 import { readLogoutPending, writeLogoutPending, clearLogoutPending } from './logoutPending'
 import { normalizeEnsureLeader, ensureLeaderError, normalizeGenerateLeader, setLeaderRequest, normalizeSetLeader, setLeaderError, type EnsureLeaderResult, type EnsureLeaderOutcome, type SetLeaderResult } from './officeLeader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../shared/leaderGuard'
@@ -2726,8 +2727,11 @@ export class PixelOfficeClient {
         writeMcpJson: ours?.connectSessions !== false
       })
       if (!r.ok) { dbg('ensureAttachedOfficeConnection:', r.error); return { error: r.error } }
-      const added = r.status === 'added' || r.status === 'updated'
-      if (added) forgetMcpDoctor(dir) // the MCP check must look at the new entry
+      // 'added' is a server we created. 'updated' is one we already owned (refresh
+      // its launcher). A key-less entry someone else named is only refreshed, and
+      // stays theirs: a later detach must not delete it.
+      const added = r.status === 'added' || (r.status === 'updated' && !!ours?.mcpAdded && r.server === ours.mcpServer)
+      if (r.status === 'added' || r.status === 'updated') forgetMcpDoctor(dir) // the MCP check must look at the new entry
       try {
         if (r.status !== 'local-only') recordCharacterConnection(officeSlug, agentId, { mcpServer: r.server, mcpAdded: added, mcpTrustAdded: false, keyHash: keyHash(key) })
         else recordCharacterConnection(officeSlug, agentId, { mcpServer: r.removedOurs ? null : (ours?.mcpServer ?? null), mcpAdded: !!ours?.mcpAdded && !r.removedOurs, keyHash: keyHash(key) })
@@ -2822,6 +2826,72 @@ export class PixelOfficeClient {
     return { ok: true, state: this.connectionShown(r.state, c.entry), ...(wakeOff ? { wakeOff: true } : {}) }
   }
 
+  /** The plain-http office entry AutoDev added in this character's folder, or null.
+   *  Read from the folder map and `.mcp.json` only — no office call, no key. A stored
+   *  key hash, when the map has one, hides an entry that holds a different key. */
+  ourHttpOffer(officeSlug: string, agentId: string): { server: string | null } {
+    const entry = characterFolderFor(officeSlug, agentId, undefined)
+    if (!entry) return { server: null }
+    return {
+      server: ourHttpOfficeServer(entry.path, {
+        slug: safeSeg(entry.slug || agentId),
+        mcpServer: entry.mcpServer,
+        mcpAdded: entry.mcpAdded === true,
+        keyHash: entry.keyHash ?? null
+      })
+    }
+  }
+
+  /** The user's click: replace the plain-http office entry AutoDev added with the
+   *  key-less operator bridge, and let messages start a turn unless they said no.
+   *  Someone else's entry (a different name, or one we didn't add) is never touched. */
+  async switchToAutomaticDelivery(officeSlug: string, agentId: string): Promise<SwitchResult & { message?: string }> {
+    const c = await this._connectionOf(officeSlug, agentId)
+    if ('error' in c) return c
+    const dir = c.entry.path
+    const server = ourHttpOfficeServer(dir, {
+      slug: safeSeg(String(c.binding.webhookSlug || c.entry.slug || agentId)),
+      mcpServer: c.entry.mcpServer,
+      mcpAdded: c.entry.mcpAdded === true,
+      keyHash: keyHash(c.key)
+    })
+    if (!server) return { error: 'There is no plain http office entry AutoDev added in this folder.' }
+    if (!resolveCliJs()) return { error: 'The bundled autodev CLI could not be located, so nothing was changed.' }
+    const { shim } = await this.bridgeLauncher()
+    // Read before the switch: turnOff clears an "on", and a stored no must stay a no.
+    const decision = wakeDecision(dir)
+    const d: SwitchDeps = {
+      dir, key: c.key, officeUrl: c.url, saved: c.entry.savedEntry, knownServer: server,
+      binding: { ...attachedSettingsPatch(this.readSettings(dir), c.entry), ...c.binding },
+      operateEntry: keylessOfficeEntry(dir),
+      live: true,
+      confirmPrivate: ensureAutodevExcluded,
+      tryStart: () => tryOfficeBridge(shim, dir, '--no-worker'),
+      beforeKeyStored: () => {
+        if (!this.recordProvisioned(dir)) throw new Error('AutoDev couldn’t note the folder for sign-out')
+        recordKeyStored(officeSlug, agentId, keyHash(c.key))
+      },
+      remember: (s) => recordConnectionSwitch(officeSlug, agentId, { ...s, keyHash: keyHash(c.key) }),
+      keepBinding: !isSessionOperated(c.entry)
+    }
+    const r = await switchNamedHttpToOperate(d, server)
+    if (!('ok' in r)) return r
+    forgetMcpDoctor(dir)
+    // Claude's local-scope copy of the http entry (it replaces the same-named
+    // .mcp.json entry, and it still holds the key) must not shadow the new one.
+    try { turnOff(dir, { keyHash: keyHash(c.key) }) } catch (e) {
+      return { error: `The connection was switched, but Claude still uses the old one here: ${String((e as Error)?.message ?? e)}`, hint: `In the folder, run: claude mcp remove ${r.state.server} -s local` }
+    }
+    const reconnect = DELIVERY_COPY.reconnect(r.state.server || server)
+    const state = this.connectionShown(r.state, c.entry)
+    if (decision === 'off') return { ok: true, state, message: `${DELIVERY_COPY.checks}. ${DELIVERY_COPY.keptOff} ${reconnect}` }
+    // A loop isn't the user's session. Leaving consent alone means a later switch
+    // to session mode still asks, instead of looking already allowed.
+    if (!isSessionOperated(c.entry)) return { ok: true, state, message: reconnect }
+    setConsent(dir, new Date().toISOString())
+    return { ok: true, state, message: `${DELIVERY_COPY.auto}. ${reconnect}` }
+  }
+
   // ── may office messages start turns in the user's session? (sessionWake.ts) ──
 
   /** The local switch of a character run by the user's own Claude session; null = none.
@@ -2855,12 +2925,39 @@ export class PixelOfficeClient {
     } catch (x) { return { error: String((x as Error)?.message ?? x) } }
   }
 
+  /** An `mcp-operate` entry for this folder (key-less, or an older one that still
+   *  carries `--key`). The bridge reads consent.json either way. A plain http entry
+   *  is not one: that wake is a header in Claude's local scope. */
+  private operateConsentServer(e: CharacterFolderEntry): string | null {
+    if (!e.mcpServer) return null
+    try {
+      const p = parseMcpText(readFileSync(join(e.path, '.mcp.json'), 'utf8'))
+      if (!p.ok) return null
+      const entry = serversOf(p.root)[e.mcpServer]
+      if (!entry || typeof entry !== 'object') return null
+      if (isOperateEntryFor(entry, e.path)) return e.mcpServer
+      const args = Array.isArray(entry.args) ? entry.args.map(String) : []
+      return args.includes('mcp-operate') && entryKey(entry) ? e.mcpServer : null
+    } catch { return null }
+  }
+
   /** What the user ticked while connecting. Already on stays as it is: turning it on anew
-   *  would lift a stop they asked for. Returns what to tell them. */
+   *  would lift a stop they asked for. Returns what to tell them.
+   *  A key-less operator entry (the one this app writes; it runs `autodev-cli@latest`)
+   *  keeps the choice in consent.json — the installed shim is not asked, because that
+   *  entry knows the switch. An http entry still gets the header in Claude's local scope. */
   async applyWakeChoice(officeSlug: string, agentId: string, on: boolean): Promise<string> {
     const e = characterFolderFor(officeSlug, agentId, undefined)
     if (!e || !isSessionOperated(e)) return ''
     if (on && wakeDecision(e.path) === 'on') return ''
+    // The bridge we write (and an older keyed `mcp-operate`) honors consent.json.
+    // Do not ask the installed shim: the entry runs `autodev-cli@latest`, and a
+    // missing shim must not throw away the tick in the connect dialog.
+    const op = on ? this.operateConsentServer(e) : null
+    if (op) {
+      const how = applyConnectConsent(e.path, true, e.keyHash)
+      return how === 'on' ? `${DELIVERY_COPY.auto}. ${DELIVERY_COPY.reconnect(op)}` : ''
+    }
     const r = await this.setSessionWake(officeSlug, agentId, on)
     if (r && 'error' in r) return `Office messages can’t start work in its session: ${r.error}`
     return on ? `Office messages may start work in its session. To make it count, type /mcp in the session, pick “${r?.server ?? e.mcpServer ?? ''}” and choose Reconnect, or start a new session.` : ''
@@ -3277,12 +3374,18 @@ export class PixelOfficeClient {
   }
 
   /** Create a character for a Claude session and wire its folder to the office,
-   *  so resuming the session runs it live as that character. */
-  async connectSession(officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string): Promise<{ ok: true; cwd: string; sessionId: string; agentSlug: string; agentName: string } | { error: string }> {
-    void officeSlug // kept for IPC signature symmetry with operate()
+   *  so resuming the session runs it live as that character.
+   *  Same result as `autodev connect --mcp-only`: a key-less operator entry
+   *  (`npx -y autodev-cli@latest mcp-operate <dir> --no-worker`) and, when `wake` is
+   *  the ticked box, consent for messages to start a turn. The key stays in the
+   *  git-excluded `.autodev/settings.json`. An entry that already carries this
+   *  character's key is left as the user wrote it. `wake` omitted writes nothing
+   *  to consent, so a stored no stays a no. A tracked `.mcp.json` is never edited. */
+  async connectSession(officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string, wake?: boolean): Promise<{ ok: true; cwd: string; sessionId: string; agentSlug: string; agentName: string; agentId: string; message?: string } | { error: string }> {
     // Guard parity with operate()/createOffice(): never create a remote agent or
     // touch the filesystem when we aren't actually authenticated.
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
+    if (!officeSlug) return { error: 'Pick an office.' }
     // sessionId is a filesystem-derived transcript stem that is interpolated into
     // a `claude --resume <id>` shell command downstream — reject anything that is
     // not a plain token so a hostile filename can't inject shell metacharacters.
@@ -3290,27 +3393,59 @@ export class PixelOfficeClient {
     // A folder a character is (or was) attached to is the user's: it is connected
     // only through that character's own (key-less) setup, never a keyed entry here.
     if (isProtectedFolder(cwd)) return { error: 'That folder is a character’s own folder — connect it from that character’s settings instead.' }
+    let attachedId = ''
     try {
       const nm = (name || 'session').replace(/[^\w .-]+/g, '').slice(0, 20) || 'session'
       const created = await this.postJson('/api/agents', { name: nm, officeId, avatarIndex: 0, color: '#00d4ff', emoji: '🎬' })
       const d = created?.data ?? created
       const key = d?.apiKey as string | undefined
       const slug = (d?.slug as string) || nm
-      if (!key) return { error: 'Agent created but no API key returned.' }
-      const url = `${this.base}/api/office-mcp`
-      // connectSession wires the user's REAL project cwd (the transcript's on-disk
-      // workspace), so unlike operate()'s app-owned scratch dir we must NOT clobber
-      // their files or blanket-trust the repo:
-      //  - gitignore the secret-bearing files first so they can't be committed,
-      //  - MERGE (not overwrite) the office server into any existing .mcp.json,
-      //  - scope trust to ONLY the pixel-office server (never enable-all).
+      const id = d?.id != null ? String(d.id) : ''
+      if (!key || !id) return { error: 'Agent created but no API key returned.' }
+      // The user's real project. Session mode: the key-less operator entry (or the
+      // entry they already have). Nothing here is gitignored and the repo is not
+      // blanket-trusted — that is for app-owned scratch dirs.
       mkdirSync(cwd, { recursive: true })
-      ensureGitignored(cwd, ['.mcp.json', '.claude/settings.local.json'])
-      mergeMcpJson(cwd, key, url)
-      writeScopedMcpTrust(cwd) // approve ONLY the office-MCP server so it starts
-      this.recordProvisioned(cwd) // track this REAL repo for key-purge on logout
-      return { ok: true, cwd, sessionId, agentSlug: slug, agentName: nm }
-    } catch (e) { return { error: String((e as Error)?.message ?? e) } }
+      setCharacterFolder(officeSlug, { id, slug, name: nm }, cwd, { mode: 'session', connectSessions: true })
+      attachedId = id
+      const bound = await this.bindWorkspaceToOffice(cwd, officeSlug, { id, slug, name: nm }, false)
+      if ('error' in bound) {
+        try { clearCharacterFolder(officeSlug, id) } catch { /* the error below is the one to show */ }
+        attachedId = ''
+        return { error: bound.error }
+      }
+      attachedId = ''
+      const conn = bound.connection
+      if (conn && 'error' in conn) {
+        try { clearCharacterFolder(officeSlug, id) } catch { /* the error below is the one to show */ }
+        return { error: conn.error }
+      }
+      let message = ''
+      if (conn && conn.status === 'local-only') message = conn.reason ?? 'Your .mcp.json is tracked by git, so AutoDev didn’t change it.'
+      const server = conn && 'server' in conn ? conn.server : ''
+      if (typeof wake === 'boolean') {
+        try {
+          if (keyedServerIn(cwd, key)) {
+            const said = await this.applyWakeChoice(officeSlug, id, wake)
+            if (said) message = [message, said].filter(Boolean).join(' ')
+          } else {
+            const how = applyConnectConsent(cwd, wake, keyHash(key))
+            const localOnly = conn?.status === 'local-only'
+            // A tracked file has the operator entry only under .autodev/. Consent
+            // still follows the tick, but the session is not connected until the
+            // server is in .mcp.json.
+            if (how === 'on' && server && !localOnly) message = [message, `${DELIVERY_COPY.auto}. ${DELIVERY_COPY.reconnect(server)}`].filter(Boolean).join(' ')
+            else if (how === 'on' && localOnly) message = [message, `${DELIVERY_COPY.auto} once that server is in the file. ${DELIVERY_COPY.reconnectGeneric}`].filter(Boolean).join(' ')
+          }
+        } catch (e) {
+          message = [message, `Office messages can’t start work in its session: ${String((e as Error)?.message ?? e)}`].filter(Boolean).join(' ')
+        }
+      }
+      return { ok: true, cwd, sessionId, agentSlug: slug, agentName: nm, agentId: id, ...(message ? { message } : {}) }
+    } catch (e) {
+      if (attachedId) { try { clearCharacterFolder(officeSlug, attachedId) } catch { /* reported below */ } }
+      return { error: String((e as Error)?.message ?? e) }
+    }
   }
 
   /** Create a new office (the "make app" flow: describe → office). */

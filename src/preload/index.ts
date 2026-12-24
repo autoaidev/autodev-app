@@ -560,7 +560,7 @@ const api = {
   officeCreateCharacter: (officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => ipcRenderer.invoke('office:createCharacter', officeId, name, opts),
   officeOffices: () => ipcRenderer.invoke('office:offices'),
   officeSetupUrl: (officeSlug: string, agentId: string) => ipcRenderer.invoke('office:setupUrl', officeSlug, agentId),
-  officeConnectSession: (officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string) => ipcRenderer.invoke('office:connectSession', officeSlug, officeId, cwd, sessionId, name),
+  officeConnectSession: (officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string, wake?: boolean) => ipcRenderer.invoke('office:connectSession', officeSlug, officeId, cwd, sessionId, name, wake),
   officeCreateOffice: (name: string, description: string, withLeader?: boolean) => ipcRenderer.invoke('office:createOffice', name, description, withLeader),
   // Owner's office-template catalog (same owner-session auth as officeOffices).
   // Returns { templates:[{ id, name, description, icon, default_count, roles }] }
@@ -644,6 +644,12 @@ const api = {
   // Attach to `path`, or back to the default folder with null. Applies on the next start.
   officeConnection: (officeSlug: string, agentId: string): Promise<OfficeConnectionState | { error: string }> =>
     ipcRenderer.invoke('characterFolder:connection', officeSlug, agentId),
+  /** Plain-http office entry AutoDev added here, or null. Local files only — no key. */
+  characterFolderHttpOurs: (officeSlug: string, agentId: string): Promise<{ server: string | null }> =>
+    ipcRenderer.invoke('characterFolder:httpOurs', officeSlug, agentId),
+  /** Replace that entry with the operator bridge. A stored “no” to wake is kept. */
+  characterFolderSwitchAutomatic: (officeSlug: string, agentId: string): Promise<OfficeConnectionSwitch & { message?: string }> =>
+    ipcRenderer.invoke('characterFolder:switchToAutomatic', officeSlug, agentId),
   officeConnectionSwitch: (officeSlug: string, agentId: string, to: 'operate' | 'http', wake?: boolean): Promise<OfficeConnectionSwitch> =>
     ipcRenderer.invoke('characterFolder:switchConnection', officeSlug, agentId, to, wake),
   // Which of these characters' own sessions were connected before wake was the default (nobody ever decided)?
