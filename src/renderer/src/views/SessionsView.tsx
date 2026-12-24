@@ -12,6 +12,7 @@ import {
   foldGroup
 } from '../components/sessions/types'
 import { useSessions, useSessionTranscript, useSessionActions } from '../services/sessionsService'
+import { DELIVERY_COPY, WAKE_COPY } from '../components/office/wakeCopy'
 import { useAppActions } from '../services/appActions'
 import { providerAccent } from '../services/identity'
 import '../components/sessions/sessions.css'
@@ -91,6 +92,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
     confirmResume,
     cancelResume,
     setOfficeSel,
+    setWake,
     newSession,
     interject,
     exportTrace,
@@ -290,6 +292,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
                   <Pill variant="green" mono selected>LIVE</Pill>
                 </div>
                 <div className="sv-pane-sub" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{term.cwd}</div>
+                {term.note && <div className="sv-pane-sub" style={{ whiteSpace: 'normal' }}>{term.note}</div>}
               </div>
               <Button size="sm" danger onClick={closeTerm} title="End session & close pane">
                 <Icon name="stop" size={11} /> Close
@@ -375,6 +378,15 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
                   {connect.busy ? 'Connecting…' : 'Connect & resume'}
                 </Button>
                 <Button size="sm" onClick={cancelResume}>Cancel</Button>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexBasis: '100%', fontSize: 'var(--fs-meta)', color: 'var(--tx-3)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={connect.wake} onChange={(e) => setWake(e.target.checked)} style={{ marginTop: 2 }} />
+                  <span>
+                    {DELIVERY_COPY.auto}
+                    {connect.wake && <span style={{ display: 'block', color: 'var(--tx-5)' }}>{WAKE_COPY.what('this character')}</span>}
+                    {connect.wake && <span style={{ display: 'block', color: 'var(--tx-5)' }}>{DELIVERY_COPY.reconnectGeneric}</span>}
+                    {connect.wake && connect.bypasses !== false && <span style={{ display: 'block', color: connect.bypasses === true ? 'var(--st-error)' : 'var(--st-needsyou)' }}>{connect.bypasses === true ? WAKE_COPY.bypass : WAKE_COPY.mayBypass}</span>}
+                  </span>
+                </label>
                 {connect.err && <span role="alert" style={{ fontSize: 'var(--fs-meta)', color: 'var(--st-error)' }}>{connect.err}</span>}
               </div>
             )}

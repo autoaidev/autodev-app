@@ -165,10 +165,10 @@ export function useOfficeSelection(opts?: {
 
 /**
  * Bind a freshly-created LOCAL agent to a pixel office by creating a new
- * character in that office and connecting the workspace to it — mirrors
- * ConnectModal's create-a-new-character path (createCharacter → setupUrl →
- * `autodev connect --setup-url`). Optionally enables the office file browser via
- * the `--file-browser` connect arg.
+ * character in that office and connecting the workspace to it — the same
+ * key-less operator entry as attaching the folder in the character's settings
+ * (`characterFolderSet`, session mode). The office file browser is the
+ * character's own setting. Wake is on unless this folder already has a stored no.
  *
  * Returns `{ ok }` on success or `{ ok: false, error }` with a user-facing message.
  */
@@ -176,17 +176,26 @@ export async function connectAgentToNewCharacter(
   office: { id: number; slug: string },
   charName: string,
   path: string,
-  fileBrowser: boolean
+  fileBrowser: boolean,
+  wake?: boolean
 ): Promise<{ ok: boolean; error?: string; charId?: string }> {
   const created = (await window.api.officeCreateCharacter(office.id, charName)) as
-    { ok?: boolean; id?: string; error?: string }
+    { ok?: boolean; id?: string; slug?: string; name?: string; error?: string }
   if (created?.error || !created?.id) return { ok: false, error: created?.error || 'Could not create the office character' }
-  const su = (await window.api.officeSetupUrl(office.slug, created.id)) as
-    { ok?: boolean; setupUrl?: string; error?: string }
-  if (su?.error || !su?.setupUrl) return { ok: false, error: su?.error || 'Could not get a setup URL for that character' }
-  const args = ['connect', '--setup-url', su.setupUrl, path]
-  if (fileBrowser) args.push('--file-browser')
-  const r = await window.api.runCli(args)
-  if (r.code !== 0) return { ok: false, error: r.stderr || 'Connect failed', charId: created.id }
+  if (fileBrowser) {
+    const updated = await window.api.officeUpdateCharacter(created.id, { fileBrowserEnabled: true })
+    if (updated && 'error' in updated) return { ok: false, error: updated.error, charId: created.id }
+  }
+  // The folder dialog's connect: key-less operator entry, wake on unless this
+  // folder already has a stored no (an explicit `wake` is the user's own tick).
+  const check = await window.api.characterFolderCheck(path, office.slug, created.id)
+  const chosen = typeof wake === 'boolean' ? wake : !(check.ok && check.wakeRefused)
+  const set = await window.api.characterFolderSet(
+    office.slug,
+    { id: created.id, slug: created.slug, name: created.name || charName },
+    path,
+    { mode: 'session', connectSessions: true, ...(check.ok && !check.mcpTracked ? { wake: chosen } : {}) }
+  )
+  if ('error' in set) return { ok: false, error: set.error, charId: created.id }
   return { ok: true, charId: created.id }
 }

@@ -226,6 +226,53 @@ export async function switchToOperate(d: SwitchDeps): Promise<SwitchResult> {
   return { ok: true, state: after }
 }
 
+/**
+ * Replace ONE plain-http office entry we added (`server`) with the key-less operator
+ * entry. A different server in the same file is never read as the one to change.
+ * A tracked `.mcp.json` is not edited. The old text is kept (key cut out) so a
+ * switch back can restore it.
+ */
+export async function switchNamedHttpToOperate(d: SwitchDeps, server: string): Promise<SwitchResult> {
+  const file = join(d.dir, '.mcp.json')
+  const src = read(file)
+  const p = parseMcpText(src)
+  if (src === null || !p.ok) return { error: 'Your .mcp.json wasn’t changed.' }
+  const entry = serversOf(p.root)[server]
+  if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return { error: 'That entry isn’t a plain http office connection, so it was left as it is.' }
+  if (entryKey(entry) !== d.key) return { error: 'That entry isn’t this character’s, so it was left as it is.' }
+  if (originOf(entryUrl(entry)) !== originOf(d.officeUrl)) return { error: `“${server}” points to another server than your office, so it was left as it is.` }
+  // Store the key before deciding the file is tracked, same as switchToOperate:
+  // the pasted entry is key-less and only works once the key is in .autodev/.
+  // A tracked .mcp.json is still not edited. If .autodev/ cannot be kept private,
+  // nothing is written.
+  const priv = d.confirmPrivate(d.dir)
+  if ('error' in priv) return priv
+  let back: () => string | null
+  try {
+    d.beforeKeyStored()
+    back = storeSettings(d.dir, d.binding)
+  } catch (e) { return undone(`Couldn’t store the character’s key: ${why(e)}.`, []) }
+  const broken = await d.tryStart().catch(why)
+  if (broken) return undone(`The new connection didn’t start (${broken}), so the old one was kept.`, [back()])
+  const tracked = (d.isTracked ?? isTrackedByGit)(d.dir, '.mcp.json')
+  if (tracked !== false) return { manual: { file, server, entry: JSON.stringify(d.operateEntry, null, 2), why: trackedWhy(tracked) } }
+  const text = valueText(src, server)?.split(d.key).join(KEY_SLOT)
+  if (!text || !text.includes(KEY_SLOT)) return undone('The old entry couldn’t be kept for switching back.', [back()])
+  const saved = { server, text: withoutWake(text) }
+  const fresh = read(file)
+  if (fresh !== src) return undone('Your .mcp.json changed meanwhile, so it was left as it is.', [back()])
+  const r = upsertServerText(src, server, d.operateEntry)
+  if (!r.ok) return undone(`Your .mcp.json couldn’t be changed: ${r.error}.`, [back()])
+  try {
+    d.remember({ server, saved })
+    writeFileAtomic(file, r.text, 0o600)
+  } catch (e) {
+    try { d.remember({ server, saved: d.saved ?? null }) } catch { /* the template is harmless */ }
+    return undone(`Couldn’t write: ${why(e)}.`, [back()])
+  }
+  return { ok: true, state: { kind: 'operate', server, ...modeOf(d.operateEntry) } }
+}
+
 /** An entry's text without the wake header: what was allowed once isn't put back unasked. */
 function withoutWake(text: string): string {
   const src = `{"e":${text}}`

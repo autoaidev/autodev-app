@@ -317,14 +317,15 @@ export function patchCharacterFolder(officeSlug: string, agentId: string, patch:
 
 /** Drop ONE character's mapping (the folder itself is never touched). Returns the
  *  removed entry, or null when there was none. */
-export function clearCharacterFolder(officeSlug: string, agentId: string, file: string = characterFoldersPath()): CharacterFolderEntry | null {
+export function clearCharacterFolder(officeSlug: string, agentId: string, file: string = characterFoldersPath(), opts: { release?: boolean } = {}): CharacterFolderEntry | null {
   const data = readCharacterFolders(file)
   const office = data.offices[officeKey(officeSlug)]
   const id = String(agentId ?? '').trim()
   if (!office || !id || !office[id]) return null
   const gone = office[id]
   delete office[id]
-  release(data, gone.path)
+  // release:false only for a mapping that never got bound (nothing of ours there).
+  if (opts.release !== false) release(data, gone.path)
   writeCharacterFolders(data, file)
   return gone
 }

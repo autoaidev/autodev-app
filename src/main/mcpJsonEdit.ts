@@ -103,6 +103,44 @@ export function keyedServerIn(dir: string, key: string): string | null {
   return null
 }
 
+/** `pixel-office-<slug>` or `pixel-office-<slug>-2` — the name AutoDev picks. */
+export function isOurOfficeServerName(name: string, slug: string): boolean {
+  const base = `pixel-office-${slug}`
+  if (name === base) return true
+  const esc = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`^${esc}-\\d+$`).test(name)
+}
+
+function isHttpOfficeEntry(e: Record<string, unknown> | undefined): boolean {
+  if (!e || typeof e !== 'object') return false
+  if (e.type !== undefined && e.type !== 'http') return false
+  if (typeof e.url !== 'string' || !e.url.includes('/api/office-mcp')) return false
+  return entryKey(e) !== null
+}
+
+/**
+ * The plain-http office entry AutoDev added in `dir`, or null.
+ * Ours only when the folder map says we added `mcpServer` (`mcpAdded`). The name
+ * proves nothing: the office's own Connect panel hands out exactly
+ * `pixel-office-<slug>` with `Authorization: Bearer …` for people to paste, and a
+ * reused entry is recorded `mcpAdded:false`. Anything else is someone else's, even
+ * with this character's key. `keyHash`, when known, drops an entry that holds a
+ * different key.
+ */
+export function ourHttpOfficeServer(dir: string, spec: { slug: string; mcpServer?: string | null; mcpAdded?: boolean; keyHash?: string | null }): string | null {
+  const p = parseMcpText(readOrNull(nodePath.join(dir, '.mcp.json')))
+  if (!p.ok) return null
+  const servers = serversOf(p.root)
+  const ours = (name: string): boolean => {
+    const e = servers[name]
+    if (!isHttpOfficeEntry(e)) return false
+    if (!spec.keyHash) return true
+    const k = entryKey(e)
+    return !!k && keyHash(k) === spec.keyHash
+  }
+  return spec.mcpAdded && spec.mcpServer && ours(spec.mcpServer) ? spec.mcpServer : null
+}
+
 /** A server name for this character that isn't taken by someone else. */
 export function freeServerName(servers: McpServers, base: string): string {
   if (!Object.prototype.hasOwnProperty.call(servers, base)) return base
@@ -406,7 +444,8 @@ export const ATTACHED_GENERATED = [
 ]
 
 /** AutoDev's own KEYED bridge entry (`… mcp-operate … --key <k>`) — written by older
- *  versions / connectSession; the user's own http entries are not matched. */
+ *  versions; the user's own http entries are not matched. A session the user connects
+ *  now gets the key-less operator entry instead. */
 export function isAutodevKeyedEntry(e: Record<string, unknown>): boolean {
   const args = Array.isArray(e.args) ? e.args.map(String) : []
   return args.includes('mcp-operate') && entryKey(e) !== null

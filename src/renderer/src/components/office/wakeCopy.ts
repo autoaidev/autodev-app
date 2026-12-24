@@ -1,4 +1,7 @@
 import type { OfficeAgent } from './officeTypes'
+import { DELIVERY_COPY } from '../../../../shared/deliveryCopy'
+
+export { DELIVERY_COPY }
 
 /** The local half (main sessionWake.ts WakeLocal). */
 export type SessionWakeSwitch = NonNullable<Awaited<ReturnType<typeof window.api.sessionWake>>>
@@ -13,7 +16,7 @@ export type WakeAgent = Pick<OfficeAgent, 'name' | 'wake' | 'ownSession' | 'prov
 
 export const WAKE_COPY = {
   label: 'Office messages in this session',
-  toggle: 'Office messages may start work in this session',
+  toggle: DELIVERY_COPY.auto,
   what: (name: string): string => `When this is on, a message to ${name} in the office starts a turn in your session, without asking you first. It works with that session’s permissions and counts towards your Claude usage limit.`,
   who: 'Who can send: you, people invited to this office as members, its other agents, and its schedules, workflows and webhooks. Messages from agents start work at most six times an hour.',
   bypass: 'This session bypasses permissions: whatever a message asks for can run on this computer with nobody approving it.',
