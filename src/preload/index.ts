@@ -277,7 +277,7 @@ export type CharacterFolderCheck =
        *  mode needs nothing written under .autodev/. */
       sessionReuse: boolean
     }
-  | { ok: false; error: string; hint?: string }
+  | { ok: false; error: string; hint?: string; wakeRefused?: boolean }
 /** How a character's own .mcp.json entry reaches the office (main officeConnectionSwitch.ts). */
 export interface OfficeConnectionState {
   kind: 'http' | 'operate' | 'none'; server?: string; keyStale?: boolean; ownKey?: boolean

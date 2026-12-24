@@ -120,10 +120,12 @@ function isHttpOfficeEntry(e: Record<string, unknown> | undefined): boolean {
 
 /**
  * The plain-http office entry AutoDev added in `dir`, or null.
- * Ours when its name is `pixel-office-<slug>` (or `-N`), or the folder map says we
- * added `mcpServer`. A differently named entry is someone else's — even when it
- * carries this character's key — and is not returned. `keyHash`, when known, drops
- * a same-named entry that holds a different key.
+ * Ours only when the folder map says we added `mcpServer` (`mcpAdded`). The name
+ * proves nothing: the office's own Connect panel hands out exactly
+ * `pixel-office-<slug>` with `Authorization: Bearer …` for people to paste, and a
+ * reused entry is recorded `mcpAdded:false`. Anything else is someone else's, even
+ * with this character's key. `keyHash`, when known, drops an entry that holds a
+ * different key.
  */
 export function ourHttpOfficeServer(dir: string, spec: { slug: string; mcpServer?: string | null; mcpAdded?: boolean; keyHash?: string | null }): string | null {
   const p = parseMcpText(readOrNull(nodePath.join(dir, '.mcp.json')))
@@ -136,8 +138,7 @@ export function ourHttpOfficeServer(dir: string, spec: { slug: string; mcpServer
     const k = entryKey(e)
     return !!k && keyHash(k) === spec.keyHash
   }
-  if (spec.mcpAdded && spec.mcpServer && ours(spec.mcpServer)) return spec.mcpServer
-  return Object.keys(servers).find((n) => isOurOfficeServerName(n, spec.slug) && ours(n)) ?? null
+  return spec.mcpAdded && spec.mcpServer && ours(spec.mcpServer) ? spec.mcpServer : null
 }
 
 /** A server name for this character that isn't taken by someone else. */

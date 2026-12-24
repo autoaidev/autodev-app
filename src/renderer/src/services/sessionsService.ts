@@ -248,6 +248,8 @@ interface ConnectState {
   busy: boolean
   /** Ticked: office messages may start a turn in the session being connected. */
   wake: boolean
+  /** Does that session act without asking (characterFolderCheck)? Drives the warning. */
+  bypasses: boolean | 'unknown'
   /** The session a pending Resume-into-office bar is bound to. */
   target: SessionMeta | null
 }
@@ -267,7 +269,7 @@ interface TranscriptState extends TranscriptCore {
   connect: ConnectState
 }
 
-const EMPTY_CONNECT: ConnectState = { open: false, offices: [], officeSel: '', err: '', busy: false, wake: true, target: null }
+const EMPTY_CONNECT: ConnectState = { open: false, offices: [], officeSel: '', err: '', busy: false, wake: true, bypasses: 'unknown', target: null }
 
 const transcriptStore = createStore<TranscriptState>({
   current: null,
@@ -428,12 +430,22 @@ async function newSession(): Promise<void> {
 
 /** Open the Resume-into-office connect bar for a claude session. */
 async function resume(session: SessionMeta): Promise<void> {
+  // The stored choice comes before any office call. A folder the attach check
+  // refuses (home, AutoDev's own) can still have sessionWake:false, and the bar
+  // must not show that no as a tick — or a later Connect would override it.
+  let wake = true
+  let bypasses: boolean | 'unknown' = 'unknown'
+  try {
+    const chk = await window.api.characterFolderCheck(session.cwd)
+    if (chk.wakeRefused) wake = false
+    if (chk.ok && 'bypasses' in chk && chk.bypasses !== undefined) bypasses = chk.bypasses
+  } catch { /* a fresh folder starts ticked */ }
   const st = (await window.api.officeStatus()) as { connected: boolean }
   if (!st.connected) {
     const ok = await window.api.officeAutoConnect()
     if (!ok) {
       transcriptStore.set((s) => ({
-        connect: { ...s.connect, open: true, err: 'Connect a pixel-office first (Office tab).', target: session }
+        connect: { ...s.connect, open: true, err: 'Connect a pixel-office first (Office tab).', wake, bypasses, target: session }
       }))
       return
     }
@@ -448,18 +460,15 @@ async function resume(session: SessionMeta): Promise<void> {
         open: true,
         offices: [],
         err: String((e as Error)?.message ?? e) || 'Could not load your offices — reconnect.',
+        wake,
+        bypasses,
         target: session
       }
     }))
     return
   }
-  let wake = true
-  try {
-    const chk = await window.api.characterFolderCheck(session.cwd)
-    if (chk.ok && chk.wakeRefused) wake = false
-  } catch { /* a fresh folder starts ticked */ }
   transcriptStore.set({
-    connect: { open: true, offices: offs, officeSel: offs[0]?.slug ?? '', err: '', busy: false, wake, target: session }
+    connect: { open: true, offices: offs, officeSel: offs[0]?.slug ?? '', err: '', busy: false, wake, bypasses, target: session }
   })
 }
 
@@ -707,6 +716,8 @@ export interface SessionConnectBar {
   busy: boolean
   /** Ticked unless this folder already has a stored no. */
   wake: boolean
+  /** Does the session act without asking? true / false / 'unknown'. */
+  bypasses: boolean | 'unknown'
 }
 
 export interface SessionActions {
@@ -753,7 +764,8 @@ export function useSessionActions(): SessionActions {
       officeSel: snap.connect.officeSel,
       err: snap.connect.err,
       busy: snap.connect.busy,
-      wake: snap.connect.wake
+      wake: snap.connect.wake,
+      bypasses: snap.connect.bypasses
     },
     open: openSession,
     resume,

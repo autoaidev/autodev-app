@@ -1580,9 +1580,12 @@ ipcMain.handle('characterFolder:check', async (_e, path: string, officeSlug?: st
   const sessionReuse = c.ok && (c.privateTracked.length > 0 || c.privateVisible.length > 0) && !!officeSlug && !!agentId
     ? !!(await office.keyedSessionEntry(c.path, officeSlug, agentId))
     : false
-  if (!c.ok) return c
+  // A refused folder (home, AutoDev's own, missing) can still have a stored no.
+  // The Sessions bar reads this before it draws the tick, so that no is never shown on.
+  const wakePath = c.ok ? c.path : String(path ?? '').trim()
   let wakeRefused = false
-  try { wakeRefused = wakeDecision(c.path) === 'off' } catch { /* unreadable: turning it on says so */ }
+  try { if (wakePath) wakeRefused = wakeDecision(wakePath) === 'off' } catch { /* unreadable: turning it on says so */ }
+  if (!c.ok) return wakeRefused ? { ...c, wakeRefused: true } : c
   return { ...c, sessionReuse, wakeRefused, bypasses: await sessionBypasses(c.path).catch(() => 'unknown' as const) }
 })
 

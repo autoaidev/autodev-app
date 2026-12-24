@@ -308,6 +308,11 @@ export async function wakeLocal(d: WakeDeps): Promise<WakeLocal | null> {
 /** The user's no: off now, and not turned on again by a later connect. */
 export function refuse(dir: string, o: { keyHash?: string } = {}): void { turnOff(dir, o); setConsent(dir, false) }
 
+/** Drop a pending "turn this off" retry. The user's yes must not be undone at the next start. */
+export function clearPendingTurnOff(dir: string): void {
+  saveRecord(dir, (r) => (r?.off ? { ...r, off: undefined } : r ?? null))
+}
+
 /**
  * What connecting a session does to the wake switch in `consent.json`.
  * `true` is the ticked box in the connect dialog (the user's own click — it may
@@ -322,6 +327,9 @@ export function applyConnectConsent(dir: string, wake: boolean | undefined, hash
   // leaving the tick looking successful.
   const here = wakeHere(dir)
   if (here?.broken) throw new Error(here.broken)
+  // turnOn clears this; a connect that only writes consent.json must too, or
+  // retryTurnOff undoes the new tick at the next start.
+  clearPendingTurnOff(dir)
   if (here) return 'on'
   setConsent(dir, new Date().toISOString())
   return 'on'
