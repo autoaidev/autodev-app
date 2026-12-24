@@ -40,6 +40,37 @@ import { normalizeCloudAgentsAccount, type CloudAgentsAccount, type CloudAgentsF
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 
+/**
+ * Does `.autodev/settings.json` in `dir` already hold an office key (`autodev connect`
+ * writes `serverApiKey` there)? Read-only. A missing or unreadable file is not a key.
+ * Connect & resume and the folder dialog both use this — neither may replace that key.
+ */
+export function folderHasOfficeKey(dir: string): boolean {
+  try {
+    const s = JSON.parse(readFileSync(join(dir, '.autodev', 'settings.json'), 'utf8')) as Record<string, unknown>
+    return !!s && typeof s === 'object' && !Array.isArray(s) && typeof s.serverApiKey === 'string' && s.serverApiKey.length > 0
+  } catch { return false }
+}
+
+/** Shown when a folder already belongs to a character. Says how to disconnect it first. */
+export const BOUND_FOLDER_ERROR =
+  'This folder is already connected to another character (its .autodev/settings.json holds that character’s key), so its sessions already act as it. Disconnect it first — in that character’s settings, set the folder back to the default — then connect this folder as a new character.'
+
+/**
+ * The folder dialog: a folder that already holds an office key is refused, unless
+ * it is already this character’s folder (re-saving their own settings must keep
+ * working). Null means go ahead. A new character has no id yet, so any key is foreign.
+ */
+export function boundFolderRefusal(dir: string, self?: { officeSlug: string; agentId: string }): string | null {
+  if (!folderHasOfficeKey(dir)) return null
+  const id = String(self?.agentId ?? '').trim()
+  if (id) {
+    const own = attachedOwnerOf(dir)
+    if (own && own.officeSlug === String(self?.officeSlug ?? '').trim().toLowerCase() && own.agentId === id) return null
+  }
+  return BOUND_FOLDER_ERROR
+}
+
 /** Concise main-process tracing for the pixel-office flow. Always on (low
  *  volume) so the "can't see my agents" path is diagnosable from app logs. */
 function dbg(...a: unknown[]): void {
@@ -1946,7 +1977,7 @@ export class PixelOfficeClient {
   async createCharacter(
     officeId: number,
     name: string,
-    opts?: { avatarIndex?: number; color?: string; emoji?: string }
+    opts?: { avatarIndex?: number; color?: string; emoji?: string; folder?: string }
   ): Promise<{ ok: true; id: string; slug: string; name: string } | { error: string }> {
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
     const nm = String(name ?? '').replace(/[^\w .-]+/g, '').trim().slice(0, 20)
@@ -1959,6 +1990,10 @@ export class PixelOfficeClient {
     const avatarIndex = Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx <= 6 ? rawIdx : 0
     const color = /^#[0-9a-fA-F]{6}$/.test(String(opts?.color ?? '')) ? String(opts!.color) : '#00d4ff'
     const emoji = String(opts?.emoji ?? '').trim().slice(0, 8) || '🤖'
+    // The folder dialog passes the chosen folder. A key already there belongs to
+    // another character — refuse BEFORE the office creates anyone, and write nothing.
+    const folder = typeof opts?.folder === 'string' ? opts.folder.trim() : ''
+    if (folder && folderHasOfficeKey(folder)) return { error: BOUND_FOLDER_ERROR }
     try {
       const created = (await this.postJson('/api/agents', { name: nm, officeId, avatarIndex, color, emoji }))?.data ?? {}
       if (!created.id) return { error: 'The office did not return a new character.' }
@@ -3408,7 +3443,7 @@ export class PixelOfficeClient {
     // Already bound (e.g. `autodev connect --mcp-only` in a terminal): that folder's
     // sessions ARE that character. Binding a new one here would replace its key
     // without a word, and a failure would note the user's own binding for sign-out.
-    if (this.folderHasOfficeKey(cwd)) return { error: 'This folder is already connected to an office character (its .autodev/settings.json holds that character’s key), so its sessions already act as it. Disconnect it first to connect it as a new character.' }
+    if (folderHasOfficeKey(cwd)) return { error: BOUND_FOLDER_ERROR }
     let attachedId = ''
     try {
       const nm = (name || 'session').replace(/[^\w .-]+/g, '').slice(0, 20) || 'session'
@@ -3469,16 +3504,38 @@ export class PixelOfficeClient {
    *  `.autodev/settings.json` is noted for sign-out, and the folder stays
    *  protected so that strip runs. A failure before any key does not lock the folder. */
   private abandonFailedSession(officeSlug: string, agentId: string, dir: string): void {
-    const keyed = this.folderHasOfficeKey(dir)
+    const keyed = folderHasOfficeKey(dir)
     if (keyed) this.recordProvisioned(dir)
     try { clearCharacterFolder(officeSlug, agentId, undefined, keyed ? {} : { release: false }) } catch { /* the error the caller returns is the one to show */ }
   }
 
-  private folderHasOfficeKey(dir: string): boolean {
-    try {
-      const s = JSON.parse(readFileSync(join(dir, '.autodev', 'settings.json'), 'utf8')) as Record<string, unknown>
-      return !!s && typeof s === 'object' && !Array.isArray(s) && typeof s.serverApiKey === 'string' && s.serverApiKey.length > 0
-    } catch { return false }
+  /**
+   * Folder dialog: point `agent` at `dir` and bind it. A folder that already holds
+   * another character’s office key is refused before the mapping is written and
+   * before `bindWorkspaceToOffice` (which would replace that key, and may create
+   * a character when the id is not on the roster). Re-saving the character’s own
+   * folder is unchanged.
+   */
+  async attachCharacterFolder(
+    officeSlug: string,
+    agent: { id: string; slug?: string; name?: string },
+    dir: string,
+    opts: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean } = {},
+    /** Runs after the folder is mapped and before the key is written (stop the old loop). */
+    between?: () => void
+  ): Promise<{ ok: true; slug: string; name: string; connection?: Awaited<ReturnType<PixelOfficeClient['ensureAttachedOfficeConnection']>> } | { error: string }> {
+    const id = String(agent.id ?? '').trim()
+    const blocked = boundFolderRefusal(dir, { officeSlug, agentId: id })
+    if (blocked) return { error: blocked }
+    setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, dir, {
+      gitExclude: opts.gitExclude !== false,
+      ...(opts.mode ? { mode: opts.mode } : {}),
+      ...(typeof opts.connectSessions === 'boolean' ? { connectSessions: opts.connectSessions } : {})
+    })
+    // Same moment as before: the previous loop stops after the map is written and
+    // before the key is. A throw here still skips the bind (the handler reports it).
+    between?.()
+    return this.bindWorkspaceToOffice(dir, officeSlug, { id, slug: agent.slug, name: agent.name }, false)
   }
 
   /** Create a new office (the "make app" flow: describe → office). */
