@@ -3405,6 +3405,10 @@ export class PixelOfficeClient {
     // refusal leaves nothing behind (no character, no folder mapping).
     const ex = ensureAutodevExcluded(cwd)
     if ('error' in ex) return { error: ex.hint ? `${ex.error} ${ex.hint}` : ex.error }
+    // Already bound (e.g. `autodev connect --mcp-only` in a terminal): that folder's
+    // sessions ARE that character. Binding a new one here would replace its key
+    // without a word, and a failure would note the user's own binding for sign-out.
+    if (this.folderHasOfficeKey(cwd)) return { error: 'This folder is already connected to an office character (its .autodev/settings.json holds that character’s key), so its sessions already act as it. Disconnect it first to connect it as a new character.' }
     let attachedId = ''
     try {
       const nm = (name || 'session').replace(/[^\w .-]+/g, '').slice(0, 20) || 'session'

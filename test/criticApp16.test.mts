@@ -237,3 +237,21 @@ test('a connect that fails after the key is written is stripped on sign-out', as
   assert.ok(!after.includes('agt_'), 'sign-out strips the key')
   assert.doesNotMatch(after, /"serverApiKey"\s*:/)
 })
+
+test('R2-C6: a folder already bound by `autodev connect` keeps its character (no silent key swap, no lock, no strip)', async () => {
+  const d = dir()
+  // What `autodev connect --mcp-only` leaves: settings.json bound to character A + a key-less bridge.
+  const bound = JSON.stringify({ serverBaseUrl: BASE, serverApiKey: OTHER, webhookSlug: 'char-a', wsUrl: 'ws://x/ws', mcpOnly: true }, null, 2) + '\n'
+  write(path.join(d, '.autodev', 'settings.json'), bound)
+  const mcpText = JSON.stringify({ mcpServers: { 'pixel-office': { command: 'autodev', args: ['mcp-operate', '.'] } } }, null, 2)
+  write(path.join(d, '.mcp.json'), mcpText)
+  const made = seq
+  const c = client()
+  const r = await c.connectSession(OFFICE, 3, d, 'sessBound', 'Bound', true)
+  assert.ok(r.error, 'must refuse: the folder already is character A’s')
+  noKey(r)
+  assert.equal(fs.readFileSync(path.join(d, '.autodev', 'settings.json'), 'utf8'), bound, 'A’s key is not replaced')
+  assert.equal(mcp(d), mcpText)
+  assert.equal(seq, made, 'no office character is made for a refused folder')
+  assert.equal(CF.isProtectedFolder(d), false)
+})
