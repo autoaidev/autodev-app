@@ -7,7 +7,7 @@ import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { randomUUID } from 'crypto'
 import { SessionManager, sessionFamily } from './sessionManager'
 import { PtyManager } from './ptyManager'
-import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, boundFolderRefusal, type OfficeAgent } from './pixelOffice'
+import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner } from './cli'
@@ -1558,10 +1558,6 @@ function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId
   if (g.kind === 'unknown') return { ok: false, error: `AutoDev can’t check git for this folder (${g.why}), so it can’t keep the character’s office key out of git.`, hint: 'Make sure git is installed and the repository is readable.' }
   const other = attachedLabel(v.path, self)
   if (other) return { ok: false, error: `${other} already works in that folder.`, hint: 'Two AutoDev characters can’t share one folder — pick another one.' }
-  // Already bound by `autodev connect` (key in settings.json, not in this map).
-  // Refuse before git exclude, the folder mapping, or any character is created.
-  const bound = boundFolderRefusal(v.path, self)
-  if (bound) return { ok: false, error: bound }
   const st = cf.autodevGitStatus(v.path)
   if (st.kind === 'unknown') return { ok: false, error: `AutoDev can’t check git for this folder (${st.why}), so it can’t keep the character’s office key out of git.`, hint: 'Make sure git is installed and the repository is readable.' }
   return {
@@ -1577,8 +1573,18 @@ function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId
   }
 }
 
+/** checkCharacterFolder, then: already bound by `autodev connect` to another character
+ *  (key in settings.json, not in the map)? Refused before git exclude, the folder
+ *  mapping, or any character is created. This character's own key is not refused. */
+async function checkCharacterFolderBound(path: string, self?: { officeSlug: string; agentId: string }): Promise<ReturnType<typeof checkCharacterFolder>> {
+  const c = checkCharacterFolder(path, self)
+  if (!c.ok) return c
+  const bound = await office.boundRefusalFor(c.path, self)
+  return bound ? { ok: false, error: bound } : c
+}
+
 ipcMain.handle('characterFolder:check', async (_e, path: string, officeSlug?: string, agentId?: string) => {
-  const c = checkCharacterFolder(path, officeSlug && agentId ? { officeSlug, agentId } : undefined)
+  const c = await checkCharacterFolderBound(path, officeSlug && agentId ? { officeSlug, agentId } : undefined)
   // Tracked private files only block a LOOP: in session mode an existing .mcp.json
   // entry carrying this character's key means nothing of the key is written here.
   const sessionReuse = c.ok && (c.privateTracked.length > 0 || c.privateVisible.length > 0) && !!officeSlug && !!agentId
@@ -1686,7 +1692,7 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
         ...(manual.length ? { connection: { status: 'local-only' as const, message: manual.join(' ') } } : {})
       }
     }
-    const c = checkCharacterFolder(path, { officeSlug, agentId: id })
+    const c = await checkCharacterFolderBound(path, { officeSlug, agentId: id })
     if (!c.ok) return { error: c.error, hint: c.hint }
     // `.autodev/` (it will hold the key) must be confirmed ignored by git BEFORE
     // anything is attached — never .gitignore; a folder outside git needs nothing.

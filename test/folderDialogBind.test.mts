@@ -252,11 +252,11 @@ test('re-saving the character’s own folder, which already holds their key, is 
 
 test('the dialog asks main to check the folder before it creates anyone, and the set path checks before it writes', () => {
   const index = fs.readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
-  const check = index.slice(index.indexOf('function checkCharacterFolder'), index.indexOf("ipcMain.handle('characterFolder:check'"))
-  const boundAt = check.indexOf('boundFolderRefusal')
-  const gitAt = check.indexOf('autodevGitStatus')
-  assert.ok(boundAt > 0 && boundAt < gitAt, 'the office-key check runs inside the read-only folder check')
+  const check = index.slice(index.indexOf('async function checkCharacterFolderBound'), index.indexOf("ipcMain.handle('characterFolder:check'"))
+  assert.ok(check.indexOf('office.boundRefusalFor') > 0, 'the office-key check runs right after the read-only folder check')
+  assert.match(index, /ipcMain\.handle\('characterFolder:check'[^\n]*\n\s*const c = await checkCharacterFolderBound\(/)
   const set = index.slice(index.indexOf("ipcMain.handle('characterFolder:set'"), index.indexOf('// --- Workspace root'))
+  assert.ok(set.indexOf('await checkCharacterFolderBound(') > 0, 'the set path uses the same check')
   const ret = set.indexOf('if (!c.ok) return')
   const ex = set.indexOf('ensureAutodevExcluded')
   const attach = set.indexOf('attachCharacterFolder')

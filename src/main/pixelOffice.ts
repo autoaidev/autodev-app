@@ -3525,7 +3525,7 @@ export class PixelOfficeClient {
     between?: () => void
   ): Promise<{ ok: true; slug: string; name: string; connection?: Awaited<ReturnType<PixelOfficeClient['ensureAttachedOfficeConnection']>> } | { error: string }> {
     const id = String(agent.id ?? '').trim()
-    const blocked = boundFolderRefusal(dir, { officeSlug, agentId: id })
+    const blocked = await this.boundRefusalFor(dir, { officeSlug, agentId: id })
     if (blocked) return { error: blocked }
     setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, dir, {
       gitExclude: opts.gitExclude !== false,
@@ -3536,6 +3536,28 @@ export class PixelOfficeClient {
     // before the key is. A throw here still skips the bind (the handler reports it).
     between?.()
     return this.bindWorkspaceToOffice(dir, officeSlug, { id, slug: agent.slug, name: agent.name }, false)
+  }
+
+  /**
+   * boundFolderRefusal, plus: the key in `.autodev/settings.json` IS this character's
+   * own (e.g. `autodev connect --setup-url` for this same character, or a key a
+   * failed detach left behind). That folder is not "another character's". Compared
+   * by fingerprint against the character's current key (GET credentials never
+   * rotates it); a failed lookup keeps the refusal. A key for another office or
+   * character never matches.
+   */
+  async boundRefusalFor(dir: string, self?: { officeSlug: string; agentId: string }): Promise<string | null> {
+    const r = boundFolderRefusal(dir, self)
+    const id = String(self?.agentId ?? '').trim()
+    if (!r || !id || !self?.officeSlug || !this._authed) return r
+    try {
+      const s = JSON.parse(readFileSync(join(dir, '.autodev', 'settings.json'), 'utf8')) as Record<string, unknown>
+      const here = typeof s?.serverApiKey === 'string' ? s.serverApiKey : ''
+      if (!here) return r
+      const creds = (await this.getJson(`/api/offices/${encodeURIComponent(self.officeSlug)}/agents/${encodeURIComponent(id)}/credentials`))?.data ?? {}
+      const mine = typeof creds.apiKey === 'string' ? creds.apiKey : ''
+      return mine && keyHash(mine) === keyHash(here) ? null : r
+    } catch { return r }
   }
 
   /** Create a new office (the "make app" flow: describe → office). */
