@@ -557,7 +557,7 @@ const api = {
   /** Create a remote/ephemeral character on its own cloud VM — never started here. */
   officeCreateCloudTeammate: (officeSlug: string, body: CloudPayload): Promise<{ ok: true; agent: Record<string, unknown>; taskId: string | null; message: string } | { error: string; code?: string }> =>
     ipcRenderer.invoke('office:createCloudTeammate', officeSlug, body),
-  officeCreateCharacter: (officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => ipcRenderer.invoke('office:createCharacter', officeId, name, opts),
+  officeCreateCharacter: (officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string; folder?: string }) => ipcRenderer.invoke('office:createCharacter', officeId, name, opts),
   officeOffices: () => ipcRenderer.invoke('office:offices'),
   officeSetupUrl: (officeSlug: string, agentId: string) => ipcRenderer.invoke('office:setupUrl', officeSlug, agentId),
   officeConnectSession: (officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string, wake?: boolean) => ipcRenderer.invoke('office:connectSession', officeSlug, officeId, cwd, sessionId, name, wake),

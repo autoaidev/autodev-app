@@ -1361,7 +1361,7 @@ ipcMain.handle('office:cloudTeammateOptions', (_e, officeSlug: string) => office
 ipcMain.handle('office:cloudAgents', () => office.cloudAgents())
 ipcMain.handle('office:setCloudAgents', (_e, body: CloudAgentsPrefs) => office.setCloudAgents(body))
 ipcMain.handle('office:createCloudTeammate', (_e, officeSlug: string, body: CloudPayload) => office.createCloudTeammate(String(officeSlug ?? ''), body))
-ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string }) => office.createCharacter(officeId, name, opts))
+ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string; folder?: string }) => office.createCharacter(officeId, name, opts))
 ipcMain.handle('office:offices', () => office.offices())
 ipcMain.handle('office:setupUrl', (_e, officeSlug: string, agentId: string) => office.setupUrl(officeSlug, agentId))
 ipcMain.handle('office:connectSession', (_e, officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string, wake?: boolean) => office.connectSession(officeSlug, officeId, cwd, sessionId, name, typeof wake === 'boolean' ? wake : undefined))
@@ -1573,8 +1573,18 @@ function checkCharacterFolder(path: string, self?: { officeSlug: string; agentId
   }
 }
 
+/** checkCharacterFolder, then: already bound by `autodev connect` to another character
+ *  (key in settings.json, not in the map)? Refused before git exclude, the folder
+ *  mapping, or any character is created. This character's own key is not refused. */
+async function checkCharacterFolderBound(path: string, self?: { officeSlug: string; agentId: string }): Promise<ReturnType<typeof checkCharacterFolder>> {
+  const c = checkCharacterFolder(path, self)
+  if (!c.ok) return c
+  const bound = await office.boundRefusalFor(c.path, self)
+  return bound ? { ok: false, error: bound } : c
+}
+
 ipcMain.handle('characterFolder:check', async (_e, path: string, officeSlug?: string, agentId?: string) => {
-  const c = checkCharacterFolder(path, officeSlug && agentId ? { officeSlug, agentId } : undefined)
+  const c = await checkCharacterFolderBound(path, officeSlug && agentId ? { officeSlug, agentId } : undefined)
   // Tracked private files only block a LOOP: in session mode an existing .mcp.json
   // entry carrying this character's key means nothing of the key is written here.
   const sessionReuse = c.ok && (c.privateTracked.length > 0 || c.privateVisible.length > 0) && !!officeSlug && !!agentId
@@ -1682,7 +1692,7 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
         ...(manual.length ? { connection: { status: 'local-only' as const, message: manual.join(' ') } } : {})
       }
     }
-    const c = checkCharacterFolder(path, { officeSlug, agentId: id })
+    const c = await checkCharacterFolderBound(path, { officeSlug, agentId: id })
     if (!c.ok) return { error: c.error, hint: c.hint }
     // `.autodev/` (it will hold the key) must be confirmed ignored by git BEFORE
     // anything is attached — never .gitignore; a folder outside git needs nothing.
@@ -1706,16 +1716,13 @@ ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id
       // A loop runs it now; the session there is no longer the character.
       manual.push(...wakeOffFirst(prev).manual)
     }
-    cf.setCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, c.path, {
+    // Maps the folder, then binds it. A foreign office key is refused inside, before
+    // either write (checkCharacterFolder above already returned the same refusal).
+    const bound = await office.attachCharacterFolder(officeSlug, { id, slug: agent.slug, name: agent.name }, c.path, {
       gitExclude: opts?.gitExclude !== false,
       ...(opts?.mode ? { mode: opts.mode } : {}),
       ...(typeof opts?.connectSessions === 'boolean' ? { connectSessions: opts.connectSessions } : {})
-    })
-    if (oldDir && manager.list().some((x) => ws.samePath(x.path, oldDir))) manager.remove(oldDir) // stop + untrack; folder kept
-    // Bind the folder to THIS character (key only in the git-excluded
-    // .autodev/settings.json) and set up its key-less office connection: reuse
-    // one already there for this character, else add one where that's safe.
-    const bound = await office.bindWorkspaceToOffice(c.path, officeSlug, { id, slug: agent.slug, name: agent.name }, false)
+    }, () => { if (oldDir && manager.list().some((x) => ws.samePath(x.path, oldDir))) manager.remove(oldDir) })
     const conn = 'error' in bound ? { error: bound.error } : bound.connection
     const note = connectionNote(conn)
     // The tick in the dialog the user just confirmed: may office messages start work there?

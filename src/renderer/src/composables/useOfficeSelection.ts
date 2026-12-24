@@ -179,7 +179,10 @@ export async function connectAgentToNewCharacter(
   fileBrowser: boolean,
   wake?: boolean
 ): Promise<{ ok: boolean; error?: string; charId?: string }> {
-  const created = (await window.api.officeCreateCharacter(office.id, charName)) as
+  // The folder is checked in main before the office mints a character. A folder
+  // that already holds another character’s key comes back as an error; nothing
+  // is created and nothing in the folder is written.
+  const created = (await window.api.officeCreateCharacter(office.id, charName, { folder: path })) as
     { ok?: boolean; id?: string; slug?: string; name?: string; error?: string }
   if (created?.error || !created?.id) return { ok: false, error: created?.error || 'Could not create the office character' }
   if (fileBrowser) {

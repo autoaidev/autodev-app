@@ -281,7 +281,11 @@ export function AddCharacterModal({
         setStatus('Could not resolve this office to add a character.')
         return
       }
-      const created = (await window.api.officeCreateCharacter(off.id, nm, { avatarIndex, color, emoji })) as {
+      const created = (await window.api.officeCreateCharacter(off.id, nm, {
+        avatarIndex, color, emoji,
+        // Chosen folder is checked before the office mints this character.
+        ...(folder.kind === 'folder' ? { folder: folder.path } : {})
+      })) as {
         ok?: boolean
         id?: string
         slug?: string
