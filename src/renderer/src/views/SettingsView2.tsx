@@ -2391,6 +2391,7 @@ function FreeSpaceRow(): JSX.Element {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const [label, setLabel] = useState<string | null>(null)
+  const inFlight = useRef(false)
   useEffect(() => {
     let alive = true
     void window.api.tempSpace().then((r) => {
@@ -2401,6 +2402,12 @@ function FreeSpaceRow(): JSX.Element {
     return () => { alive = false }
   }, [])
   const clean = async (): Promise<void> => {
+    // Set before the dialog: a double click must not open two confirms / run twice.
+    if (inFlight.current) return
+    inFlight.current = true
+    try { await cleanOnce() } finally { inFlight.current = false }
+  }
+  const cleanOnce = async (): Promise<void> => {
     const ok = await window.api.confirmDialog(
       'Free up space?',
       'This removes AutoDev temporary files and update downloads older than 24 hours that nothing is using. Anything still in use is left alone.',

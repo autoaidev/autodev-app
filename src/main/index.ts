@@ -1013,14 +1013,14 @@ ipcMain.handle('app:tempSpace', async () => {
   try { return await measureForSettings() }
   catch (e) { return { error: String((e as Error)?.message ?? e) } }
 })
-ipcMain.handle('app:tempCleanup', async () => {
-  try {
-    return await cleanupForSettings({
-      runCli: (args) => manager.runCli(args, undefined, args[0] === 'cleanup' && args.length === 1 ? 60_000 : 20_000)
-    })
-  } catch (e) {
-    return { error: String((e as Error)?.message ?? e) }
-  }
+// One cleanup at a time: a second request (double click, two windows) joins the first.
+let tempCleanupRun: Promise<unknown> | null = null
+ipcMain.handle('app:tempCleanup', () => {
+  tempCleanupRun ??= cleanupForSettings({
+    runCli: (args) => manager.runCli(args, undefined, args[0] === 'cleanup' && args.length === 1 ? 60_000 : 20_000)
+  }).catch((e) => ({ error: String((e as Error)?.message ?? e) }))
+    .finally(() => { tempCleanupRun = null })
+  return tempCleanupRun
 })
 ipcMain.handle('shell:openExternal', (_e, url: string) => openExternalSafe(url))
 // --- Sessions (capture: cross-provider discover + claude live attach) ------

@@ -171,6 +171,46 @@ export function cacheRootAllowed(p: string, home: string): boolean {
   return parts.length >= 3
 }
 
+/** Refuse a temp root that is `/`, the home directory, or an ancestor of home (TMPDIR=/ or TMPDIR=$HOME). */
+export function tmpRootAllowed(p: string, home: string): boolean {
+  const r = nodePath.resolve(p)
+  const h = nodePath.resolve(home)
+  if (r === nodePath.parse(r).root) return false
+  if (r === h || h.startsWith(r + nodePath.sep)) return false
+  return true
+}
+
+/** electron-updater's `pending/update-info.json` names the downloaded installer. Keep both. */
+async function pendingUpdateKeep(dir: string): Promise<Set<string>> {
+  const keep = new Set<string>()
+  try {
+    const info = JSON.parse(await fsp.readFile(nodePath.join(dir, 'update-info.json'), 'utf8'))
+    if (info && typeof info.fileName === 'string' && info.fileName && !/[/\\]/.test(info.fileName)) {
+      keep.add(nodePath.join(dir, 'update-info.json'))
+      keep.add(nodePath.join(dir, info.fileName))
+    }
+  } catch { /* no pending update */ }
+  return keep
+}
+
+/** Bytes of stale, non-symlink files under a cache dir (what pruneCacheChildren could remove). */
+async function staleCacheBytes(dir: string, o: Resolved): Promise<number> {
+  let ents: Dirent[]
+  try { ents = await fsp.readdir(dir, { withFileTypes: true }) } catch { return 0 }
+  const keep = await pendingUpdateKeep(dir)
+  let n = 0
+  for (const e of ents) {
+    const full = nodePath.join(dir, e.name)
+    if (keep.has(full)) continue
+    let st: Stats
+    try { st = await fsp.lstat(full) } catch { continue }
+    if (st.isSymbolicLink() || !owned(st, o.uid)) continue
+    if (st.isDirectory()) { n += await staleCacheBytes(full, o); continue }
+    if (o.now - st.mtimeMs > o.staleMs) n += st.size
+  }
+  return n
+}
+
 /** /proc reports real paths. A temp root that is itself a symlink must be resolved before the comparison. */
 export async function inUseTargets(full: string, followParents: boolean): Promise<string[]> {
   const out = [stripTrail(full)]
@@ -354,7 +394,9 @@ export async function measureTempSpace(opts: PruneOptions = {}): Promise<SpaceRe
   let tempBytes = 0
   let entries = 0
   let ents: Dirent[] = []
-  try { ents = await fsp.readdir(o.tmpRoot, { withFileTypes: true }) } catch { ents = [] }
+  if (tmpRootAllowed(o.tmpRoot, o.home)) {
+    try { ents = await fsp.readdir(o.tmpRoot, { withFileTypes: true }) } catch { ents = [] }
+  }
   for (const e of ents) {
     if (e.isSymbolicLink()) continue
     if (!isOwnedTempName(e.name, o.prefixes)) continue
@@ -365,6 +407,8 @@ export async function measureTempSpace(opts: PruneOptions = {}): Promise<SpaceRe
     if (st.isSymbolicLink()) continue
     if (!owned(st, o.uid)) continue
     const info = await treeInfo(full, st)
+    // Only what Clean up could remove: fresh folders are never deleted.
+    if (o.now - info.newest <= o.staleMs) continue
     tempBytes += info.bytes
     entries++
   }
@@ -375,30 +419,33 @@ export async function measureTempSpace(opts: PruneOptions = {}): Promise<SpaceRe
     try { st = await fsp.lstat(root) } catch { continue }
     if (st.isSymbolicLink() || !st.isDirectory()) continue
     if (!owned(st, o.uid)) continue
-    const info = await treeInfo(root, st)
-    cacheBytes += info.bytes
-    entries++
+    const stale = await staleCacheBytes(root, o)
+    if (stale > 0) { cacheBytes += stale; entries++ }
   }
   return { bytes: tempBytes + cacheBytes, tempBytes, cacheBytes, entries }
 }
 
 export async function pruneStaleTemps(opts: PruneOptions = {}): Promise<PruneResult> {
   const o = resolveOpts(opts)
-  const live = await liveFor(o)
   const result: PruneResult = { removed: 0, bytes: 0, skippedFresh: 0, skippedInUse: 0, skippedOther: 0, procUnreadable: false }
-  if (o.platform === 'linux' && !live.ok) {
-    result.procUnreadable = true
-    return result
+  // Walk /proc only once a stale candidate exists. On a box with ~2k processes
+  // the walk is ~4 s of fs work; most launches have nothing to delete.
+  let livePromise: Promise<LivePaths> | null = null
+  const live: LiveGetter = async () => {
+    const l = await (livePromise ??= liveFor(o))
+    if (o.platform === 'linux' && !l.ok) { result.procUnreadable = true; return null }
+    return l.paths
   }
   let ents: Dirent[] = []
-  try { ents = await fsp.readdir(o.tmpRoot, { withFileTypes: true }) } catch { ents = [] }
+  if (tmpRootAllowed(o.tmpRoot, o.home)) {
+    try { ents = await fsp.readdir(o.tmpRoot, { withFileTypes: true }) } catch { ents = [] }
+  }
   for (const e of ents) {
     if (e.isSymbolicLink()) { result.skippedOther++; continue }
     if (!isOwnedTempName(e.name, o.prefixes)) continue
     const full = nodePath.join(o.tmpRoot, e.name)
     if (!directChild(o.tmpRoot, full)) { result.skippedOther++; continue }
-    const gone = await removeIfStale(full, o, live.paths, result, true)
-    if (gone) { /* counted inside */ }
+    await removeIfStale(full, o, live, result, true)
   }
   for (const root of o.cacheRoots) {
     if (!cacheRootAllowed(root, o.home)) { result.skippedOther++; continue }
@@ -406,17 +453,21 @@ export async function pruneStaleTemps(opts: PruneOptions = {}): Promise<PruneRes
     try { st = await fsp.lstat(root) } catch { continue }
     if (st.isSymbolicLink() || !st.isDirectory()) { result.skippedOther++; continue }
     if (!owned(st, o.uid)) { result.skippedOther++; continue }
-    await pruneCacheChildren(root, o, live.paths, result)
+    await pruneCacheChildren(root, o, live, result)
   }
   return result
 }
 
 /** Delete stale files inside a cache. The cache directory itself stays. */
-async function pruneCacheChildren(dir: string, o: Resolved, live: string[], result: PruneResult): Promise<void> {
+type LiveGetter = () => Promise<string[] | null>
+
+async function pruneCacheChildren(dir: string, o: Resolved, live: LiveGetter, result: PruneResult): Promise<void> {
   let ents: Dirent[]
   try { ents = await fsp.readdir(dir, { withFileTypes: true }) } catch { return }
+  const keep = await pendingUpdateKeep(dir)
   for (const e of ents) {
     const full = nodePath.join(dir, e.name)
+    if (keep.has(full)) { result.skippedInUse++; continue }
     if (!directChild(dir, full) && nodePath.resolve(nodePath.dirname(full)) !== nodePath.resolve(dir)) continue
     let st: Stats
     try { st = await fsp.lstat(full) } catch { continue }
@@ -427,8 +478,11 @@ async function pruneCacheChildren(dir: string, o: Resolved, live: string[], resu
       // Drop the directory only when it is empty and itself stale.
       let left: string[] = []
       try { left = await fsp.readdir(full) } catch { continue }
-      if (left.length === 0 && o.now - st.mtimeMs > o.staleMs && !anyPathInUse(await inUseTargets(full, true), live)) {
-        try { await fsp.rmdir(full) } catch { /* not empty anymore, or busy */ }
+      if (left.length === 0 && o.now - st.mtimeMs > o.staleMs) {
+        const paths = await live()
+        if (paths && !anyPathInUse(await inUseTargets(full, true), paths)) {
+          try { await fsp.rmdir(full) } catch { /* not empty anymore, or busy */ }
+        }
       }
       continue
     }
@@ -436,14 +490,16 @@ async function pruneCacheChildren(dir: string, o: Resolved, live: string[], resu
   }
 }
 
-async function removeIfStale(full: string, o: Resolved, live: string[], result: PruneResult, wholeTree: boolean): Promise<boolean> {
+async function removeIfStale(full: string, o: Resolved, live: LiveGetter, result: PruneResult, wholeTree: boolean): Promise<boolean> {
   let st: Stats
   try { st = await fsp.lstat(full) } catch { return false }
   if (st.isSymbolicLink()) { result.skippedOther++; return false }
   if (!owned(st, o.uid)) { result.skippedOther++; return false }
   const info = wholeTree ? await treeInfo(full, st) : { bytes: st.size, newest: st.mtimeMs }
   if (o.now - info.newest <= o.staleMs) { result.skippedFresh++; return false }
-  if (anyPathInUse(await inUseTargets(full, true), live)) { result.skippedInUse++; return false }
+  const paths = await live()
+  if (paths == null) { result.skippedOther++; return false }
+  if (anyPathInUse(await inUseTargets(full, true), paths)) { result.skippedInUse++; return false }
   try {
     await fsp.rm(full, { recursive: true, force: true })
   } catch {
