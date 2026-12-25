@@ -129,10 +129,10 @@ export function ServerRow({ server, onMenu, onInstallCli, onSetPath }: ServerRow
         }}
       >
         <div style={{ fontSize: 'var(--fs-meta)', fontWeight: 700, color: 'var(--st-error-bright)' }}>
-          {hint.title}
+          {maskSecretText(hint.title)}
         </div>
         <div style={{ marginTop: 4, fontSize: 'var(--fs-desc)', color: 'var(--tx-3)', lineHeight: 1.5 }}>
-          {hint.detail}
+          {maskSecretText(hint.detail)}
         </div>
         <div style={{ display: 'flex', gap: 7, marginTop: 10 }}>
           {hint.runnerMissing && (
