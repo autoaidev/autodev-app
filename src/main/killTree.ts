@@ -17,7 +17,8 @@ export function killTree(pid: number | undefined): void {
     if (!pid || pid <= 1) return
     const cliJs = resolveCliJs()
     if (!cliJs) return
-    const { cmd, baseEnv } = nodeRunner()
+    const { cmd, baseEnv, error: nodeError } = nodeRunner()
+    if (nodeError || !cmd) return
     const child = spawn(cmd, [cliJs, 'kill-tree', String(pid)], {
       env: baseEnv,
       windowsHide: true,

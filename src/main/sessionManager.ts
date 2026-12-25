@@ -266,7 +266,8 @@ export class SessionManager extends EventEmitter {
     return new Promise((resolveCli) => {
       const cliJs = resolveCliJs()
       if (!cliJs) return resolveCli(null)
-      const { cmd, baseEnv } = nodeRunner()
+      const { cmd, baseEnv, error: nodeError } = nodeRunner()
+      if (nodeError || !cmd) return resolveCli(null)
       execFile(cmd, [cliJs, ...args], { env: baseEnv, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
         if (err) return resolveCli(null)
         resolveCli(stdout || '')

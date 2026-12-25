@@ -1,7 +1,8 @@
 import React from 'react'
 import { Modal, Button, Icon, InfoTip, ContextMenu, SegmentedTabs, type ContextMenuEntry } from '@renderer/ui'
 import { ServerRow } from '../components/mcp/ServerRow'
-import { JsonCodeBlock } from '../components/mcp/JsonCodeBlock'
+import { McpRawJson } from '../components/mcp/McpRawJson'
+import { maskMcpJson } from '@renderer/lib/mcpSecretMask'
 import { McpCatalogList } from '../components/mcp/McpCatalogList'
 import { McpCatalogPicker } from '../components/mcp/McpCatalogPicker'
 import { summarize, metaFor, type McpServerStatus } from '../components/mcp/mcpStatus'
@@ -27,8 +28,10 @@ import { useMcpCatalog, type McpListEntry, type McpJsonEntry } from '@renderer/l
  *   - Connectivity — the live ServerRow status list + the per-server `⋯` menu
  *                    (enable/disable/remove/recheck/list-tools) and its inline
  *                    advertised-tools panel.
- *   - Raw JSON     — the read-only .mcp.json view (JsonCodeBlock) with the
- *                    failing-server cross-highlight.
+ *   - Raw JSON     — the read-only .mcp.json view. Header and env secrets are
+ *                    masked (same discs as a password field). The stored text
+ *                    keeps the real values; an edit restores an untouched mask
+ *                    and replaces a mask the user changed.
  * The header (Recheck) and footer (notice + Restart + Done) stay OUTSIDE the tabs
  * since they apply to all. All tab panels stay mounted (hidden via `display`) so
  * switching tabs never loses state (detect results, open tool panels, scroll).
@@ -289,7 +292,9 @@ export function McpEditorModal(props: {
 
   const counts = summarize(servers)
   const firstFailing = servers.find((s) => metaFor(s).failing)
-  const highlightLine = findServerLine(json, firstFailing?.name)
+  // Highlight against the masked text so the gutter tracks the lines on screen.
+  const shownJson = React.useMemo(() => maskMcpJson(json), [json])
+  const highlightLine = findServerLine(shownJson, firstFailing?.name)
   const summaryText = statusError
     ? 'connectivity unavailable'
     : `${counts.ready} ready · ${counts.failing} failing${counts.disabled ? ` · ${counts.disabled} disabled` : ''}`
@@ -473,7 +478,7 @@ export function McpEditorModal(props: {
         <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', lineHeight: 1.5, marginBottom: 8 }}>
           Read-only view of the file the CLI maintains. Edits happen through the Servers tab.
         </div>
-        <JsonCodeBlock value={json} onChange={() => {}} readOnly highlightLine={highlightLine} />
+        <McpRawJson value={json} onChange={setJson} readOnly highlightLine={highlightLine} />
       </div>
 
       {/* Per-server `⋯` menu — rendered last so it layers above the rows. */}

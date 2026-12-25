@@ -1679,7 +1679,8 @@ export class AgentManager extends EventEmitter {
     this._extStopping.delete(path)
     const cliJs = resolveCliJs()
     if (!cliJs) return { error: 'autodev CLI not found. Set AUTODEV_CLI_JS or place autodev-cli beside the app.' }
-    const { cmd, baseEnv } = nodeRunner()
+    const { cmd, baseEnv, error: nodeError } = nodeRunner()
+    if (nodeError || !cmd) return { error: nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.' }
     const args = [cliJs, 'start', path]
     // No runner given and the workspace has none of its own → the user's default
     // runner (Settings → Default runner & model), passed explicitly so the launch
@@ -2282,7 +2283,8 @@ export class AgentManager extends EventEmitter {
   runCli(args: string[], cwd?: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string; code: number }> {
     const cliJs = resolveCliJs()
     if (!cliJs) return Promise.resolve({ stdout: '', stderr: 'autodev CLI not found', code: 1 })
-    const { cmd, baseEnv } = nodeRunner()
+    const { cmd, baseEnv, error: nodeError } = nodeRunner()
+    if (nodeError || !cmd) return Promise.resolve({ stdout: '', stderr: nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.', code: 1 })
     return execFileTimed(cmd, [cliJs, ...args], { cwd, env: baseEnv, maxBuffer: 8 * 1024 * 1024, timeoutMs })
   }
 
@@ -2371,7 +2373,8 @@ export class AgentManager extends EventEmitter {
   private async applyMcpAddOffArgv(path: string, name: string, server: McpJsonEntry): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> {
     const cliJs = resolveCliJs()
     if (!cliJs) return { ok: false, error: 'autodev CLI not found' }
-    const { cmd, baseEnv } = nodeRunner()
+    const { cmd, baseEnv, error: nodeError } = nodeRunner()
+    if (nodeError || !cmd) return { ok: false, error: nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.' }
     const secrets = collectSecrets(server)
     const applied = await runSecretMcpAdd({ cmd, baseEnv, cliJs, workspace: path, name, server })
     if (!applied.ok) return { ok: false, error: scrubSecrets(applied.error, secrets) }

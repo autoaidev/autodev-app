@@ -357,7 +357,11 @@ function officeMcpServer(key: string, url: string, fileBrowser = false): Record<
   const fb = fileBrowser ? ['--file-browser'] : []
   const cli = resolveCliJs()
   if (cli) {
-    const { cmd, baseEnv } = nodeRunner()
+    const { cmd, baseEnv, error: nodeError } = nodeRunner()
+    if (nodeError || !cmd) {
+      // Do not point the office entry at a Node that would crash the CLI.
+      return { type: 'stdio', command: 'node', args: ['-e', `console.error(${JSON.stringify(nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.')}); process.exit(1)`] }
+    }
     const env: Record<string, string> = { NODE_NO_WARNINGS: '1' }
     // When the app falls back to Electron's own node, the child must be told to
     // run as node (matches AgentManager.start()'s proven prod behaviour).
@@ -2648,7 +2652,8 @@ export class PixelOfficeClient {
         // `autodev`, which is usually absent from a GUI PATH even though we bundle it.
         const cliJs = resolveCliJs()
         if (!cliJs) return { error: 'The bundled autodev CLI could not be located — reinstall the app or set AUTODEV_CLI_JS.' }
-        const { cmd, baseEnv } = nodeRunner()
+        const { cmd, baseEnv, error: nodeError } = nodeRunner()
+        if (nodeError || !cmd) return { error: nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.' }
         const electronRunAsNode = !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE']
         // A loop always carries on its conversation; it can't be told not to.
         if (await opts.loopWouldJoin?.(dir, providerId)) return { error: LOOP_WOULD_JOIN }
