@@ -54,3 +54,6 @@ test('pin item follows the pinned state and calls the toggle', () => {
   assert.equal(n, 1)
   assert.deepEqual(labels(characterMenu(false, { pinned: true }).items), [])
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

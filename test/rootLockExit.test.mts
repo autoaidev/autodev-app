@@ -108,3 +108,6 @@ test('renderer: a root-busy stop says "already running elsewhere", a plain stop 
   // Running again (e.g. the owner is now visible as an external loop) → no banner.
   assert.equal(isRootBusyStop(stopped({ exitCode: 75, running: true })), false)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

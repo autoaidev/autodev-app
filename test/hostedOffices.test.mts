@@ -140,3 +140,6 @@ test('a character not started because its conversation is open: told once, start
   const p = planHostedOfficeChanges({ roster: [entry('1', 'lead'), entry('2', 'ada')], known: new Set(['1']), tracked: [loop('lead')] })
   assert.deepEqual(p.start.map((e) => e.id), ['2'])
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

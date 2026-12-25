@@ -64,3 +64,6 @@ test('unseen loop here + second loop exited 75 -> readState exitCode', async () 
     m.disposeAll?.()
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

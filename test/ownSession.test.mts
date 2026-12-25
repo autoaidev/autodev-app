@@ -264,3 +264,6 @@ test('working text: a narration or the local task, never a bare state word', () 
   assert.equal(workingText('working'), undefined)
   assert.equal(workingText('Reading the parser', 'Fix the login'), 'Reading the parser')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

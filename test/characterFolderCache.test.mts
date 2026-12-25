@@ -66,3 +66,6 @@ test('an answer that lands after an invalidate is ignored; failures read as null
   await tick()
   assert.equal(failing.get(bob), null)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -32,3 +32,6 @@ test('returns clean text unchanged (fast path)', () => {
   const clean = 'no escapes here'
   assert.equal(stripAnsi(clean), clean)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

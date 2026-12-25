@@ -213,3 +213,6 @@ test('quitting ends it', async () => {
   await r.tick(); r.stop()
   assert.deepEqual(ids(s.sent.at(-1)!), ['a:off'])
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

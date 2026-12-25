@@ -127,3 +127,6 @@ test('leaderFirst: custom predicate (e.g. a leader id set) and only strict true 
   assert.equal(isLeaderRow({}), false)
   assert.equal(isLeaderRow({ isLeader: true }), true)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

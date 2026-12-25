@@ -44,3 +44,6 @@ test('extractFlagUrl falls back to the first URL token when the flag is absent',
   assert.equal(extractFlagUrl(SETUP, '--url'), SETUP)
   assert.equal(extractFlagUrl('nonsense with no link', '--url'), null)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

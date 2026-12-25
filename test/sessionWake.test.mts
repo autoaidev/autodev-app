@@ -342,3 +342,6 @@ test('a turn-off that failed is always told, and never reported as done', () => 
   assert.match(src, /notifyByHand\(cf\.attachedForOffice\(officeSlug\)\.flatMap\(\(a\) => wakeOffFirst\(a\.entry\)\.manual\)\)/, 'removing an office')
   assert.match(src, /detach: \(\) => \{ notifyByHand\(detachCharacterFolder\(/, 'deleting a character, or one gone from the roster')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

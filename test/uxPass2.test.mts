@@ -321,3 +321,6 @@ test('light theme: every status pill ink passes WCAG AA on its own tint', async 
     assert.ok(r >= 4.5, `--st-${tone}-ink on --st-${tone}-tint is ${r.toFixed(2)}:1, under 4.5:1`)
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

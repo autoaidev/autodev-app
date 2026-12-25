@@ -524,3 +524,6 @@ test('the control: which type is in use, what it can be switched to, and what is
   assert.doesNotMatch(reloadStep({ ...own, running: true }), /VS Code|terminal/)
   assert.match(reloadStep({ ...own, running: false, here: true }), /Restart it on its card/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -81,3 +81,6 @@ test('buildCloudPayload: validation and body', () => {
   assert.equal(maxMinutesFor(o, 'remote'), 480)
   assert.match(cloudCostNote('ephemeral', 'do_microvm'), /deleted when the work is done/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

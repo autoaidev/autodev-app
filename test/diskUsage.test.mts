@@ -113,3 +113,6 @@ test('cancel ⇒ partial/cancelled, not cached', async () => {
   assert.equal(again.partial, false)
   assert.equal(again.files, 1600)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

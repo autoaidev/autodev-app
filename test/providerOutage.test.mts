@@ -240,3 +240,6 @@ test('AgentManager.readState: hook lines drive provider-wait for a live loop and
     assert.equal(stopped.providerWait, undefined)
   } finally { (m as any)._procs.delete(dir); m.disposeAll?.() }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

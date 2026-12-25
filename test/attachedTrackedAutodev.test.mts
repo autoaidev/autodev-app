@@ -317,3 +317,6 @@ test('review fix: session reuse strips a stale key from an UNTRACKED settings.js
   assert.ok(!String(rt.connection.reason).includes(KEY), 'the note never carries the key')
   assert.equal(fs.readFileSync(path.join(t, '.autodev', 'settings.json'), 'utf8'), body, 'tracked file never edited')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

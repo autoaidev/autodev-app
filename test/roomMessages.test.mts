@@ -232,3 +232,6 @@ test('fetchRoomMessages: no character ids (roster lookup failed) → recent wind
   assert.ok(r.raw.length > 0 && r.raw.every((m) => Date.parse(m.createdAt) / 1000 >= newest.secs + 1 - 3600))
   assert.equal(r.after, `${newest.secs}:${newest.id}`)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

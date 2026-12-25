@@ -116,3 +116,6 @@ test('file without cozempic → fast path, no change', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

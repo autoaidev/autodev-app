@@ -124,3 +124,6 @@ test('GatedScan: concurrent callers share one in-flight scan', async () => {
   assert.equal(scans, 1)
   assert.equal(a, b)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

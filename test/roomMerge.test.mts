@@ -100,3 +100,6 @@ test('reconcileEchoes: a server copy ALREADY held confirms a late echo; an old i
   const rows2 = mergeRoom([server], [echo2])
   assert.equal(reconcileEchoes(rows2, [], 700_100), rows2)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

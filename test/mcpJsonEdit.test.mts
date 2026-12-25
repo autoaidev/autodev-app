@@ -460,3 +460,6 @@ test('MIGRATION in ensureCharacterConnection: the user\'s switched key-less entr
   assert.deepEqual(ensureCharacterConnection(u, want(u)), { ok: true, status: 'existing', server: 'own' })
   assert.deepEqual(read(u).mcpServers.own, own)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

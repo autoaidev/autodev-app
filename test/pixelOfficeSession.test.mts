@@ -558,3 +558,6 @@ describe('pixel office session epoch and token re-auth', { concurrency: false },
     assert.equal(a.hits.filter((h) => h.method === 'PUT').length, 2)
   })
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

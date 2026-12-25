@@ -72,3 +72,6 @@ test('run it here anyway: the confirmation says it normally runs under the other
   assert.match(c.detail, /normally runs under the bob account/)
   assert.match(c.detail, /second copy/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

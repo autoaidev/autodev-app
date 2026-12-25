@@ -38,3 +38,6 @@ test('grokTraceEnv: off by default; opt-in; the user\'s own variable wins', () =
   assert.deepEqual(grokTraceEnv({ AUTODEV_GROK_TRACE_UPLOAD: 'off' }, true), { GROK_TELEMETRY_TRACE_UPLOAD: 'false', AUTODEV_GROK_TRACE_INJECTED: '1' })
   assert.deepEqual(grokTraceEnv({ GROK_TELEMETRY_TRACE_UPLOAD: 'true' }, false), {}, 'user value left alone')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

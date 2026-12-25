@@ -29,3 +29,6 @@ test('one poll per folder; keeps the last answer; asks again only while the wind
   await tick(); const n = asked.length; await tick(30)
   assert.equal(asked.length, n)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

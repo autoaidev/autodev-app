@@ -1281,3 +1281,6 @@ test('Remove still drops the local memory entry when revoke fails, and keeps it 
     rmSync(agentPath, { recursive: true, force: true })
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

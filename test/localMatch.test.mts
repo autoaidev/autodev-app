@@ -170,3 +170,6 @@ test('Agents view (a folder is shown): its own character, or nothing', () => {
   const dup = [{ id: 'x1', slug: 'dev', officeSlug: 'o' }, { id: 'x2', slug: 'dev', officeSlug: 'o' }]
   assert.deepEqual(chatRoute(inLayout('o', 'dev'), undefined, dup), { ok: false, reason: 'ambiguous' })
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()
