@@ -58,7 +58,7 @@ export interface DoctorRunOptions {
 
 export interface DoctorDeps {
   cliJs: () => string | null
-  runner: () => { cmd: string; baseEnv: NodeJS.ProcessEnv }
+  runner: () => { cmd: string; baseEnv: NodeJS.ProcessEnv; error?: string }
   /** Kills a process's whole tree (main/killTree.ts). */
   killTree: (pid: number | undefined) => void
   execFile?: typeof execFile
@@ -141,7 +141,8 @@ function runOnce(d: string, opts: DoctorRunOptions, deps: DoctorDeps, now: () =>
   return new Promise<DoctorSummary>((done) => {
     const cliJs = deps.cliJs()
     if (!cliJs) { done({ ok: false, unavailable: true, error: 'The AutoDev CLI wasn’t found.' }); return }
-    const { cmd, baseEnv } = deps.runner()
+    const { cmd, baseEnv, error: nodeError } = deps.runner()
+    if (nodeError || !cmd) { done({ ok: false, error: nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.' }); return }
     const deep = opts.full || opts.repair
     const args = [
       cliJs, 'mcp', 'doctor', '--json',

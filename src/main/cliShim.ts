@@ -6,11 +6,16 @@
  * path can move on update). So it must work whether or not the app is running:
  *   - the bundled CLI package is copied to `~/.autodev/cli/<version>/` (stable,
  *     versioned, newest two kept) and the shim runs THAT copy;
- *   - the runner is a system `node` that meets the CLI's `engines.node`, else the
- *     app binary itself with ELECTRON_RUN_AS_NODE=1 at a stable path ($APPIMAGE on
- *     Linux, the installed exe/app on Windows/mac) — never a /tmp/.mount_* path;
+ *   - the runner is a system `node` that meets the CLI's `engines.node` AND Node
+ *     >= 22.12 (the CLI require()s ESM-only domutils; an older Node dies with
+ *     ERR_REQUIRE_ESM), else the app binary itself with ELECTRON_RUN_AS_NODE=1
+ *     at a stable path ($APPIMAGE on Linux, the installed exe/app on Windows/mac)
+ *     — never a /tmp/.mount_* path;
+ *   - if neither runner exists, the shim says so and exits. It does not exec the
+ *     CLI (or npx) on a Node that would crash loading that dependency.
  *   - if the copy is gone it falls back to `npx -y autodev-cli@>=<bundled>`, pinned
- *     so npx can never pick an old global install.
+ *     so npx can never pick an old global install, and only when `node` on PATH
+ *     is itself new enough.
  * The app refreshes it at startup and whenever it writes an office MCP entry.
  *
  * Electron-free; no sibling value imports (node --test).
@@ -32,6 +37,24 @@ export function stableCliRoot(home: string = homedir()): string {
 /** A path that will not survive the app: an AppImage mount (or anything under one). */
 export function isEphemeralPath(p: string): boolean {
   return /[\\/]\.mount_[^\\/]*([\\/]|$)/.test(p)
+}
+
+/**
+ * Lowest Node that can require() the CLI's ESM-only dependencies (domutils).
+ * Node 22.12 is the first 22.x with unflagged require(esm). 22.0–22.11 crash
+ * the CLI with ERR_REQUIRE_ESM. 23+ and Electron's Node 24 are fine.
+ */
+export const MIN_CLI_NODE = '22.12.0'
+
+/** Shown when no system Node meets the floor and the app's own Node is not on disk. */
+export const CLI_NODE_TOO_OLD =
+  'AutoDev needs Node.js 22.12 or newer to run its CLI. The Node on this machine is older, and the Node runtime shipped with the app is not available. Install Node.js 22.12 or later and try again.'
+
+/** One-line `node -e` check matching {@link MIN_CLI_NODE}. Unix and cmd need different quotes. */
+function nodeFloorExpr(): { unix: string; win: string } {
+  const [maj, min] = MIN_CLI_NODE.split('.').map(Number)
+  const unix = `const p=process.versions.node.split(".").map(Number);process.exit((p[0]>${maj}||(p[0]===${maj}&&p[1]>=${min}))?0:1)`
+  return { unix, win: unix.replace(/"/g, "'") }
 }
 
 /** One way to run the CLI's entry. */
@@ -64,6 +87,7 @@ export function cliShimText(o: ShimSpec): string {
   const runners = runnersOf(o)
   const cliJs = isEphemeralPath(o.cliJs) ? '' : o.cliJs
   const spec = npxSpec(o.minVersion)
+  const floor = nodeFloorExpr()
   if (win) {
     const L: string[] = ['@echo off', 'rem AutoDev CLI launcher (written by the AutoDev app)', 'setlocal']
     if (cliJs && runners.length) {
@@ -71,25 +95,44 @@ export function cliShimText(o: ShimSpec): string {
       runners.forEach((r, i) => L.push(`if exist "${r.node}" goto run${i}`))
       L.push('goto npx')
       runners.forEach((r, i) => {
+        const next = i + 1 < runners.length ? `run${i + 1}` : 'npx'
         L.push(`:run${i}`)
-        if (r.electronRunAsNode) L.push('set "ELECTRON_RUN_AS_NODE=1"')
-        L.push(`"${r.node}" "%AUTODEV_CLI_JS%" %*`, 'exit /b %errorlevel%')
+        if (r.electronRunAsNode) {
+          // The app binary is the runtime the app ships. Use it whenever the file
+          // is there — do not re-check it against the system Node floor.
+          L.push('set "ELECTRON_RUN_AS_NODE=1"')
+          L.push(`"${r.node}" "%AUTODEV_CLI_JS%" %*`, 'exit /b %errorlevel%')
+        } else {
+          L.push(`"${r.node}" -e "${floor.win}"`)
+          L.push(`if errorlevel 1 goto ${next}`)
+          L.push(`"${r.node}" "%AUTODEV_CLI_JS%" %*`, 'exit /b %errorlevel%')
+        }
       })
     }
-    L.push(':npx', `call npx -y "${spec}" %*`, 'exit /b %errorlevel%')
+    L.push(':npx', `node -e "${floor.win}"`, 'if errorlevel 1 goto oldnode', `call npx -y "${spec}" %*`, 'exit /b %errorlevel%', ':oldnode', `echo ${CLI_NODE_TOO_OLD}`, 'exit /b 1')
     return L.join('\r\n') + '\r\n'
   }
   const q = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`
-  const L: string[] = ['#!/bin/sh', '# AutoDev CLI launcher (written by the AutoDev app)']
+  const L: string[] = [
+    '#!/bin/sh',
+    '# AutoDev CLI launcher (written by the AutoDev app)',
+    'node_ok() {',
+    `  "$1" -e '${floor.unix}' >/dev/null 2>&1`,
+    '}'
+  ]
   if (cliJs && runners.length) {
     L.push(`CLI=${q(cliJs)}`, 'if [ -f "$CLI" ]; then')
     for (const r of runners) {
-      const env = r.electronRunAsNode ? 'ELECTRON_RUN_AS_NODE=1 ' : ''
-      L.push(`  if [ -x ${q(r.node)} ]; then exec env ${env}NODE_NO_WARNINGS=1 ${q(r.node)} "$CLI" "$@"; fi`)
+      if (r.electronRunAsNode) {
+        L.push(`  if [ -x ${q(r.node)} ]; then exec env ELECTRON_RUN_AS_NODE=1 NODE_NO_WARNINGS=1 ${q(r.node)} "$CLI" "$@"; fi`)
+      } else {
+        L.push(`  if [ -x ${q(r.node)} ] && node_ok ${q(r.node)}; then exec env NODE_NO_WARNINGS=1 ${q(r.node)} "$CLI" "$@"; fi`)
+      }
     }
     L.push('fi')
   }
-  L.push(`exec npx -y ${q(spec)} "$@"`)
+  L.push(`if node_ok node; then exec npx -y ${q(spec)} "$@"; fi`)
+  L.push(`echo ${q(CLI_NODE_TOO_OLD)} >&2`, 'exit 1')
   return L.join('\n') + '\n'
 }
 
@@ -114,6 +157,24 @@ export function cmpVersion(a: string, b: string): number {
     if (d) return d
   }
   return 0
+}
+
+/** True when `node -v` / `node --version` output is Node >= {@link MIN_CLI_NODE}. */
+export function nodeMeetsCliMinimum(version: string): boolean {
+  const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(version).trim())
+  if (!m) return false
+  return cmpVersion(`${m[1]}.${m[2]}.${m[3] ?? '0'}`, MIN_CLI_NODE) >= 0
+}
+
+/**
+ * Which binary runs the CLI. A system Node that already passed the floor wins.
+ * Otherwise the app's own Node, when that path exists. Otherwise a message —
+ * never an older system Node, which would crash the CLI with ERR_REQUIRE_ESM.
+ */
+export function chooseCliNode(o: { systemNode: string | null; electronPath?: string | null; electronExists?: boolean }): { cmd: string; electron: boolean } | { error: string } {
+  if (o.systemNode) return { cmd: o.systemNode, electron: false }
+  if (o.electronPath && o.electronExists) return { cmd: o.electronPath, electron: true }
+  return { error: CLI_NODE_TOO_OLD }
 }
 
 /** Does `version` (`v22.1.0`) satisfy a simple engines range (`>=18`, `^20 || >=22`, `>=18 <25`)?
@@ -217,11 +278,15 @@ function nodeVersion(bin: string, timeoutMs = 5000): Promise<string | null> {
   })
 }
 
-/** The first system node that meets `engines` (`node --version`), or null. */
+/**
+ * The first system node that meets `engines` AND {@link MIN_CLI_NODE}
+ * (`node --version`), or null. An engines range of `>=18` must not select
+ * Node 22.11 — that Node still crashes the CLI with ERR_REQUIRE_ESM.
+ */
 export async function findEnginesNode(engines: string | undefined, candidates: string[]): Promise<string | null> {
   for (const c of candidates) {
     const v = await nodeVersion(c)
-    if (v && /^v?\d+\.\d+\.\d+/.test(v) && satisfiesEngines(v, engines)) return c
+    if (v && nodeMeetsCliMinimum(v) && satisfiesEngines(v, engines)) return c
   }
   return null
 }

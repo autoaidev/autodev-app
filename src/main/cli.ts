@@ -1,7 +1,7 @@
 import { existsSync } from 'fs'
 import { join, dirname } from 'path'
 import { app } from 'electron'
-import { refreshCliShim } from './cliShim'
+import { chooseCliNode, nodeMeetsCliMinimum, refreshCliShim } from './cliShim'
 
 /**
  * Locate the `autodev` CLI entry (bin/autodev.js). Resolution order:
@@ -91,16 +91,31 @@ function nodeCandidates(): string[] {
   return [process.env['AUTODEV_NODE'], '/usr/bin/node', '/usr/local/bin/node', 'node'].filter((c): c is string => !!c)
 }
 
-/** Parse `node -v` output (e.g. "v22.22.2") → true when it is Node ≥ 22. */
+/**
+ * Parse `node -v` output (e.g. "v22.22.2") → true when it is Node ≥ 22.12.
+ * The name is historical: Node 22.0–22.11 is not enough. The CLI require()s an
+ * ESM-only domutils, and that only works from 22.12 (unflagged require(esm)).
+ */
 export function isNode22Plus(version: string): boolean {
-  const major = parseInt(String(version).trim().replace(/^v/, '').split('.')[0], 10)
-  return Number.isFinite(major) && major >= 22
+  return nodeMeetsCliMinimum(version)
+}
+
+/** Same check as {@link isNode22Plus}, named for the real floor. */
+export const isSupportedCliNode = isNode22Plus
+
+export interface CliNodeRunner {
+  cmd: string
+  baseEnv: NodeJS.ProcessEnv
+  /** Set when the CLI must not be started. Show this; do not spawn. */
+  error?: string
 }
 
 /**
- * Locate a SYSTEM Node ≥ 22 binary. Prefer a real system node so the CLI runs in
- * its native environment; fall back to Electron's bundled node (process.execPath +
- * ELECTRON_RUN_AS_NODE — Node 24, has `node:sqlite`) if none is found.
+ * Locate a SYSTEM Node ≥ 22.12 binary. Prefer a real system node so the CLI runs
+ * in its native environment; fall back to Electron's bundled node (process.execPath +
+ * ELECTRON_RUN_AS_NODE — Node 24, has `node:sqlite`) when that file exists. If the
+ * only Node on the machine is older and Electron's runtime is missing, `nodeRunner`
+ * returns a clear error instead of starting a CLI that would die with ERR_REQUIRE_ESM.
  *
  * ASYNC + cached: probing runs `node -v` per candidate (~11 ms each when run
  * synchronously, on the main thread). index.ts warms this after the window has
@@ -119,7 +134,7 @@ export function findSystemNodeAsync(): Promise<string | null> {
         })
         // A sync probe may have resolved it meanwhile — never contradict it.
         if (_systemNode !== undefined) return _systemNode
-        if (v && isNode22Plus(v)) { _systemNode = c; return c }
+        if (v && isSupportedCliNode(v)) { _systemNode = c; return c }
       }
       if (_systemNode === undefined) _systemNode = null
       return _systemNode
@@ -138,21 +153,27 @@ function findSystemNode(): string | null {
   for (const c of nodeCandidates()) {
     try {
       const v = execFileSync(c, ['-v'], { encoding: 'utf8', windowsHide: true })
-      if (isNode22Plus(v)) { _systemNode = c; return c }
+      if (isSupportedCliNode(v)) { _systemNode = c; return c }
     } catch { /* not present */ }
   }
   _systemNode = null
   return null
 }
 
-/** Node executable + env to run the `autodev` CLI with. */
-export function nodeRunner(): { cmd: string; baseEnv: NodeJS.ProcessEnv } {
+/** Node executable + env to run the `autodev` CLI with. `error` means do not spawn. */
+export function nodeRunner(): CliNodeRunner {
   const sys = findSystemNode()
-  if (sys) {
-    return { cmd: sys, baseEnv: { ...process.env, NODE_NO_WARNINGS: '1' } }
+  const electronPath = process.execPath
+  const choice = chooseCliNode({
+    systemNode: sys,
+    electronPath,
+    electronExists: !!electronPath && existsSync(electronPath)
+  })
+  if ('error' in choice) return { cmd: '', baseEnv: { ...process.env }, error: choice.error }
+  if (choice.electron) {
+    return { cmd: choice.cmd, baseEnv: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } }
   }
-  // Fallback: Electron's bundled node.
-  return { cmd: process.execPath, baseEnv: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } }
+  return { cmd: choice.cmd, baseEnv: { ...process.env, NODE_NO_WARNINGS: '1' } }
 }
 
 /**

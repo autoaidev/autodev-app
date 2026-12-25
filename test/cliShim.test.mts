@@ -9,7 +9,8 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { testDir } from './_bundle.mts'
 import {
-  cliShimText, ensureStableCli, pruneStableClis, satisfiesEngines, shimRunners, isEphemeralPath, refreshCliShim, cmpVersion
+  cliShimText, ensureStableCli, pruneStableClis, satisfiesEngines, shimRunners, isEphemeralPath, refreshCliShim, cmpVersion,
+  nodeMeetsCliMinimum, chooseCliNode, findEnginesNode, CLI_NODE_TOO_OLD, MIN_CLI_NODE
 } from '../src/main/cliShim.ts'
 
 const MOUNT = '/tmp/.mount_AutoDeXy12/resources/autodev-cli/bin/autodev.js'
@@ -35,7 +36,11 @@ test('shim text: versioned stable path, no AppImage mount, pinned npx fallback',
   assert.ok(sh.includes(`exec env ELECTRON_RUN_AS_NODE=1 NODE_NO_WARNINGS=1 '/home/u/Apps/AutoDev.AppImage' "$CLI" "$@"`))
   assert.ok(sh.indexOf('/usr/bin/node') < sh.indexOf('AutoDev.AppImage'), 'system node first')
   assert.ok(!sh.includes('.mount_'))
-  assert.ok(sh.trimEnd().endsWith(`exec npx -y 'autodev-cli@>=1.10.5' "$@"`))
+  assert.ok(sh.includes(`exec npx -y 'autodev-cli@>=1.10.5' "$@"`))
+  // npx is not unconditional: an older Node on PATH must not start the CLI.
+  assert.ok(sh.includes('if node_ok node; then exec npx'))
+  assert.ok(sh.includes(CLI_NODE_TOO_OLD))
+  assert.ok(sh.trimEnd().endsWith('exit 1'))
   // A CLI inside a mount is never referenced: the shim is the pinned npx alone.
   const only = cliShimText({ cliJs: MOUNT, minVersion: '1.10.5', win: false, runners: [{ node: '/usr/bin/node', electronRunAsNode: false }] })
   assert.ok(!only.includes('.mount_') && only.includes(`'autodev-cli@>=1.10.5'`))
@@ -120,6 +125,56 @@ test('refresh: writes a runnable shim at the stable copy (real node), no mount p
     fs.rmSync(src, { recursive: true, force: true })
     assert.equal(execFileSync(r.shim, [], { encoding: 'utf8' }).trim(), '1.10.5')
   }
+})
+
+test('node floor is 22.12: 22.11 is too old, 22.12 and newer (including Electron’s 24) pass', () => {
+  assert.equal(MIN_CLI_NODE, '22.12.0')
+  assert.ok(nodeMeetsCliMinimum('v22.12.0'))
+  assert.ok(nodeMeetsCliMinimum('v22.12.1'))
+  assert.ok(nodeMeetsCliMinimum('22.12'))
+  assert.ok(nodeMeetsCliMinimum('v23.0.0'))
+  assert.ok(nodeMeetsCliMinimum('v24.11.1'))
+  assert.ok(!nodeMeetsCliMinimum('v22.11.9'))
+  assert.ok(!nodeMeetsCliMinimum('v22.0.0'))
+  assert.ok(!nodeMeetsCliMinimum('v22.11'))
+  assert.ok(!nodeMeetsCliMinimum('v20.19.0'))
+  assert.ok(!nodeMeetsCliMinimum('v18.20.4'))
+  assert.ok(!nodeMeetsCliMinimum('garbage'))
+  assert.ok(!nodeMeetsCliMinimum(''))
+})
+
+test('an older system node is not selected even when engines say >=18; Electron is the fallback; otherwise a clear message', async () => {
+  const base = testDir('clinode-')
+  const writeNode = (version: string): string => {
+    const dir = path.join(base, version.replace(/\W/g, ''))
+    fs.mkdirSync(dir, { recursive: true })
+    const bin = path.join(dir, 'node')
+    fs.writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "--version" ] || [ "$1" = "-v" ]; then echo ${version}; exit 0; fi\necho ERR_REQUIRE_ESM >&2\nexit 1\n`)
+    fs.chmodSync(bin, 0o755)
+    return bin
+  }
+  const old = writeNode('v22.11.0')
+  const ok = writeNode('v22.12.0')
+  assert.equal(await findEnginesNode('>=18', [old, ok]), ok)
+  assert.equal(await findEnginesNode('>=22', [old]), null, '22.11 meets >=22 and still must not run the CLI')
+  assert.equal(await findEnginesNode(undefined, [old]), null)
+  assert.equal(await findEnginesNode('>=18', [ok]), ok)
+
+  const app = path.join(base, 'AutoDev')
+  fs.writeFileSync(app, '')
+  assert.deepEqual(chooseCliNode({ systemNode: ok, electronPath: app, electronExists: true }), { cmd: ok, electron: false })
+  assert.deepEqual(chooseCliNode({ systemNode: null, electronPath: app, electronExists: true }), { cmd: app, electron: true })
+  const missing = chooseCliNode({ systemNode: null, electronPath: path.join(base, 'gone'), electronExists: false })
+  assert.ok('error' in missing)
+  assert.match(missing.error, /22\.12/)
+  assert.equal(missing.error, CLI_NODE_TOO_OLD)
+  assert.ok(!missing.error.includes('ERR_REQUIRE_ESM'), 'the message is for a person, not a stack trace')
+
+  // No qualified runner → the shim says why and does not exec the CLI.
+  const sh = cliShimText({ cliJs: '/opt/autodev-cli/bin/autodev.js', minVersion: '1.10.23', win: false, runners: [] })
+  assert.ok(sh.includes(CLI_NODE_TOO_OLD))
+  assert.ok(!sh.includes('exec env'))
+  assert.ok(sh.includes('if node_ok node; then exec npx'))
 })
 
 import { installTempCleanup } from './tmp.mts'

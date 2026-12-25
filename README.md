@@ -118,9 +118,12 @@ Standard Electron three-layer split (electron-vite + React):
    `extraResources`)
 3. a sibling `autodev-cli` repo (dev / monorepo layout), searching a few parents up
 
-The CLI is run with a **system Node ≥ 22** when one is found, else with Electron's own
+The CLI is run with a **system Node ≥ 22.12** when one is found, else with Electron's own
 Node (24, which also has the `node:sqlite` that opencode/grok session features need).
-Override the Node binary with `AUTODEV_NODE`.
+Node 22.0–22.11 is not enough: the CLI `require()`s an ESM-only dependency and crashes
+with `ERR_REQUIRE_ESM` on anything older than 22.12. If the only system Node is older
+and the app's own Node runtime is not on disk, the app says so instead of starting the CLI.
+Override the Node binary with `AUTODEV_NODE` (it still has to be 22.12 or newer).
 
 ---
 
@@ -129,7 +132,7 @@ Override the Node binary with `AUTODEV_NODE`.
 | Variable | Used by | Effect |
 |----------|---------|--------|
 | `AUTODEV_CLI_JS` | app | Absolute path to `autodev-cli/bin/autodev.js`; overrides all other resolution (handy in dev when the CLI isn't a sibling). |
-| `AUTODEV_NODE` | app | Path to the Node ≥ 22 binary used to run the CLI. |
+| `AUTODEV_NODE` | app | Path to the Node ≥ 22.12 binary used to run the CLI. |
 | `AUTODEV_APP_DOWNLOAD_BASE` | launcher (`npm/`) | Base URL to fetch the release artifact from (self-hosted office). The pinned sha256 still applies. |
 | `AUTODEV_DOWNLOAD_DIR` | `publish.mjs` | Where `publish:app` stages artifacts (defaults to `../pixel-office/public/download`). |
 
@@ -206,8 +209,9 @@ stays in the loop for the irreversible steps. (`--skip-build` reuses the existin
   tray and keeps running loops alive; the app only truly quits when no agents are
   running or you choose Quit from the tray/in-app. You'll get OS notifications when an
   agent needs auth, crashes, stalls, is rate-limited, or finishes.
-- **No system Node needed.** Without a Node ≥ 22 on PATH (or `AUTODEV_NODE`) the CLI
-  runs on Electron's own Node 24. See *CLI resolution* above.
+- **No system Node needed.** Without a Node ≥ 22.12 on PATH (or `AUTODEV_NODE`) the CLI
+  runs on Electron's own Node 24. An older system Node is skipped so the CLI never
+  crashes with `ERR_REQUIRE_ESM`. See *CLI resolution* above.
 - **The MCP setup check.** Office connections in your own folders run
   `npx -y autodev-cli@latest mcp-operate <folder> --no-worker`. If npx's own copy of
   autodev-cli is a partial install (an interrupted first start), npx silently runs

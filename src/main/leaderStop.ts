@@ -31,7 +31,8 @@ export function reapGrokLeader(root: string, opts?: { detached?: boolean }): voi
     if (!r) return
     const cliJs = resolveCliJs()
     if (!cliJs) return
-    const { cmd, baseEnv } = nodeRunner()
+    const { cmd, baseEnv, error: nodeError } = nodeRunner()
+    if (nodeError || !cmd) return
     const detached = opts?.detached !== false
     const child = spawn(cmd, [cliJs, 'leader-stop', r], {
       env: baseEnv,

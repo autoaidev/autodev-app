@@ -48,7 +48,8 @@ const PREVIEW_TASK = 'Preview the remote run plan (no task yet).'
 function cliRunner(): { cmd: string; cliJs: string; env: NodeJS.ProcessEnv } {
   const cliJs = resolveCliJs()
   if (!cliJs) throw new Error('The AutoDev CLI was not found (it ships with the app — reinstall, or set AUTODEV_CLI_JS).')
-  const { cmd, baseEnv } = nodeRunner()
+  const { cmd, baseEnv, error: nodeError } = nodeRunner()
+  if (nodeError || !cmd) throw new Error(nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.')
   const env = remoteCliEnv(baseEnv, {
     electronNode: cmd === process.execPath,
     path: augmentPath((baseEnv as Record<string, string | undefined>).PATH ?? process.env.PATH)
