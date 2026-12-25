@@ -357,8 +357,12 @@ function CharacterCardView({
         // main agent stands out at a glance; selection still wins the border.
         background: agent.isLeader ? 'linear-gradient(var(--leader-wash), var(--leader-wash)), var(--grad-card)' : 'var(--grad-card)',
         border: `1px solid ${selected && connected ? 'var(--bd-panel-sel)' : agent.isLeader ? 'var(--leader-bd)' : 'var(--bd-card)'}`,
+        // The provider bar is drawn by .ad-cc::before (office.css) from this hue: a
+        // straight bar. As an inset shadow it bent round the card's rounded corners
+        // and read as a coloured bracket.
+        ['--cc-accent' as string]: accent.fg,
+        position: 'relative',
         boxShadow: [
-          `inset 3px 0 0 ${accent.fg}`,
           selected && connected ? 'inset 0 0 0 1px var(--accent)' : '',
           'var(--depth-card)'
         ]

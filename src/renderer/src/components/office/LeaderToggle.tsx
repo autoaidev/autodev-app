@@ -81,7 +81,7 @@ export function LeaderToggle({
             borderRadius: 'var(--r-pill)',
             background: checked ? 'var(--accent)' : 'var(--bg-input)',
             border: `1px solid ${checked ? 'var(--accent)' : 'var(--bd-1)'}`,
-            transition: 'background .12s ease'
+            transition: 'background var(--dur) var(--ease)'
           }}
         >
           <span
@@ -93,7 +93,7 @@ export function LeaderToggle({
               height: 14,
               borderRadius: '50%',
               background: checked ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-              transition: 'left .12s ease'
+              transition: 'left var(--dur) var(--ease)'
             }}
           />
         </span>

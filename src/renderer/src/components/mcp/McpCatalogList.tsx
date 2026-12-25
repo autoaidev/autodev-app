@@ -74,10 +74,10 @@ function Row({
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span style={{ fontSize: 'var(--fs-body)', fontWeight: 600, color: 'var(--tx-1)' }}>{name}</span>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--tx-4)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-chip)', padding: '0 4px' }}>{transport}</span>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--tx-4)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-chip)', padding: '0 4px' }}>{transport}</span>
           {experimental && <Pill variant="amber" radius="chip" mono>EXPERIMENTAL</Pill>}
           {present && (
-            <span style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', color: enabled ? 'var(--st-running)' : 'var(--tx-dim)' }}>
+            <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: enabled ? 'var(--st-running)' : 'var(--tx-dim)' }}>
               {enabled ? 'enabled' : 'disabled'}
             </span>
           )}
@@ -137,7 +137,7 @@ export function McpCatalogList({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {groups.map((g) => (
         <div key={g.kind}>
-          <div style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: '.09em', textTransform: 'uppercase', color: 'var(--tx-4)', margin: '2px 0 6px' }}>{g.label}</div>
+          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.09em', textTransform: 'uppercase', color: 'var(--tx-4)', margin: '2px 0 6px' }}>{g.label}</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {g.servers.map((s) => {
               const st = stateFor(s)
@@ -162,7 +162,7 @@ export function McpCatalogList({
 
       {others.length > 0 && (
         <div>
-          <div style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: '.09em', textTransform: 'uppercase', color: 'var(--tx-4)', margin: '2px 0 6px' }}>Other servers</div>
+          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.09em', textTransform: 'uppercase', color: 'var(--tx-4)', margin: '2px 0 6px' }}>Other servers</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {others.map((e) => {
               const enabled = e.enabled !== false

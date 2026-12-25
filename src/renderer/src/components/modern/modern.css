@@ -67,7 +67,7 @@
   background: transparent;
   color: var(--tx-3);
   cursor: pointer;
-  transition: background .12s ease, color .12s ease;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .md-icon:hover { background: var(--bg-hover); color: var(--tx-hi); }
 .md-icon.is-active { background: var(--bg-selected); color: var(--tx-hi); }
@@ -241,7 +241,7 @@
   font-family: var(--font-sans);
   text-align: left;
   cursor: pointer;
-  transition: background .12s ease;
+  transition: background var(--dur) var(--ease);
 }
 .md-row:hover { background: var(--bg-hover); }
 .md-row:active { background: var(--bg-selected); }
@@ -300,10 +300,10 @@
   background: transparent;
   color: var(--tx-3);
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
-  transition: background .12s ease, color .12s ease;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .md-nav__item:hover { background: var(--bg-hover); color: var(--tx-hi); }
 .md-nav__item.is-active { background: var(--md-row-sel, var(--bg-selected)); color: var(--tx-hi); font-weight: 600; }
@@ -354,7 +354,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: 14px;
 }
 
 /* ── slim page header (AppShell in the Modern skin) ───────────────────────── */
@@ -431,7 +431,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background .12s ease, color .12s ease;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .md-seg__item:hover { color: var(--tx-hi); }
 .md-seg__item.is-on { background: var(--surface-card); color: var(--tx-hi); font-weight: 600; box-shadow: 0 0 0 1px var(--bd-card); }

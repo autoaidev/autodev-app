@@ -193,7 +193,7 @@ const TONE_COLOR = { ok: 'var(--st-running)', warn: 'var(--st-needsyou)', bad: '
 /** Render `code` spans in a hint line (the CLI hints quote commands in backticks). */
 function withCode(text: string): React.ReactNode {
   return text.split('`').map((part, i) =>
-    i % 2 ? <code key={i} style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, padding: '0 3px', borderRadius: 3, background: 'var(--bg-input)', color: 'var(--tx-2)' }}>{part}</code> : part
+    i % 2 ? <code key={i} style={{ fontFamily: 'var(--font-mono)', fontSize: 11, padding: '0 3px', borderRadius: 3, background: 'var(--bg-input)', color: 'var(--tx-2)' }}>{part}</code> : part
   )
 }
 /** Display order of a provider id inside its family (app's PROVIDER_GROUPS order; unknown last). */
@@ -895,7 +895,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
 
       {/* left settings-nav (208) */}
       <nav style={S.nav} aria-label="Settings sections">
-        <div style={S.navLabel}>SETTINGS</div>
+        <div className="ad-dup-title" style={S.navLabel}>SETTINGS</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {NAV.map((n) => {
             const on = active === n.id
@@ -928,7 +928,8 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             disabled={checkingUpd}
             title="Check for a newer version of AutoDev"
           >
-            {checkingUpd ? 'Checking…' : '↻ Check for updates'}
+            {!checkingUpd && <Icon name="restart" size={11} />}
+            {checkingUpd ? 'Checking…' : 'Check for updates'}
           </button>
         </div>
       </nav>
@@ -1030,7 +1031,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 <div style={S.rowLabel}>
                   Enable skill sync from Pixel Office by default
                   {skillSyncSaved && (
-                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                       Saved <Icon name="check" size={9} strokeWidth={2} />
                     </span>
                   )}
@@ -1060,7 +1061,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     cursor: loaded ? 'pointer' : 'default'
                   }}
                 >
-                  <span style={{ fontSize: 11.5, color: skillSync ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                  <span style={{ fontSize: 12, color: skillSync ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
                     {skillSync ? 'On' : 'Off'}
                   </span>
                   <span
@@ -1072,7 +1073,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       borderRadius: 'var(--r-pill)',
                       background: skillSync ? 'var(--accent)' : 'var(--bg-input)',
                       border: `1px solid ${skillSync ? 'var(--accent)' : 'var(--bd-1)'}`,
-                      transition: 'background .12s ease'
+                      transition: 'background var(--dur) var(--ease)'
                     }}
                   >
                     <span
@@ -1084,7 +1085,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         height: 14,
                         borderRadius: '50%',
                         background: skillSync ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                        transition: 'left .12s ease'
+                        transition: 'left var(--dur) var(--ease)'
                       }}
                     />
                   </span>
@@ -1101,7 +1102,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 <div style={S.rowLabel}>
                   Enable MCP sync from Pixel Office by default
                   {mcpSyncSaved && (
-                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                       Saved <Icon name="check" size={9} strokeWidth={2} />
                     </span>
                   )}
@@ -1130,7 +1131,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     cursor: loaded ? 'pointer' : 'default'
                   }}
                 >
-                  <span style={{ fontSize: 11.5, color: mcpSync ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                  <span style={{ fontSize: 12, color: mcpSync ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
                     {mcpSync ? 'On' : 'Off'}
                   </span>
                   <span
@@ -1142,7 +1143,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       borderRadius: 'var(--r-pill)',
                       background: mcpSync ? 'var(--accent)' : 'var(--bg-input)',
                       border: `1px solid ${mcpSync ? 'var(--accent)' : 'var(--bd-1)'}`,
-                      transition: 'background .12s ease'
+                      transition: 'background var(--dur) var(--ease)'
                     }}
                   >
                     <span
@@ -1154,7 +1155,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         height: 14,
                         borderRadius: '50%',
                         background: mcpSync ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                        transition: 'left .12s ease'
+                        transition: 'left var(--dur) var(--ease)'
                       }}
                     />
                   </span>
@@ -1170,7 +1171,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 <div style={S.rowLabel}>
                   Desktop notifications
                   {desktopNotifSaved && (
-                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                    <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                       Saved <Icon name="check" size={9} strokeWidth={2} />
                     </span>
                   )}
@@ -1199,7 +1200,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     cursor: loaded ? 'pointer' : 'default'
                   }}
                 >
-                  <span style={{ fontSize: 11.5, color: desktopNotif ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                  <span style={{ fontSize: 12, color: desktopNotif ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
                     {desktopNotif ? 'On' : 'Off'}
                   </span>
                   <span
@@ -1211,7 +1212,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       borderRadius: 'var(--r-pill)',
                       background: desktopNotif ? 'var(--accent)' : 'var(--bg-input)',
                       border: `1px solid ${desktopNotif ? 'var(--accent)' : 'var(--bd-1)'}`,
-                      transition: 'background .12s ease'
+                      transition: 'background var(--dur) var(--ease)'
                     }}
                   >
                     <span
@@ -1223,7 +1224,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         height: 14,
                         borderRadius: '50%',
                         background: desktopNotif ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                        transition: 'left .12s ease'
+                        transition: 'left var(--dur) var(--ease)'
                       }}
                     />
                   </span>
@@ -1241,7 +1242,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   <div style={S.rowLabel}>
                     Windows: &ldquo;Open as AutoDev agent&rdquo; right-click menu
                     {shellIntegSaved && (
-                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                         Saved <Icon name="check" size={9} strokeWidth={2} />
                       </span>
                     )}
@@ -1274,7 +1275,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       cursor: shellIntegAvail && !shellIntegBusy ? 'pointer' : 'default'
                     }}
                   >
-                    <span style={{ fontSize: 11.5, color: shellInteg ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                    <span style={{ fontSize: 12, color: shellInteg ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
                       {shellInteg ? 'On' : 'Off'}
                     </span>
                     <span
@@ -1286,7 +1287,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         borderRadius: 'var(--r-pill)',
                         background: shellInteg ? 'var(--accent)' : 'var(--bg-input)',
                         border: `1px solid ${shellInteg ? 'var(--accent)' : 'var(--bd-1)'}`,
-                        transition: 'background .12s ease'
+                        transition: 'background var(--dur) var(--ease)'
                       }}
                     >
                       <span
@@ -1298,7 +1299,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                           height: 14,
                           borderRadius: '50%',
                           background: shellInteg ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                          transition: 'left .12s ease'
+                          transition: 'left var(--dur) var(--ease)'
                         }}
                       />
                     </span>
@@ -1319,7 +1320,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   <div style={S.rowLabel}>
                     Cozempic
                     {cozempicSaved && (
-                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                         Saved <Icon name="check" size={9} strokeWidth={2} />
                       </span>
                     )}
@@ -1346,7 +1347,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       cursor: loaded ? 'pointer' : 'default'
                     }}
                   >
-                    <span style={{ fontSize: 11.5, color: cozempic ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                    <span style={{ fontSize: 12, color: cozempic ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
                       {cozempic ? 'On' : 'Off'}
                     </span>
                     <span
@@ -1358,7 +1359,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         borderRadius: 'var(--r-pill)',
                         background: cozempic ? 'var(--accent)' : 'var(--bg-input)',
                         border: `1px solid ${cozempic ? 'var(--accent)' : 'var(--bd-1)'}`,
-                        transition: 'background .12s ease'
+                        transition: 'background var(--dur) var(--ease)'
                       }}
                     >
                       <span
@@ -1370,7 +1371,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                           height: 14,
                           borderRadius: '50%',
                           background: cozempic ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                          transition: 'left .12s ease'
+                          transition: 'left var(--dur) var(--ease)'
                         }}
                       />
                     </span>
@@ -1386,7 +1387,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   <div style={S.rowLabel}>
                     Always-open sessions
                     {alwaysOpenSaved && (
-                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                         Saved <Icon name="check" size={9} strokeWidth={2} />
                       </span>
                     )}
@@ -1413,7 +1414,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       cursor: loaded ? 'pointer' : 'default'
                     }}
                   >
-                    <span style={{ fontSize: 11.5, color: alwaysOpen ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                    <span style={{ fontSize: 12, color: alwaysOpen ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
                       {alwaysOpen ? 'On' : 'Off'}
                     </span>
                     <span
@@ -1425,7 +1426,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         borderRadius: 'var(--r-pill)',
                         background: alwaysOpen ? 'var(--accent)' : 'var(--bg-input)',
                         border: `1px solid ${alwaysOpen ? 'var(--accent)' : 'var(--bd-1)'}`,
-                        transition: 'background .12s ease'
+                        transition: 'background var(--dur) var(--ease)'
                       }}
                     >
                       <span
@@ -1437,7 +1438,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                           height: 14,
                           borderRadius: '50%',
                           background: alwaysOpen ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                          transition: 'left .12s ease'
+                          transition: 'left var(--dur) var(--ease)'
                         }}
                       />
                     </span>
@@ -1458,7 +1459,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   <div style={S.rowLabel}>
                     Reset session every N turns
                     {resetSaved && (
-                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                      <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                         Saved <Icon name="check" size={9} strokeWidth={2} />
                       </span>
                     )}
@@ -1500,7 +1501,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                     }}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 9, background: 'transparent', border: 'none', padding: 0, cursor: loaded ? 'pointer' : 'default' }}
                   >
-                    <span style={{ fontSize: 11.5, color: resetTurns > 0 ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
+                    <span style={{ fontSize: 12, color: resetTurns > 0 ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>
                       {resetTurns > 0 ? 'On' : 'Off'}
                     </span>
                     <span
@@ -1512,7 +1513,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         borderRadius: 'var(--r-pill)',
                         background: resetTurns > 0 ? 'var(--accent)' : 'var(--bg-input)',
                         border: `1px solid ${resetTurns > 0 ? 'var(--accent)' : 'var(--bd-1)'}`,
-                        transition: 'background .12s ease'
+                        transition: 'background var(--dur) var(--ease)'
                       }}
                     >
                       <span
@@ -1524,7 +1525,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                           height: 14,
                           borderRadius: '50%',
                           background: resetTurns > 0 ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-                          transition: 'left .12s ease'
+                          transition: 'left var(--dur) var(--ease)'
                         }}
                       />
                     </span>
@@ -1664,7 +1665,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
               const otherVendors = DEFAULT_MODEL_VENDORS.filter((v) => v.key !== fam)
               const otherSet = otherVendors.filter((v) => (defaultModels[v.key] ?? '').trim()).length
               const savedChip = (
-                <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                   Saved <Icon name="check" size={9} strokeWidth={2} />
                 </span>
               )
@@ -1713,7 +1714,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       {/* Status AT the control: installed / signed in / how to fix. */}
                       <div
                         role="status"
-                        style={{ marginTop: 6, display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 10.5, lineHeight: 1.45, color: defaultProvider ? TONE_COLOR[st.tone] : 'var(--tx-4)' }}
+                        style={{ marginTop: 6, display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11, lineHeight: 1.45, color: defaultProvider ? TONE_COLOR[st.tone] : 'var(--tx-4)' }}
                       >
                         {runners === null ? (
                           <span>Checking which runners are installed…</span>
@@ -1726,13 +1727,13 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                           <span>Nothing set — each flow keeps its built-in Claude runner.</span>
                         )}
                       </div>
-                      {runnersNote && <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--st-needsyou)', lineHeight: 1.45 }}>{runnersNote}</div>}
+                      {runnersNote && <div style={{ marginTop: 4, fontSize: 11, color: 'var(--st-needsyou)', lineHeight: 1.45 }}>{runnersNote}</div>}
                       {runnerErr?.at === 'runner' && <div role="alert" style={{ marginTop: 4, fontSize: 11, color: 'var(--st-error)', lineHeight: 1.45 }}>{runnerErr.text}</div>}
                       <button
                         type="button"
                         onClick={() => void loadRunners()}
                         disabled={runnersChecking}
-                        style={{ marginTop: 5, padding: 0, background: 'none', border: 'none', color: 'var(--accent)', fontSize: 10.5, cursor: runnersChecking ? 'default' : 'pointer', opacity: runnersChecking ? 0.6 : 1 }}
+                        style={{ marginTop: 5, padding: 0, background: 'none', border: 'none', color: 'var(--accent)', fontSize: 11, cursor: runnersChecking ? 'default' : 'pointer', opacity: runnersChecking ? 0.6 : 1 }}
                       >
                         {runnersChecking ? 'Checking…' : 'Re-check installed runners'}
                       </button>
@@ -1769,9 +1770,9 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                       type="button"
                       aria-expanded={otherModelsOpen}
                       onClick={() => setOtherModelsOpen((o) => !o)}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: 0, background: 'none', border: 'none', color: 'var(--tx-3)', fontSize: 11.5, cursor: 'pointer' }}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: 0, background: 'none', border: 'none', color: 'var(--tx-3)', fontSize: 12, cursor: 'pointer' }}
                     >
-                      <span style={{ display: 'inline-flex', transform: otherModelsOpen ? 'rotate(0deg)' : 'rotate(-90deg)', transition: 'transform 120ms' }}>
+                      <span style={{ display: 'inline-flex', transform: otherModelsOpen ? 'rotate(0deg)' : 'rotate(-90deg)', transition: 'transform var(--dur) var(--ease)' }}>
                         <Icon name="chevron" size={12} />
                       </span>
                       Default models for other runners{otherSet ? ` (${otherSet} set)` : ''}
@@ -1962,7 +1963,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             innerRef={setRef('mcp')}
             title={
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                MCP
+                MCP servers
                 <InfoTip label="MCP" showHeading width={270}>
                   Model Context Protocol — the standard that lets an agent talk to external
                   tools/servers (a shared office, a memory store, the filesystem). Each server
@@ -1970,7 +1971,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 </InfoTip>
               </span>
             }
-            subtitle="Editable default MCP servers that seed new agents, and a live connectivity check for any agent. MCP is configured per agent (.mcp.json); defaults here are a create-time seed applied through the CLI."
+            subtitle="Extra tools your agents can use, such as a browser or a memory. Every new agent starts with the servers listed here. To change the servers of one agent, open that agent and use Setup → MCP."
           >
             {/* Locked, always-on core built-ins — the CLI seeds + enables these 4 in
                 every agent regardless of the editable list, so the UI reflects that
@@ -1988,7 +1989,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   <div style={S.mcpCardHead}>
                     <span style={S.mcpName} title={b.id}>{b.label}</span>
                     <span style={S.transportBadge}>stdio</span>
-                    <Pill variant="neutral" style={{ fontSize: 9 }}>Built-in · always on</Pill>
+                    <Pill variant="neutral" style={{ fontSize: 10 }}>Built-in · always on</Pill>
                     <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
                       <Button
                         variant="ghost"
@@ -2041,9 +2042,9 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                         <span style={S.mcpName} title={m.name}>{m.label || m.name}</span>
                         <span style={S.transportBadge}>{remote ? 'remote' : 'stdio'}</span>
                         {m.kind && m.kind !== 'custom' && (
-                          <Pill variant="neutral" style={{ fontSize: 9 }}>{m.kind}</Pill>
+                          <Pill variant="neutral" style={{ fontSize: 10 }}>{m.kind}</Pill>
                         )}
-                        <span style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', color: enabled ? 'var(--st-running)' : 'var(--tx-dim)' }}>
+                        <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: enabled ? 'var(--st-running)' : 'var(--tx-dim)' }}>
                           {enabled ? 'enabled' : 'disabled'}
                         </span>
                         <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
@@ -2161,7 +2162,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                   {agents.map((a) => (
                     <div key={a.path} style={{ ...S.pathRow, cursor: 'default' }}>
                       <Icon name="folder" size={12} />
-                      <TailPath path={a.path} style={{ fontSize: 10.5, flex: 1 }} />
+                      <TailPath path={a.path} style={{ fontSize: 11, flex: 1 }} />
                       <IconButton
                         label={`Open this folder in your file manager — ${a.path}`}
                         icon="external"
@@ -2188,15 +2189,15 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
             <SettingRow label="Application" desc="AutoDev desktop">
               <span style={{ ...S.mutedValue, fontFamily: 'var(--font-mono)' }}>autodev-app</span>
             </SettingRow>
-            <SettingRow label="Version" desc="Installed app build.">
+            <SettingRow label="Version">
               <span style={{ ...S.mutedValue, fontFamily: 'var(--font-mono)' }}>
                 {appVer ? `v${appVer}` : 'checking…'}
               </span>
             </SettingRow>
-            <SettingRow label="Author" desc="Maintainer.">
-              <span style={S.mutedValue}>{AUTHOR}</span>
+            <SettingRow label="Author">
+              <span style={{ ...S.mutedValue, textAlign: 'right', overflowWrap: 'anywhere' }}>{AUTHOR}</span>
             </SettingRow>
-            <SettingRow label="License" desc="Distribution terms.">
+            <SettingRow label="License">
               <span style={{ ...S.mutedValue, fontFamily: 'var(--font-mono)' }}>{LICENSE}</span>
             </SettingRow>
             <SettingRow
@@ -2207,8 +2208,8 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
                 {cli == null ? 'checking…' : cli.found ? 'ready' : 'not installed'}
               </span>
             </SettingRow>
-            <SettingRow label="Links" desc="Home, docs and downloads — opens in your browser." last>
-              <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <SettingRow label="Links" desc="Home, docs and downloads. They open in your browser." last wide>
+              <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                 {(
                   [
                     ['Homepage', LINKS.homepage],
@@ -2326,7 +2327,7 @@ function Section(props: {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <h2 style={S.sectionTitle}>{props.title}</h2>
         {props.tag && (
-          <Pill variant="neutral" style={{ fontSize: 9.5, letterSpacing: '.04em', textTransform: 'uppercase' }}>
+          <Pill variant="neutral" style={{ fontSize: 10, letterSpacing: '.04em', textTransform: 'uppercase' }}>
             {props.tag}
           </Pill>
         )}
@@ -2370,7 +2371,7 @@ function LogsRow(): JSX.Element {
         {info?.dir && (
           <div style={{ ...S.pathRow, cursor: 'default', marginTop: 8 }}>
             <Icon name="folder" size={12} />
-            <TailPath path={info.dir} style={{ fontSize: 10.5, flex: 1 }} />
+            <TailPath path={info.dir} style={{ fontSize: 11, flex: 1 }} />
           </div>
         )}
       </div>
@@ -2388,6 +2389,8 @@ function SettingRow(props: {
   label: React.ReactNode
   desc?: string
   last?: boolean
+  /** The control sets its own width (a row of buttons) instead of the 210px column. */
+  wide?: boolean
   children: React.ReactNode
 }): JSX.Element {
   return (
@@ -2404,7 +2407,7 @@ function SettingRow(props: {
         <div style={S.rowLabel}>{props.label}</div>
         {props.desc && <div style={S.rowDesc}>{props.desc}</div>}
       </div>
-      <div style={{ width: 210, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
+      <div style={{ width: props.wide ? 'auto' : 210, flexShrink: 0, display: 'flex', justifyContent: 'flex-end' }}>
         {props.children}
       </div>
     </div>
@@ -2449,7 +2452,7 @@ function ProviderTelemetryRows({ initial }: { initial: TelemetryFlags | null }):
               <div style={{ ...S.rowLabel, fontWeight: 500 }}>
                 {label}
                 {note?.key === key && !note.error && (
-                  <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--st-running)' }} role="status">
+                  <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: 'var(--st-running)' }} role="status">
                     Saved <Icon name="check" size={9} strokeWidth={2} />
                   </span>
                 )}
@@ -2466,9 +2469,9 @@ function ProviderTelemetryRows({ initial }: { initial: TelemetryFlags | null }):
               onClick={() => void toggle(key, !on)}
               style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 9, background: 'transparent', border: 'none', padding: 0, cursor: initial ? 'pointer' : 'default' }}
             >
-              <span style={{ fontSize: 11.5, color: on ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>{on ? 'On' : 'Off'}</span>
-              <span aria-hidden style={{ position: 'relative', width: 34, height: 18, borderRadius: 'var(--r-pill)', background: on ? 'var(--accent)' : 'var(--bg-input)', border: `1px solid ${on ? 'var(--accent)' : 'var(--bd-1)'}`, transition: 'background .12s ease' }}>
-                <span style={{ position: 'absolute', top: 1, left: on ? 17 : 1, width: 14, height: 14, borderRadius: '50%', background: on ? 'var(--tx-onaccent)' : 'var(--tx-4)', transition: 'left .12s ease' }} />
+              <span style={{ fontSize: 12, color: on ? 'var(--st-running)' : 'var(--tx-4)', fontWeight: 600 }}>{on ? 'On' : 'Off'}</span>
+              <span aria-hidden style={{ position: 'relative', width: 34, height: 18, borderRadius: 'var(--r-pill)', background: on ? 'var(--accent)' : 'var(--bg-input)', border: `1px solid ${on ? 'var(--accent)' : 'var(--bd-1)'}`, transition: 'background var(--dur) var(--ease)' }}>
+                <span style={{ position: 'absolute', top: 1, left: on ? 17 : 1, width: 14, height: 14, borderRadius: '50%', background: on ? 'var(--tx-onaccent)' : 'var(--tx-4)', transition: 'left var(--dur) var(--ease)' }} />
               </span>
             </button>
           </div>
@@ -2592,7 +2595,7 @@ function WsResultView({ r, onDismiss }: { r: WsResult; onDismiss: () => void }):
   const color = r.tone === 'ok' ? 'var(--st-good-ink)' : r.tone === 'partial' ? 'var(--st-warn-ink)' : 'var(--st-error-bright)'
   const bg = r.tone === 'ok' ? 'var(--st-good-tint)' : r.tone === 'partial' ? 'var(--st-warn-tint)' : 'var(--st-error-wash)'
   return (
-    <div role={r.tone === 'ok' ? 'status' : 'alert'} style={{ marginTop: 10, padding: '9px 11px', borderRadius: 7, background: bg, border: `1px solid ${color}`, fontSize: 11.5, lineHeight: 1.5, color: 'var(--tx-1)' }}>
+    <div role={r.tone === 'ok' ? 'status' : 'alert'} style={{ marginTop: 10, padding: '9px 11px', borderRadius: 7, background: bg, border: `1px solid ${color}`, fontSize: 12, lineHeight: 1.5, color: 'var(--tx-1)' }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
         <span style={{ color, flex: 'none', marginTop: 2 }}><Icon name={r.tone === 'ok' ? 'check' : 'warn'} size={12} /></span>
         <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -2684,7 +2687,7 @@ function WsChoice(props: {
       <span style={{ flex: 1, minWidth: 0 }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', fontSize: 12, fontWeight: 600, color: 'var(--tx-1)' }}>
           {props.title}
-          {props.badge && <Pill variant="green" style={{ fontSize: 9.5 }}>{props.badge}</Pill>}
+          {props.badge && <Pill variant="green" style={{ fontSize: 10 }}>{props.badge}</Pill>}
         </span>
         <span style={{ display: 'block', ...S.rowDesc }}>{props.children}</span>
       </span>
@@ -2871,13 +2874,13 @@ function WorkspaceFolderRow(): JSX.Element {
         padding: 'var(--pad-set-row) 0', borderBottom: '1px solid var(--bd-2)',
         // brief highlight when another screen sent the user here
         boxShadow: flash ? '0 0 0 2px var(--accent)' : 'none', borderRadius: flash ? 6 : 0,
-        transition: 'box-shadow .3s ease'
+        transition: 'box-shadow .3s var(--ease)'
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span style={S.rowLabel}>Workspace folder</span>
-        {info?.isDefault && <Pill variant="neutral" style={{ fontSize: 9.5 }}>Default</Pill>}
-        {info && !info.isDefault && <Pill variant="accent" style={{ fontSize: 9.5 }}>Custom</Pill>}
+        {info?.isDefault && <Pill variant="neutral" style={{ fontSize: 10 }}>Default</Pill>}
+        {info && !info.isDefault && <Pill variant="accent" style={{ fontSize: 10 }}>Custom</Pill>}
       </div>
       <div style={S.rowDesc}>
         Where your office agents’ folders are created — their code, packages and files.
@@ -2895,7 +2898,7 @@ function WorkspaceFolderRow(): JSX.Element {
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
               <Icon name="folder" size={13} color="var(--tx-dim)" />
-              <TailPath path={info.root} style={{ fontSize: 11.5, color: 'var(--tx-1)', flex: 1 }} />
+              <TailPath path={info.root} style={{ fontSize: 12, color: 'var(--tx-1)', flex: 1 }} />
               <button type="button" className="sv2-link" onClick={() => void window.api.openPath(info.root)} title={`Open ${info.root}`} style={{ ...S.linkBtn, padding: '2px 7px', flex: 'none' }}>
                 Open <Icon name="external" size={9} />
               </button>
@@ -2918,7 +2921,7 @@ function WorkspaceFolderRow(): JSX.Element {
                 onClick={() => void begin(info.defaultRoot, 'reset')}
                 disabled={busy}
                 title={`Go back to ${info.defaultRoot}`}
-                style={{ padding: 0, background: 'transparent', border: 'none', color: 'var(--accent)', fontSize: 11.5, fontWeight: 600, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1 }}
+                style={{ padding: 0, background: 'transparent', border: 'none', color: 'var(--accent)', fontSize: 12, fontWeight: 600, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.5 : 1 }}
               >
                 {checking === 'reset' ? 'Checking…' : 'Reset to default'}
               </button>
@@ -2928,7 +2931,7 @@ function WorkspaceFolderRow(): JSX.Element {
             <div style={{ ...S.usageMuted, marginTop: 6 }}>Pick an empty folder (or create a new one), ideally on a drive with plenty of free space.</div>
           )}
           {pickMsg && (
-            <div role={pickMsg.tone === 'error' ? 'alert' : 'status'} style={{ marginTop: 8, fontSize: 11.5, lineHeight: 1.5, color: pickMsg.tone === 'error' ? 'var(--st-error-bright)' : 'var(--tx-3)' }}>
+            <div role={pickMsg.tone === 'error' ? 'alert' : 'status'} style={{ marginTop: 8, fontSize: 12, lineHeight: 1.5, color: pickMsg.tone === 'error' ? 'var(--st-error-bright)' : 'var(--tx-3)' }}>
               {pickMsg.tone === 'error' && <Icon name="warn" size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />}
               {pickMsg.text}
               {pickMsg.hint && <div style={{ color: 'var(--tx-3)', marginTop: 2 }}>{pickMsg.hint}</div>}
@@ -2941,19 +2944,19 @@ function WorkspaceFolderRow(): JSX.Element {
       {/* confirm panel — the new folder, its free space, and what happens to existing agents */}
       {cand && c && (
         <div style={{ marginTop: 12, padding: '13px 14px', background: 'var(--bg-panel)', border: '1px solid var(--bd-accent)', borderRadius: 9 }}>
-          <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--tx-hi)' }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--tx-hi)' }}>
             {consolidate ? 'Bring older offices into this folder' : toDefault ? 'Go back to the default folder' : 'Switch to this folder'}
           </div>
           <div style={{ marginTop: 9, display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
             <Icon name="folder" size={13} color="var(--accent)" />
-            <TailPath path={c.path} style={{ fontSize: 11.5, color: 'var(--tx-1)', flex: '0 1 auto' }} />
-            {c.willCreate && <Pill variant="neutral" style={{ fontSize: 9.5, flex: 'none' }}>will be created</Pill>}
+            <TailPath path={c.path} style={{ fontSize: 12, color: 'var(--tx-1)', flex: '0 1 auto' }} />
+            {c.willCreate && <Pill variant="neutral" style={{ fontSize: 10, flex: 'none' }}>will be created</Pill>}
           </div>
           <DriveSpace space={c.space} />
 
           {showChoice && (
             <div style={{ marginTop: 14 }}>
-              <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--tx-2)', marginBottom: 7 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--tx-2)', marginBottom: 7 }}>
                 You have {plural(movable.length, 'office')} with agent folders elsewhere. What should happen to {movable.length === 1 ? 'it' : 'them'}?
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -2979,7 +2982,7 @@ function WorkspaceFolderRow(): JSX.Element {
 
           {effMode === 'move' && movable.length > 0 && (
             <div style={{ marginTop: 10, fontSize: 11, color: 'var(--tx-3)', lineHeight: 1.5 }}>
-              <div style={{ fontSize: 11.5, color: 'var(--tx-2)' }}>
+              <div style={{ fontSize: 12, color: 'var(--tx-2)' }}>
                 <strong style={{ fontWeight: 700 }}>{c.movableBytes != null ? `About ${formatBytes(c.movableBytes)} to move` : 'Size to move unknown'}</strong>
                 {formatSpace(c.space) ? <span style={{ color: 'var(--tx-3)' }}> · {formatBytes(c.space?.free)} free there</span> : null}
               </div>
@@ -2988,7 +2991,7 @@ function WorkspaceFolderRow(): JSX.Element {
                 {movable.map((o) => (o.bytes != null ? `${o.slug} (about ${formatBytes(o.bytes)})` : o.slug)).join(', ')}
               </div>
               {noRoom && (
-                <div role="alert" style={{ display: 'flex', alignItems: 'flex-start', gap: 5, marginTop: 6, padding: '7px 9px', borderRadius: 6, background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', color: 'var(--st-error-bright)', fontSize: 11.5 }}>
+                <div role="alert" style={{ display: 'flex', alignItems: 'flex-start', gap: 5, marginTop: 6, padding: '7px 9px', borderRadius: 6, background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', color: 'var(--st-error-bright)', fontSize: 12 }}>
                   <Icon name="warn" size={11} style={{ marginTop: 2 }} />
                   <span>
                     Not enough free space on that drive to move {movable.length === 1 ? 'this office' : 'these offices'}.
@@ -3020,14 +3023,14 @@ function WorkspaceFolderRow(): JSX.Element {
                 {prog.frac == null ? (
                   <span className="ad-indet" style={{ position: 'absolute', top: 0, bottom: 0, width: '30%', background: 'var(--accent)', borderRadius: 3 }} />
                 ) : (
-                  <span style={{ display: 'block', height: '100%', width: `${Math.max(2, prog.frac * 100)}%`, background: 'var(--accent)', borderRadius: 3, transition: 'width .3s ease' }} />
+                  <span style={{ display: 'block', height: '100%', width: `${Math.max(2, prog.frac * 100)}%`, background: 'var(--accent)', borderRadius: 3, transition: 'width .3s var(--ease)' }} />
                 )}
               </div>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 6 }}>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: 'var(--tx-2)', overflowWrap: 'anywhere' }}>{prog.text}</span>
-                {prog.step && <span style={{ flex: 'none', fontSize: 10.5, fontWeight: 600, color: 'var(--tx-4)', fontFeatureSettings: 'var(--fvn-tabular)' }}>{prog.step}</span>}
+                <span style={{ flex: 1, minWidth: 0, fontSize: 12, color: 'var(--tx-2)', overflowWrap: 'anywhere' }}>{prog.text}</span>
+                {prog.step && <span style={{ flex: 'none', fontSize: 11, fontWeight: 600, color: 'var(--tx-4)', fontFeatureSettings: 'var(--fvn-tabular)' }}>{prog.step}</span>}
               </div>
-              {prog.sub && <div style={{ marginTop: 2, fontSize: 10.5, color: 'var(--tx-5)', overflowWrap: 'anywhere' }}>{prog.sub}</div>}
+              {prog.sub && <div style={{ marginTop: 2, fontSize: 11, color: 'var(--tx-5)', overflowWrap: 'anywhere' }}>{prog.sub}</div>}
             </div>
           )}
 
@@ -3064,7 +3067,7 @@ function WorkspaceFolderRow(): JSX.Element {
             return (
               <div key={r} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: 3 }}>
                 <Icon name="folder" size={11} color="var(--tx-dim)" />
-                <TailPath path={r} style={{ fontSize: 10.5, flex: '0 1 auto' }} />
+                <TailPath path={r} style={{ fontSize: 11, flex: '0 1 auto' }} />
                 {n > 0 && <span style={{ flex: 'none', color: 'var(--tx-5)' }}>· {plural(n, 'office')}</span>}
               </div>
             )
@@ -3126,17 +3129,23 @@ const S: Record<string, React.CSSProperties> = {
   navFooter: {
     marginTop: 'auto',
     paddingTop: 14,
-    fontFamily: 'var(--font-mono)',
-    fontSize: 9.5,
+    // Readable, not a watermark: this is where the user looks for "which version am I on".
+    fontFamily: 'var(--font-sans)',
+    fontSize: 11,
     lineHeight: 1.6,
-    color: 'var(--tx-ghost)',
+    color: 'var(--tx-dim)',
     padding: '14px 8px 0'
   },
   updateBtn: {
     marginTop: 8,
-    padding: '5px 9px',
-    fontFamily: 'inherit',
-    fontSize: 11,
+    padding: '6px 8px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    fontFamily: 'var(--font-sans)',
+    fontSize: 12,
+    fontWeight: 600,
     color: 'var(--tx-2)',
     background: 'var(--bg-input)',
     border: '1px solid var(--bd-field)',
@@ -3160,11 +3169,11 @@ const S: Record<string, React.CSSProperties> = {
   },
   sectionSub: {
     margin: '4px 0 8px',
-    fontSize: 11.5,
+    fontSize: 12,
     color: 'var(--tx-5)',
     lineHeight: 1.5
   },
-  rowLabel: { fontSize: 12.5, fontWeight: 600, color: 'var(--tx-1)' },
+  rowLabel: { fontSize: 13, fontWeight: 600, color: 'var(--tx-1)' },
   rowDesc: { fontSize: 11, color: 'var(--tx-5)', marginTop: 3, lineHeight: 1.45 },
   input: {
     width: '100%',
@@ -3174,7 +3183,7 @@ const S: Record<string, React.CSSProperties> = {
     border: '1px solid var(--bd-1)',
     borderRadius: 6,
     color: 'var(--tx-1)',
-    fontSize: 11.5,
+    fontSize: 12,
     outline: 'none'
   },
   select: {
@@ -3185,7 +3194,7 @@ const S: Record<string, React.CSSProperties> = {
     border: '1px solid var(--bd-1)',
     borderRadius: 6,
     color: 'var(--tx-1)',
-    fontSize: 11.5,
+    fontSize: 12,
     fontFamily: 'var(--font-sans)',
     appearance: 'none',
     WebkitAppearance: 'none',
@@ -3213,13 +3222,13 @@ const S: Record<string, React.CSSProperties> = {
     justifyContent: 'space-between',
     marginBottom: 14
   },
-  cardTitle: { fontSize: 12.5, fontWeight: 700, color: 'var(--tx-hi)' },
+  cardTitle: { fontSize: 13, fontWeight: 700, color: 'var(--tx-hi)' },
   connMeta: {
     display: 'flex',
     alignItems: 'center',
     gap: 6,
     fontFamily: 'var(--font-mono)',
-    fontSize: 10.5,
+    fontSize: 11,
     letterSpacing: '.02em'
   },
   fieldLabel: {
@@ -3231,7 +3240,7 @@ const S: Record<string, React.CSSProperties> = {
     marginBottom: 6
   },
   helpText: {
-    fontSize: 10.5,
+    fontSize: 11,
     color: 'var(--tx-5)',
     lineHeight: 1.5,
     marginTop: 12,
@@ -3239,10 +3248,10 @@ const S: Record<string, React.CSSProperties> = {
     paddingTop: 10
   },
   errText: { color: 'var(--st-error-bright)', fontSize: 11, marginTop: 8 },
-  mutedValue: { fontSize: 11.5, color: 'var(--tx-4)' },
+  mutedValue: { fontSize: 12, color: 'var(--tx-4)' },
   authCmd: {
     fontFamily: 'var(--font-mono)',
-    fontSize: 10.5,
+    fontSize: 11,
     color: 'var(--tx-3)',
     background: 'var(--bg-input)',
     border: '1px solid var(--bd-field)',
@@ -3251,7 +3260,7 @@ const S: Record<string, React.CSSProperties> = {
     whiteSpace: 'nowrap'
   },
   emptyNote: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: 'var(--tx-4)',
     lineHeight: 1.55,
     padding: '14px 16px',
@@ -3330,10 +3339,10 @@ const S: Record<string, React.CSSProperties> = {
     background: 'var(--st-track-bg)',
     overflow: 'hidden'
   },
-  barFill: { height: '100%', borderRadius: 3, transition: 'width .3s ease' },
+  barFill: { height: '100%', borderRadius: 3, transition: 'width .3s var(--ease)' },
   barReset: {
     marginTop: 3,
-    fontSize: 9.5,
+    fontSize: 10,
     fontFamily: 'var(--font-mono)',
     color: 'var(--tx-gutter)'
   },
@@ -3348,7 +3357,7 @@ const S: Record<string, React.CSSProperties> = {
   mcpName: { fontSize: 12, fontWeight: 700, color: 'var(--tx-1)' },
   transportBadge: {
     fontFamily: 'var(--font-mono)',
-    fontSize: 9.5,
+    fontSize: 10,
     letterSpacing: '.04em',
     color: 'var(--tx-4)',
     background: 'var(--bg-chip-idle)',
@@ -3359,17 +3368,17 @@ const S: Record<string, React.CSSProperties> = {
   mcpDetail: {
     display: 'block',
     fontFamily: 'var(--font-mono)',
-    fontSize: 10.5,
+    fontSize: 11,
     color: 'var(--tx-dim)',
     wordBreak: 'break-all'
   },
-  mcpHint: { fontSize: 10.5, color: 'var(--tx-5)', lineHeight: 1.45, marginTop: 4 },
+  mcpHint: { fontSize: 11, color: 'var(--tx-5)', lineHeight: 1.45, marginTop: 4 },
   mcpSummary: {
     display: 'flex',
     alignItems: 'center',
     gap: 6,
     fontFamily: 'var(--font-mono)',
-    fontSize: 10.5,
+    fontSize: 11,
     letterSpacing: '.04em'
   },
   mcpSummaryDot: { color: 'var(--tx-gutter)' },
@@ -3390,7 +3399,7 @@ const S: Record<string, React.CSSProperties> = {
   },
   pathText: {
     fontFamily: 'var(--font-mono)',
-    fontSize: 10.5,
+    fontSize: 11,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap'

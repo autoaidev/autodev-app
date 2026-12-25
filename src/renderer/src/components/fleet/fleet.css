@@ -4,7 +4,7 @@
  */
 
 .fleet-row {
-  transition: background 0.1s ease;
+  transition: background var(--dur) var(--ease);
 }
 /* De-flatten: a REAL (visible, not a whisper) zebra so a long roster reads as
    scannable bands — even rows on the chrome rung, odd rows on the recessed
@@ -52,7 +52,7 @@
   font-family: var(--font-sans);
   color: var(--accent);
   font-weight: 600;
-  transition: color 0.1s ease;
+  transition: color var(--dur) var(--ease);
 }
 .fleet-linkbtn:hover {
   color: var(--tx-hi);
@@ -69,7 +69,7 @@
   border: 1px solid var(--bd-track);
   color: var(--tx-dim);
   cursor: pointer;
-  transition: background 0.1s ease, color 0.1s ease;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .fleet-morebtn:hover {
   background: var(--bg-input);
@@ -86,3 +86,7 @@
 @media (max-width: 1180px) {
   .fleet-model-default { display: none; }
 }
+
+/* Classic light: the accent blue is 4.45:1 on a zebra row, just under AA for this
+   12px link ("Add task", "Sign in"). The accent ink is the same blue, one step deeper. */
+:root[data-theme='light']:not([data-skin='modern']) .fleet-linkbtn { color: var(--accent-ink); }

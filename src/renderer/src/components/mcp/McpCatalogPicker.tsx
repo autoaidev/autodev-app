@@ -66,7 +66,7 @@ const fieldInput: React.CSSProperties = {
 }
 const miniLabel: React.CSSProperties = {
   display: 'block',
-  fontSize: 9.5,
+  fontSize: 10,
   fontWeight: 700,
   letterSpacing: '.08em',
   textTransform: 'uppercase',
@@ -161,7 +161,7 @@ function McpCatalogMenu({
       <>
         {groups.map((g) => (
           <div key={g.kind} style={{ marginBottom: 4 }}>
-            <div style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: '.09em', textTransform: 'uppercase', color: 'var(--tx-4)', padding: '6px 8px 3px' }}>
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.09em', textTransform: 'uppercase', color: 'var(--tx-4)', padding: '6px 8px 3px' }}>
               {g.label}
             </div>
             {g.servers.map((s) => {
@@ -190,11 +190,11 @@ function McpCatalogMenu({
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontSize: 'var(--fs-body)', fontWeight: 600 }}>{s.name}</span>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--tx-4)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-chip)', padding: '0 4px' }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--tx-4)', border: '1px solid var(--bd-1)', borderRadius: 'var(--r-chip)', padding: '0 4px' }}>
                       {transportBadge(s)}
                     </span>
                     {s.experimental && <Pill variant="amber" radius="chip" mono>EXPERIMENTAL</Pill>}
-                    {added && <span style={{ marginLeft: 'auto', fontSize: 9.5, color: 'var(--st-running)' }}>added</span>}
+                    {added && <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--st-running)' }}>added</span>}
                   </div>
                   {s.description && (
                     <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', marginTop: 2, lineHeight: 1.4 }}>{s.description}</div>

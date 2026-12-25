@@ -1,3 +1,4 @@
+import { SecretInput } from '@renderer/ui/SecretInput'
 import React from 'react'
 import { Button, Icon, InfoTip, Pill } from '@renderer/ui'
 import type { McpCatalogServer, McpListEntry } from '@renderer/lib/mcp'
@@ -284,7 +285,7 @@ export function SyntheticMemSection({
             <label
               style={{
                 display: 'block',
-                fontSize: 9.5,
+                fontSize: 10,
                 fontWeight: 700,
                 letterSpacing: '.08em',
                 textTransform: 'uppercase',
@@ -294,8 +295,7 @@ export function SyntheticMemSection({
             >
               Agent key (agt_…)
             </label>
-            <input
-              type="password"
+            <SecretInput
               value={key}
               onChange={(e) => setKey(e.target.value)}
               placeholder="agt_…"

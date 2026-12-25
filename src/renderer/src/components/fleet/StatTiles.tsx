@@ -106,7 +106,9 @@ export function NeedsYouTile({ agents, actionFor }: NeedsYouTileProps): React.JS
         // Dominant but capped — grows twice as fast as the two info tiles rather
         // than swallowing the whole band. needs-you is the ONE tile allowed to
         // shout: the loud amber wash (louder than the .05 state washes elsewhere).
-        flex: 2,
+        // A basis, so in a narrow pane this tile takes its own row (the band wraps)
+        // rather than being squeezed until its "Sign in" link is cut off.
+        flex: '2 1 320px',
         minWidth: 0,
         border: `1px solid var(--st-needsyou-bd)`,
         background: 'var(--st-needsyou-loud)'

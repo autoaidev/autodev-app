@@ -40,7 +40,7 @@ export function FleetStatusBar({
         // selected it recedes to the plain chrome status bar.
         background: hasSel ? 'var(--accent-tint)' : 'var(--bg-topbar)',
         borderTop: `1px solid ${hasSel ? 'var(--bd-accent)' : 'var(--bd-nav)'}`,
-        transition: 'background .12s ease'
+        transition: 'background var(--dur) var(--ease)'
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'wrap' }}>
@@ -80,7 +80,7 @@ export function FleetStatusBar({
                   fontSize: 'var(--fs-desc)',
                   fontWeight: 600,
                   color: danger ? 'var(--st-error)' : 'var(--accent-ink)',
-                  transition: 'background .12s ease'
+                  transition: 'background var(--dur) var(--ease)'
                 }}
                 onMouseEnter={(e) =>
                   (e.currentTarget.style.background = danger

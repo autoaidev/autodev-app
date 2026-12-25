@@ -118,6 +118,7 @@ export function FleetHeader({
           summary band costs one line, not three (ADD 1). */}
       <div style={{ minWidth: 0, display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
         <h1
+          className="ad-dup-title"
           style={{
             margin: 0,
             fontFamily: 'var(--font-sans)',

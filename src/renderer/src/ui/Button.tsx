@@ -65,7 +65,7 @@ export function Button({
     cursor: isDisabled ? 'not-allowed' : 'pointer',
     opacity: isDisabled && !primaryDisabled ? 0.5 : 1,
     whiteSpace: 'nowrap',
-    transition: 'background .12s ease, border-color .12s ease, opacity .12s ease'
+    transition: 'background var(--dur) var(--ease), border-color var(--dur) var(--ease), opacity var(--dur) var(--ease)'
   }
 
   let skin: React.CSSProperties

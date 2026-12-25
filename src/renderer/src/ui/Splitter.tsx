@@ -113,7 +113,7 @@ export function Splitter({ direction, getSize, onResize, sign = 1, defaultSize, 
             ? { top: 0, bottom: 0, left: 2, width: 2 }
             : { left: 0, right: 0, top: 2, height: 2 }),
           background: lit ? 'var(--accent)' : 'transparent',
-          transition: 'background .12s'
+          transition: 'background var(--dur) var(--ease)'
         }}
       />
     </div>

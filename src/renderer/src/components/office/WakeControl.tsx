@@ -75,7 +75,7 @@ function Switch({ on, busy, disabled, onChange }: { on: boolean; busy: boolean; 
       style={{ display: 'inline-flex', alignItems: 'center', gap: 9, minHeight: 24, padding: 0, background: 'transparent', border: 'none', textAlign: 'left', cursor: disabled ? 'default' : 'pointer', opacity: disabled || busy ? 0.6 : 1, fontFamily: 'var(--font-sans)' }}
     >
       <span aria-hidden style={{ position: 'relative', flex: 'none', width: 34, height: 18, borderRadius: 'var(--r-pill)', background: on ? 'var(--accent)' : 'var(--bg-input)', border: `1px solid ${on ? 'var(--accent)' : 'var(--bd-1)'}` }}>
-        <span style={{ position: 'absolute', top: 1, left: on ? 17 : 1, width: 14, height: 14, borderRadius: '50%', background: on ? 'var(--tx-onaccent)' : 'var(--tx-4)', transition: 'left .12s ease' }} />
+        <span style={{ position: 'absolute', top: 1, left: on ? 17 : 1, width: 14, height: 14, borderRadius: '50%', background: on ? 'var(--tx-onaccent)' : 'var(--tx-4)', transition: 'left var(--dur) var(--ease)' }} />
       </span>
       <span style={{ fontSize: 'var(--fs-meta)', fontWeight: 600, color: 'var(--tx-2)' }}>{W.toggle}</span>
     </button>

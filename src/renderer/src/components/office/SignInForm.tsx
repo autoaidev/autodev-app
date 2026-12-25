@@ -1,3 +1,4 @@
+import { SecretInput } from '@renderer/ui/SecretInput'
 import React from 'react'
 import { Button, InfoTip } from '@renderer/ui'
 import { isWindowActive, subscribeWindowActive } from '@renderer/services/windowFocus'
@@ -564,10 +565,10 @@ export function SignInForm({
             </label>
             <label style={{ display: 'block' }}>
               <span style={fieldLabel}>PASSWORD</span>
-              <input
+              {/* SecretInput: the password never becomes a value="…" attribute in the DOM. */}
+              <SecretInput
                 ref={passwordRef}
                 className="signin-input"
-                type="password"
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => {

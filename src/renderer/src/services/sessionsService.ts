@@ -260,6 +260,8 @@ interface TranscriptCore {
   messages: SessionMsg[]
   streaming: boolean
   loading: boolean
+  /** The last open threw before it had the messages (shown instead of "empty"). */
+  failed?: boolean
   workspace: { exists: boolean } | null
 }
 
@@ -346,7 +348,7 @@ async function openIn(ch: Channel, s: SessionMeta): Promise<void> {
   // Already open and loaded in another channel: start from what it holds. A second
   // backlog read would move main's shared tail offset under the first reader.
   const twin = file ? allChannels().find((c) => c !== ch && c.selFile === file && !c.store.get().loading) : undefined
-  ch.store.set({ current: s, messages: twin ? twin.store.get().messages : [], streaming: !!s.live, loading: !twin, workspace: null })
+  ch.store.set({ current: s, messages: twin ? twin.store.get().messages : [], streaming: !!s.live, loading: !twin, failed: false, workspace: null })
   try {
     await setTail(ch, file)
     if (!twin) {
@@ -357,7 +359,7 @@ async function openIn(ch: Channel, s: SessionMeta): Promise<void> {
     if (file && seq === ch.openSeq) await window.api.sessionOpen(file)
   } catch (e) {
     console.error('[sessionsService.openSession]', e)
-    if (seq === ch.openSeq) ch.store.set({ loading: false })
+    if (seq === ch.openSeq) ch.store.set({ loading: false, failed: ch.store.get().messages.length === 0 })
   }
   if (ch !== main) return // only the Sessions tab's composer asks this
   try {
@@ -658,6 +660,8 @@ export interface SessionTranscript {
   streaming: boolean
   /** True while the backlog is being fetched. */
   loading: boolean
+  /** True when the open failed before any message was read. */
+  failed: boolean
   /** Whether the open session's cwd is a writable AutoDev workspace, or null while probing. */
   workspace: { exists: boolean } | null
 }
@@ -704,6 +708,7 @@ export function useSessionTranscript(sessionRef: SessionMeta | null, channel?: s
     messages: snap.messages,
     streaming: snap.streaming,
     loading: snap.loading,
+    failed: !!snap.failed,
     workspace: snap.workspace
   }
 }
