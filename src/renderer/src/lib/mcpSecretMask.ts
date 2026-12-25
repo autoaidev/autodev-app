@@ -25,12 +25,31 @@ export const MCP_SECRET_MASK = '••••••••'
 
 const SECRET_FIELDS = new Set(['headers', 'env'])
 
+/** Token shapes that are secrets wherever they appear (agent keys, PATs, provider keys). */
+const TOKEN_RE = /(?:pat_|agt_|sk-|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abposr]-)[A-Za-z0-9._-]{6,}/
+/** An `args` flag whose NEXT element is a secret (`--key agt_…`, the office entry's shape). */
+const SECRET_FLAG_RE = /^--?(?:key|token|api[-_]?key|secret|password|auth(?:orization)?|bearer)$/i
+/** `--key=agt_…` in one element: mask only what follows `=`. */
+const SECRET_FLAG_EQ_RE = /^(--?(?:key|token|api[-_]?key|secret|password|auth(?:orization)?|bearer)=)(.+)$/i
+
+/**
+ * Mask secrets in free text such as a command line (`node cli.js mcp-operate --key agt_…`).
+ * Used for the Connectivity tab's detail line, which shows the stdio command.
+ */
+export function maskSecretText(text: string): string {
+  if (!text) return text
+  return text
+    .replace(/Bearer\s+\S+/gi, 'Bearer ' + MCP_SECRET_MASK)
+    .replace(/(--?(?:key|token|api[-_]?key|secret|password|auth(?:orization)?|bearer)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi, (_a, flag: string) => flag + MCP_SECRET_MASK)
+    .replace(new RegExp(TOKEN_RE.source, 'g'), MCP_SECRET_MASK)
+}
+
 /** Header/env entries that carry a credential. Names and values are matched, not every header. */
 function isSecretValue(key: string, value: string): boolean {
   if (!value) return false
   if (/(?:authorization|api[-_]?key|token|secret|password|credential|(?:^|[-_])key$)/i.test(key)) return true
   if (/^Bearer\s+\S+/i.test(value)) return true
-  if (/(?:pat_|agt_|sk-)[A-Za-z0-9._-]{6,}/.test(value)) return true
+  if (TOKEN_RE.test(value)) return true
   return false
 }
 
@@ -53,7 +72,7 @@ function fallbackMask(text: string): string {
   // name is a credential, so a broken document cannot put a memory key on screen.
   const tokened = text
     .replace(/Bearer\s+\S+/gi, MCP_SECRET_MASK)
-    .replace(/(?:pat_|agt_|sk-)[A-Za-z0-9._-]{6,}/g, MCP_SECRET_MASK)
+    .replace(new RegExp(TOKEN_RE.source, 'g'), MCP_SECRET_MASK)
   return tokened.replace(/("(?:\\.|[^"\\])*")(\s*:\s*)("(?:\\.|[^"\\])*")/g, (all, keyTok: string, sep: string, valTok: string) => {
     const key = unquoteJson(keyTok)
     const val = unquoteJson(valTok)
@@ -89,6 +108,26 @@ function secretSpans(root: Node): { start: number; end: number }[] {
     for (const field of server.children ?? []) {
       if (field.type !== 'property') continue
       const name = propName(field)
+      if (name === 'args') {
+        const arr = propValue(field)
+        if (!arr || arr.type !== 'array') continue
+        let prev: string | null = null
+        for (const el of arr.children ?? []) {
+          const v = el.type === 'string' && typeof el.value === 'string' ? el.value : null
+          if (v != null && el.length >= 2) {
+            const eq = SECRET_FLAG_EQ_RE.exec(v)
+            if (eq) {
+              // Only the part after `=`. Recompute from the raw token so escapes stay valid.
+              const raw = JSON.stringify(eq[1])
+              spans.push({ start: el.offset + raw.length - 1, end: el.offset + el.length - 1 })
+            } else if ((prev != null && SECRET_FLAG_RE.test(prev)) || TOKEN_RE.test(v)) {
+              spans.push({ start: el.offset + 1, end: el.offset + el.length - 1 })
+            }
+          }
+          prev = v
+        }
+        continue
+      }
       if (!name || !SECRET_FIELDS.has(name)) continue
       const bag = propValue(field)
       if (!bag || bag.type !== 'object') continue
@@ -120,35 +159,6 @@ export function maskMcpJson(text: string): string {
   return bom + out
 }
 
-type SecretMap = Map<string, string>
-
-/**
- * Path key → secret, for `mcpServers.<name>.headers|env.<key>`.
- * `includeMask` also records a value that is exactly the display mask. The mask
- * itself does not look like a bearer or `agt_` token, so a secret that was
- * detected from its value (not its name) would otherwise be saved as bullets
- * the moment any other field in the file changed.
- */
-function secretMap(root: Record<string, unknown>, includeMask = false): SecretMap {
-  const out: SecretMap = new Map()
-  const servers = root.mcpServers
-  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return out
-  for (const [name, server] of Object.entries(servers as Record<string, unknown>)) {
-    if (!server || typeof server !== 'object' || Array.isArray(server)) continue
-    const srec = server as Record<string, unknown>
-    for (const field of SECRET_FIELDS) {
-      const bag = srec[field]
-      if (!bag || typeof bag !== 'object' || Array.isArray(bag)) continue
-      for (const [k, v] of Object.entries(bag as Record<string, unknown>)) {
-        if (typeof v !== 'string') continue
-        if (!isSecretValue(k, v) && !(includeMask && v === MCP_SECRET_MASK)) continue
-        out.set(['mcpServers', name, field, k].join('\0'), v)
-      }
-    }
-  }
-  return out
-}
-
 function parseObject(text: string): Record<string, unknown> | null {
   const { body } = stripBom(text)
   try {
@@ -161,27 +171,68 @@ function parseObject(text: string): Record<string, unknown> | null {
   return v as Record<string, unknown>
 }
 
+type Path = (string | number)[]
+
+/** Every string leaf whose masked form differs from the stored one: path → { masked, real }. */
+function maskedLeaves(orig: unknown, masked: unknown, path: Path, out: Map<string, { path: Path; masked: string; real: string }>): void {
+  if (typeof orig === 'string' && typeof masked === 'string') {
+    if (orig !== masked) out.set(JSON.stringify(path), { path, masked, real: orig })
+    return
+  }
+  if (Array.isArray(orig) && Array.isArray(masked)) {
+    orig.forEach((v, i) => maskedLeaves(v, masked[i], [...path, i], out))
+    return
+  }
+  if (orig && masked && typeof orig === 'object' && typeof masked === 'object') {
+    for (const [k, v] of Object.entries(orig as Record<string, unknown>)) maskedLeaves(v, (masked as Record<string, unknown>)[k], [...path, k], out)
+  }
+}
+
+function stringLeaves(v: unknown, path: Path, out: { path: Path; value: string }[]): void {
+  if (typeof v === 'string') { out.push({ path, value: v }); return }
+  if (Array.isArray(v)) { v.forEach((x, i) => stringLeaves(x, [...path, i], out)); return }
+  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v as Record<string, unknown>)) stringLeaves(x, [...path, k], out)
+}
+
 /**
  * Merge a masked edit back onto the stored file.
- * Unchanged masks keep the stored secret; any other string at that path replaces it.
- * When the edit is exactly the masked original, the original text is returned
- * (formatting, comments, and the real secrets).
+ * A masked value left exactly as shown, at the same path, is the stored secret again.
+ * Any other string replaces it. When the edit is exactly the masked original, the
+ * original text is returned (formatting, comments, and the real secrets).
+ * A mask that no longer matches its path (a renamed server or key, a mask pasted
+ * somewhere new) is left as typed; {@link unmatchedMcpMasks} reports those so a
+ * caller can refuse the save, as Pixel Office does (422).
  */
 export function restoreMcpSecrets(original: string, edited: string): string {
-  if (edited === maskMcpJson(original)) return original
+  return restoreWithReport(original, edited).text
+}
+
+/** Paths in `edited` that still contain the mask after a restore (would save bullets). */
+export function unmatchedMcpMasks(original: string, edited: string): string[] {
+  return restoreWithReport(original, edited).unmatched
+}
+
+function restoreWithReport(original: string, edited: string): { text: string; unmatched: string[] } {
+  if (edited === maskMcpJson(original)) return { text: original, unmatched: [] }
   const { bom, body } = stripBom(edited)
   const orig = parseObject(original)
+  const maskedOrig = parseObject(maskMcpJson(original))
   const next = parseObject(body)
-  if (!orig || !next) return edited
-  const stored = secretMap(orig)
-  const current = secretMap(next, true)
+  if (!orig || !maskedOrig || !next) {
+    return { text: edited, unmatched: edited.includes(MCP_SECRET_MASK) ? ['(unparseable)'] : [] }
+  }
+  const known = new Map<string, { path: Path; masked: string; real: string }>()
+  maskedLeaves(orig, maskedOrig, [], known)
+  const leaves: { path: Path; value: string }[] = []
+  stringLeaves(next, [], leaves)
   // modify() offsets ignore a BOM, so edit the body and put the mark back.
   let text = body
-  for (const [key, value] of current) {
-    if (value !== MCP_SECRET_MASK) continue
-    const prev = stored.get(key)
-    if (typeof prev !== 'string') continue
-    text = applyEdits(text, modify(text, key.split('\0'), prev, {}))
+  const unmatched: string[] = []
+  for (const leaf of leaves) {
+    if (!leaf.value.includes(MCP_SECRET_MASK)) continue
+    const k = known.get(JSON.stringify(leaf.path))
+    if (k && k.masked === leaf.value) text = applyEdits(text, modify(text, leaf.path, k.real, {}))
+    else if (!k || k.real !== leaf.value) unmatched.push(leaf.path.join('.'))
   }
-  return bom + text
+  return { text: bom + text, unmatched }
 }

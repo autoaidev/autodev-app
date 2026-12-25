@@ -1,6 +1,6 @@
 import React from 'react'
 import { JsonCodeBlock } from './JsonCodeBlock'
-import { maskMcpJson, restoreMcpSecrets } from '@renderer/lib/mcpSecretMask'
+import { maskMcpJson, restoreMcpSecrets, unmatchedMcpMasks } from '@renderer/lib/mcpSecretMask'
 
 /**
  * Raw `.mcp.json` view. The textarea and the tinted text both show the masked
@@ -23,6 +23,9 @@ export function McpRawJson({
 }): React.JSX.Element {
   const shown = React.useMemo(() => maskMcpJson(value), [value])
   const emit = React.useCallback((next: string) => {
+    // A mask that lost its path (renamed server/key) would be saved as bullets.
+    // Refuse it, like Pixel Office's 422, instead of writing the mask as the secret.
+    if (unmatchedMcpMasks(value, next).length) return
     onChange(restoreMcpSecrets(value, next))
   }, [onChange, value])
   return (

@@ -1,6 +1,7 @@
 import React from 'react'
 import { Icon, StatusDot, IconButton } from '@renderer/ui'
 import { metaFor, transportLabel, failureHint, type McpServerStatus } from './mcpStatus'
+import { maskSecretText } from '@renderer/lib/mcpSecretMask'
 
 /**
  * ServerRow — one line in the 2g CONNECTIVITY list: state dot + name + transport
@@ -78,9 +79,9 @@ export function ServerRow({ server, onMenu, onInstallCli, onSetPath }: ServerRow
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap'
         }}
-        title={server.detail}
+        title={maskSecretText(server.detail ?? '')}
       >
-        {server.detail}
+        {maskSecretText(server.detail ?? '')}
       </span>
       <span
         style={{
