@@ -275,7 +275,7 @@ export function AdvancedToggle(): React.JSX.Element {
           borderRadius: 'var(--r-pill)',
           background: advanced ? 'var(--accent)' : 'var(--bg-topbar)',
           border: `1px solid ${advanced ? 'var(--accent)' : 'var(--bd-1)'}`,
-          transition: 'background .12s ease'
+          transition: 'background var(--dur) var(--ease)'
         }}
       >
         <span
@@ -287,7 +287,7 @@ export function AdvancedToggle(): React.JSX.Element {
             height: 10,
             borderRadius: '50%',
             background: advanced ? 'var(--tx-onaccent)' : 'var(--tx-4)',
-            transition: 'left .12s ease'
+            transition: 'left var(--dur) var(--ease)'
           }}
         />
       </span>

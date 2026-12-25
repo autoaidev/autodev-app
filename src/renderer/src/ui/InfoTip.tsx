@@ -127,7 +127,7 @@ export function InfoTip({
                 border: 'none',
                 color: open ? 'var(--accent)' : 'var(--tx-dim)',
                 cursor: 'help',
-                transition: 'color .12s ease'
+                transition: 'color var(--dur) var(--ease)'
               }
         }
       >

@@ -36,8 +36,8 @@
   --h-subtab: 42px;
   --h-menu-item: 34px;
   --w-inspector: 320px;
-  --pad-x: 22px;
-  --pad-panel: 20px 22px;
+  --pad-x: 24px;
+  --pad-panel: 20px 24px;
 
   /* Modern-only tokens (read by components/modern/modern.css). */
   --md-side-w: 292px;
@@ -354,7 +354,7 @@
   background: var(--grad-cta);
   color: var(--tx-onaccent);
   cursor: pointer;
-  transition: opacity .12s ease, transform .08s ease;
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 :root[data-skin='modern'] .md-send:hover:not(:disabled) { background: var(--grad-cta-hover); }
 :root[data-skin='modern'] .md-send:active:not(:disabled) { transform: scale(.96); }
@@ -423,3 +423,11 @@
 /* No hover-only affordances: the table's pin star is always there (dim until pinned). */
 :root[data-skin='modern'] .ad-at-pin { opacity: .7; }
 :root[data-skin='modern'] .ad-at-pin[aria-pressed="true"], :root[data-skin='modern'] .ad-at-pin:hover { opacity: 1; }
+
+/* Modern cards are calm: the provider chip on the card already names the provider,
+   so the coloured edge bar is dropped. */
+:root[data-skin='modern'] .ad-cc::before { display: none; }
+
+/* Modern's page header already names the screen ("Sessions", "Settings", "Fleet");
+   the screen's own copy of that word, right under it, said it twice. */
+:root[data-skin='modern'] .ad-dup-title { display: none !important; }

@@ -1,5 +1,6 @@
 import { memoRow } from '@renderer/lib/stableMemo'
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { fleetColumns } from './fleetColumns'
 import { Icon, StatusPill, AgentAvatar, ProviderChip, LeaderBadge } from '@renderer/ui'
 import { ModelSelect } from '@renderer/components/ModelSelect'
 import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
@@ -40,14 +41,16 @@ function rowSpine(a: AgentState): string {
  * dropped in Basic (they're expert columns), so the template is derived from
  * `showModel` + `showElapsed`.
  */
-function gridFor(showCheck: boolean, showModel: boolean, showElapsed: boolean): string {
+function gridFor(showCheck: boolean, showModel: boolean, showElapsed: boolean, showOffice = true): string {
   // [checkbox] · AGENT · OFFICE · STATE · [MODEL] · CURRENT TASK · TASKS · [ELAPSED] · ACTION
   // The bulk-select checkbox is an expert workflow — dropped in Basic (Advanced only).
   const cols = showCheck ? ['14px'] : []
   // AGENT / OFFICE / MODEL give up width down to a floor at the 900px minimum window,
   // so the row actions (Start · Restart · Add task) never run off the right edge.
   // STATE fits the longest sentence-case status pill ("Needs you").
-  cols.push('clamp(140px, 13vw, 180px)', 'clamp(72px, 8vw, 112px)', '104px')
+  cols.push('clamp(140px, 13vw, 180px)')
+  if (showOffice) cols.push('clamp(72px, 8vw, 112px)')
+  cols.push('104px')
   if (showModel) cols.push('clamp(96px, 9.5vw, 132px)')
   // TASKS fits the bar + a four-digit pair ("1011/1011"): at 84px it ran into ELAPSED.
   cols.push('minmax(0,1fr)', '112px')
@@ -298,9 +301,11 @@ function ModelCell({
 
 /* ---------------------------------- header -------------------------------- */
 
-function headCols(showCheck: boolean, showModel: boolean, showElapsed: boolean): string[] {
+function headCols(showCheck: boolean, showModel: boolean, showElapsed: boolean, showOffice = true): string[] {
   const base = showCheck ? [''] : []
-  base.push('AGENT', 'OFFICE', 'STATE')
+  base.push('AGENT')
+  if (showOffice) base.push('OFFICE')
+  base.push('STATE')
   if (showModel) base.push('MODEL')
   base.push('CURRENT TASK', 'TASKS')
   if (showElapsed) base.push('ELAPSED')
@@ -308,13 +313,13 @@ function headCols(showCheck: boolean, showModel: boolean, showElapsed: boolean):
   return base
 }
 
-function HeaderRow({ showCheck, showModel, showElapsed }: { showCheck: boolean; showModel: boolean; showElapsed: boolean }): React.JSX.Element {
+function HeaderRow({ showCheck, showModel, showElapsed, showOffice }: { showCheck: boolean; showModel: boolean; showElapsed: boolean; showOffice: boolean }): React.JSX.Element {
   return (
     <div
       role="row"
       style={{
         display: 'grid',
-        gridTemplateColumns: gridFor(showCheck, showModel, showElapsed),
+        gridTemplateColumns: gridFor(showCheck, showModel, showElapsed, showOffice),
         columnGap: COL_GAP,
         alignItems: 'center',
         padding: '6px 18px',
@@ -327,7 +332,7 @@ function HeaderRow({ showCheck, showModel, showElapsed }: { showCheck: boolean; 
         background: 'var(--surface-stage)'
       }}
     >
-      {headCols(showCheck, showModel, showElapsed).map((h, i) => (
+      {headCols(showCheck, showModel, showElapsed, showOffice).map((h, i) => (
         <span
           key={i}
           role="columnheader"
@@ -364,6 +369,8 @@ export interface FleetRowProps {
   showCheck: boolean
   showModel: boolean
   showElapsed: boolean
+  /** Dropped in a narrow pane so the row actions stay on screen (fleetColumns). */
+  showOffice: boolean
   elapsed: string
   elapsedColor: string
   /** The row's trailing action, flattened so the memo compares kind/label by value
@@ -389,6 +396,7 @@ function FleetRowView({
   showCheck,
   showModel,
   showElapsed,
+  showOffice,
   elapsed,
   elapsedColor,
   actionKind,
@@ -430,7 +438,7 @@ function FleetRowView({
       onClick={onOpen}
       style={{
         display: 'grid',
-        gridTemplateColumns: gridFor(showCheck, showModel, showElapsed),
+        gridTemplateColumns: gridFor(showCheck, showModel, showElapsed, showOffice),
         columnGap: COL_GAP,
         alignItems: 'center',
         padding: ROW_PAD,
@@ -512,7 +520,7 @@ function FleetRowView({
 
       {/* OFFICE — same subfolder/slug derivation as the Agents rail; only "—"
           when there is genuinely no office/folder to show. */}
-      <span
+      {showOffice && <span
         style={{
           fontFamily: 'var(--font-sans)',
           fontSize: 'var(--fs-meta)',
@@ -524,7 +532,7 @@ function FleetRowView({
         title={office || undefined}
       >
         {office || '—'}
-      </span>
+      </span>}
 
       {/* STATE */}
       <StateBadge a={agent} />
@@ -665,14 +673,29 @@ export function FleetTable({
   // MODEL + ELAPSED are expert columns — Advanced only. ELAPSED additionally drops
   // when nothing is running (else a full column of "—"). The bulk-select checkbox
   // column + the provider-chip/slug-hash sub-line are Advanced-only too.
-  const showCheck = advanced
-  const showModel = advanced
-  const showElapsed = advanced && anyRunning(agents)
+  // Narrow pane (900px window, or Modern beside its sidebar): MODEL, then ELAPSED, then
+  // OFFICE give way so the row actions never run off the right edge (fleetColumns).
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [tableW, setTableW] = useState(0)
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    setTableW(el.clientWidth)
+    const ro = new ResizeObserver(() => setTableW(el.clientWidth))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const cols = fleetColumns({ width: tableW, advanced, anyRunning: anyRunning(agents) })
+  const showCheck = cols.check
+  const showModel = cols.model
+  const showElapsed = cols.elapsed
+  const showOffice = cols.office
   // One shared catalog fetch for the whole table (resolves each row's model label).
   const { catalog } = useModelCatalog()
   return (
-    <div role="table" aria-label="Fleet agents" style={{ minWidth: 0 }}>
-      <HeaderRow showCheck={showCheck} showModel={showModel} showElapsed={showElapsed} />
+    <div ref={rootRef} role="table" aria-label="Fleet agents" style={{ minWidth: 0 }}>
+      {/* No column headings over an empty table: they label nothing. */}
+      {agents.length > 0 && <HeaderRow showCheck={showCheck} showModel={showModel} showElapsed={showElapsed} showOffice={showOffice} />}
       {agents.length === 0 ? (
         <div
           style={{
@@ -696,6 +719,7 @@ export function FleetTable({
               showCheck={showCheck}
               showModel={showModel}
               showElapsed={showElapsed}
+              showOffice={showOffice}
               elapsed={el.text}
               elapsedColor={el.color}
               {...flattenAction(actionFor(a))}

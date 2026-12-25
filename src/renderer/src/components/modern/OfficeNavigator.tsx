@@ -137,7 +137,9 @@ export const NavRow = React.memo(function NavRow(p: NavRowProps): React.JSX.Elem
         </span>
         {(p.where || p.preview) && (
           <span className={'md-row__preview' + (amber ? ' is-attention' : '')}>
-            {p.where ? (p.preview ? `${p.where} · ${p.preview}` : p.where) : p.preview}
+            {/* The reason first: a narrow sidebar cuts this line, and "Needs sign-in" is
+                the part the user has to read (it used to end "Test Office 2 · Nee…"). */}
+            {p.where ? (p.preview ? `${p.preview} · ${p.where}` : p.where) : p.preview}
           </span>
         )}
       </span>

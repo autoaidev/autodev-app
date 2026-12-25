@@ -1210,7 +1210,7 @@ function TemplatePicker({ templates, selectedId, onSelect, disabled }: {
                 borderRadius: 'var(--r-card)',
                 boxShadow: active ? '0 0 0 1px var(--accent)' : 'none',
                 color: 'var(--tx-1)', fontFamily: 'var(--font-sans)',
-                opacity: disabled ? 0.6 : 1, transition: 'border-color .15s ease, background .15s ease'
+                opacity: disabled ? 0.6 : 1, transition: 'border-color var(--dur) var(--ease), background var(--dur) var(--ease)'
               }}
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--fs-body)', fontWeight: 600, color: active ? 'var(--tx-hi)' : 'var(--tx-1)' }}>
@@ -1322,7 +1322,7 @@ function Steps({ current }: { current: number }): JSX.Element {
                   color: active || done ? 'var(--tx-onaccent)' : 'var(--tx-dim)',
                   border: `1px solid ${nodeBd}`,
                   boxShadow: active ? '0 0 0 4px var(--accent-tint)' : 'none',
-                  transition: 'background .15s ease, box-shadow .15s ease'
+                  transition: 'background var(--dur) var(--ease), box-shadow var(--dur) var(--ease)'
                 }}
               >
                 {done ? <Icon name="check" size={13} strokeWidth={2} /> : n}
@@ -1344,7 +1344,7 @@ function Steps({ current }: { current: number }): JSX.Element {
                   borderRadius: 'var(--r-bar)',
                   minWidth: 24,
                   background: current > n ? 'var(--st-running)' : 'var(--bd-card)',
-                  transition: 'background .15s ease'
+                  transition: 'background var(--dur) var(--ease)'
                 }}
               />
             )}

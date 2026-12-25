@@ -317,6 +317,12 @@
   --fw-display: 700;
   --fvn-tabular: 'tnum' 1, 'lnum' 1;
 
+  /* ----- motion — one duration and one ease-out curve for every state change
+   * (hover, press, toggle, fold). 200ms reads as a response, not a flicker; the
+   * reduced-motion rule at the end of this file still switches it all off. ----- */
+  --dur: 200ms;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+
   --lh-tight: 1.2;
   --lh-body: 1.5;
 
@@ -349,33 +355,37 @@
   /* The face of an avatar's fallback initials — likewise a token of its own. */
   --font-avatar: var(--font-mono);
 
-  /* ----- spacing / gaps — round-2 decisive increase so the UI breathes. ----- */
+  /* ----- spacing / gaps. Every value is a step of ONE scale: 4, 8, 12, 16, 20, 24,
+   * 32 (test/designTokens.test.mts). The odd values this replaces (7, 9, 13, 14,
+   * 15, 18, 22, 26) put neighbouring panes a pixel or two out of step. And a card's
+   * inner padding is smaller than the gap between cards, so a card reads as one
+   * object and the grid as separate objects. ----- */
   --gap-tight: 8px;
-  --gap-base: 14px;
+  --gap-base: 16px;
   --gap-section: 20px;
   --gap-gutter: 20px;   /* page-edge gutter — rows/cards never touch a pane seam */
-  --pad-card: 16px;     /* interior padding for lifted cards (office / character) */
+  --pad-card: 12px;     /* interior padding for lifted cards (office / character) */
   /* Structural paddings shared by the views (pane headers, page bodies, dialogs,
    * settings rows). They exist so the compact density below can tighten the whole
    * app in one place. */
-  --pad-x: 18px;          /* pane side gutter (office detail, agent header) */
-  --pad-head-y: 13px;     /* pane header top/bottom */
+  --pad-x: 16px;          /* pane side gutter (office detail, agent header) */
+  --pad-head-y: 12px;     /* pane header top/bottom */
   --pad-row-y: 8px;       /* gap above a strip under a header */
   --pad-grid-y: 12px;     /* card grid top/bottom */
   --gap-grid: 16px;       /* between cards in a grid */
   --gap-head: 12px;       /* between groups in a header row */
-  --gap-cc: 7px;          /* between rows inside a character card */
-  --gap-oc: 9px;          /* between rows inside an office (rail) card */
-  --pad-cc-foot: 10px;    /* above a card's footer hairline content */
+  --gap-cc: 8px;          /* between rows inside a character card */
+  --gap-oc: 8px;          /* between rows inside an office (rail) card */
+  --pad-cc-foot: 8px;     /* above a card's footer hairline content */
   --pad-rail: 12px;       /* rail list padding */
-  --gap-rail: 10px;       /* between rail cards */
-  --pad-rail-head: 15px 15px 12px;
-  --pad-page-y: 22px;     /* page/body padding (Settings, Make app) */
-  --pad-page-x: 26px;
-  --pad-set-row: 14px;    /* settings row top/bottom */
+  --gap-rail: 8px;        /* between rail cards */
+  --pad-rail-head: 16px 16px 12px;
+  --pad-page-y: 24px;     /* page/body padding (Settings, Make app) */
+  --pad-page-x: 24px;
+  --pad-set-row: 16px;    /* settings row top/bottom */
   --pad-modal-y: 16px;
   --pad-modal-x: 20px;
-  --pad-panel: 18px 20px; /* inspector sections */
+  --pad-panel: 16px 20px; /* inspector sections */
   --office-lower-min: 180px; /* the office's lower pane never gets less than this */
 
   /* ----- row heights — taller so rows breathe. ----- */
@@ -469,11 +479,11 @@
    * muddy translucent film over the card gradient. */
   --prov-claude: #c1502e;   --prov-claude-ink: #a8431f;   --prov-claude-tint: #fbe7de;   --prov-claude-ring: rgba(193, 80, 46, .5);
   --prov-grok: #6d4fe0;     --prov-grok-ink: #5a35d6;     --prov-grok-tint: #ece4ff;     --prov-grok-ring: rgba(109, 79, 224, .5);
-  --prov-opencode: #0f9a8f; --prov-opencode-ink: #0b7d74; --prov-opencode-tint: #d6f3ef; --prov-opencode-ring: rgba(15, 154, 143, .5);
+  --prov-opencode: #0f9a8f; --prov-opencode-ink: #0a6f67; --prov-opencode-tint: #d6f3ef; --prov-opencode-ring: rgba(15, 154, 143, .5);
   --prov-copilot: #c43d84;  --prov-copilot-ink: #a52d6e;  --prov-copilot-tint: #fbe0ee;  --prov-copilot-ring: rgba(196, 61, 132, .5);
 
   /* semantic state — deeper, AA on white */
-  --st-done: #1f9d57;
+  --st-done: #146c3b;
   --st-active: var(--accent);
   --st-needsyou-ink: #8a5a00;
   --st-needsyou-loud: rgba(183, 121, 31, .16);
@@ -524,11 +534,14 @@
   --tx-4: #5b6675;
   --tx-5: #5f6a79;
   --tx-dim: #616c7b;
-  --tx-faint: #6a7483;
-  --tx-ghost: #7a8494;
-  --tx-gutter: #8a94a2;
+  /* The three faint tiers carry real text (timestamps, previews, "0/0", key hints),
+     so each clears 4.5:1 on the canvas, on white and on a zebra row. They measured
+     4.3, 3.5 and 2.8. */
+  --tx-faint: #5f6978;
+  --tx-ghost: #616c7b;
+  --tx-gutter: #636d7c;
   --tx-onaccent: #ffffff;      /* ink on accent-filled surfaces (blue → white) */
-  --tx-section: #6a7483;
+  --tx-section: #5f6978;
 
   /* accent — darker blue for AA on white */
   --accent: #2563eb;
@@ -537,9 +550,12 @@
   --accent-tint: rgba(37, 99, 235, .12);
 
   /* status */
-  --st-running: #1f9d57;
-  --st-needsyou: #b7791f;
-  --st-error: #d64545;
+  /* Deep enough to be TEXT on white and on their own washes (AA, >= 4.5:1): these
+     three colour words such as "1 need you", "Stop all", "LIVE" and "On", not only
+     dots. The brighter values they replace measured 3.0 to 4.1. */
+  --st-running: #146c3b;
+  --st-needsyou: #8a5a00;
+  --st-error: #c53030;
   --st-error-bright: #a4222a;
   --st-idle: #b4bcc7;
   --st-track: #dfe3e9;
@@ -665,13 +681,13 @@
 
 /* Shared modal close-affordance hover (Modal.tsx renders inline styles; hover
  * needs a class). A quiet neutral hover fill + full-contrast ink. */
-.ad-modal-close { transition: background .1s ease, color .1s ease; }
+.ad-modal-close { transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
 .ad-modal-close:hover { background: var(--bg-hover); color: var(--tx-hi); }
 
 /* Menu rows (ContextMenu). A quiet hover fill, and the same fill plus an accent
  * hairline for keyboard focus (inset, so a scrolling menu never clips the ring).
  * Destructive rows tint red. The highlighted primary row sets its own fill inline. */
-.ad-menuitem { background: transparent; transition: background .1s ease; }
+.ad-menuitem { background: transparent; transition: background var(--dur) var(--ease); }
 .ad-menuitem:not(:disabled):hover { background: var(--bg-hover); }
 .ad-menuitem:focus-visible {
   outline: none;
@@ -808,32 +824,34 @@
     --h-navbar: 44px;
     --h-subtab: 32px;
     --h-statusbar: 26px;
-    --gap-gutter: 14px;
-    --gap-base: 10px;
-    --gap-section: 14px;
-    --pad-card: 10px;
-    --pad-x: 14px;
-    --pad-head-y: 7px;
-    --pad-row-y: 6px;
+    --gap-gutter: 12px;
+    --gap-base: 8px;
+    --gap-section: 12px;
+    --pad-card: 12px;
+    --pad-x: 12px;
+    --pad-head-y: 8px;
+    --pad-row-y: 8px;
     --pad-grid-y: 8px;
-    --gap-grid: 10px;
+    --gap-grid: 16px;
     --gap-head: 8px;
-    --gap-cc: 5px;
-    --gap-oc: 6px;
-    --pad-cc-foot: 6px;
+    --gap-cc: 4px;
+    --gap-oc: 8px;
+    --pad-cc-foot: 8px;
     --pad-rail: 8px;
-    --gap-rail: 6px;
-    --pad-rail-head: 9px 12px 8px;
-    --pad-page-y: 14px;
-    --pad-page-x: 18px;
-    --pad-set-row: 9px;
-    --pad-modal-y: 11px;
+    --gap-rail: 8px;
+    --pad-rail-head: 8px 12px 8px;
+    --pad-page-y: 16px;
+    --pad-page-x: 16px;
+    --pad-set-row: 8px;
+    --pad-modal-y: 12px;
     --pad-modal-x: 16px;
     --pad-panel: 12px 16px;
     --h-agent-row: 40px;
     --h-table-row: 44px;
     --h-setting-row: 42px;
-    --office-lower-min: 300px;
+    /* 240, not 300: at 300 the lower pane took the card grid's second row on an
+       800px-tall window, and all but a strip of the first on a 600px one. */
+    --office-lower-min: 240px;
   }
   .ad-compact-hide { display: none !important; }
   .ad-compact-only { display: revert !important; }

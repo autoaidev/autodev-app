@@ -110,7 +110,7 @@ function ToolsPanel({
                   style={{
                     flex: 'none',
                     fontFamily: 'var(--font-mono)',
-                    fontSize: '10.5px',
+                    fontSize: '11px',
                     color: 'var(--tx-1)',
                     fontWeight: 600
                   }}
@@ -346,7 +346,7 @@ export function McpEditorModal(props: {
               flex: 1,
               minWidth: 0,
               fontFamily: 'var(--font-mono)',
-              fontSize: '10.5px',
+              fontSize: '11px',
               color: notice ? 'var(--tx-2)' : 'var(--tx-dim)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -434,7 +434,7 @@ export function McpEditorModal(props: {
           <span
             style={{
               fontFamily: 'var(--font-mono)',
-              fontSize: '10.5px',
+              fontSize: '11px',
               color: counts.failing ? 'var(--st-error)' : 'var(--tx-dim)'
             }}
           >

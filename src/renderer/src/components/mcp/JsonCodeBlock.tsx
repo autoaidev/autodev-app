@@ -223,7 +223,7 @@ export function JsonCodeBlock({
             flex: 1,
             minWidth: 0,
             fontFamily: 'var(--font-mono)',
-            fontSize: '10.5px',
+            fontSize: '11px',
             color: problem ? 'var(--st-error)' : 'var(--tx-dim)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -232,7 +232,7 @@ export function JsonCodeBlock({
         >
           {problem || ''}
         </span>
-        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: 'var(--tx-gutter)' }}>
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--tx-gutter)' }}>
           json · {lines.length} lines
         </span>
       </div>

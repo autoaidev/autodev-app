@@ -237,7 +237,7 @@ function AppCard({
           style={{
             marginTop: 4,
             fontFamily: 'var(--font-mono)',
-            fontSize: '10.5px',
+            fontSize: '11px',
             color: 'var(--tx-dim)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',

@@ -64,7 +64,7 @@ function FollowToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) =>
           borderRadius: 'var(--r-pill)',
           background: on ? 'var(--accent)' : 'var(--bg-input)',
           border: `1px solid ${on ? 'var(--accent)' : 'var(--bd-1)'}`,
-          transition: 'background .12s ease'
+          transition: 'background var(--dur) var(--ease)'
         }}
       >
         <span
@@ -76,7 +76,7 @@ function FollowToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) =>
             height: 11,
             borderRadius: '50%',
             background: 'var(--bg-detail)',
-            transition: 'left .12s ease'
+            transition: 'left var(--dur) var(--ease)'
           }}
         />
       </span>
@@ -601,16 +601,18 @@ function AgentDetailView({
           role="alert"
           style={{
             display: 'flex',
-            alignItems: 'center',
-            gap: 12,
+            alignItems: 'flex-start',
+            gap: '8px 12px',
             flexWrap: 'wrap',
-            padding: '11px 18px',
+            padding: '12px var(--pad-x)',
             background: 'var(--st-needsyou-wash)',
             borderBottom: '1px solid var(--st-needsyou-bd)'
           }}
         >
-          <StatusDot status="needs-you" size={6} />
-          <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou-ink)', fontWeight: 600 }}>
+          <StatusDot status="needs-you" size={6} style={{ marginTop: 6 }} />
+          {/* A basis, not flex:1: in a narrow centre column the buttons drop under the
+              text. With no basis the text was squeezed to one word a line (900px window). */}
+          <span style={{ flex: '1 1 260px', minWidth: 0, fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou-ink)', fontWeight: 600 }}>
             {away && agent.activity === 'needs-auth' ? `${RUNS_ELSEWHERE_NOTE}: ${agentHeadline(agent)} is not started from this one.` : attnSummary}
             {/* needs-auth: say HOW to fix it, right here. Retry alone restarts into
                 the same expired login; the user needs the provider + its login
@@ -623,7 +625,7 @@ function AgentDetailView({
             )}
             {retryNote && <span role="status" style={{ display: 'block', marginTop: 4, fontWeight: 400, color: 'var(--tx-2)' }}>{retryNote}</span>}
           </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {/* A provider outage resolves itself — retrying would only hit it again.
                 A character that runs on another computer is never (re)started here. */}
             {agent.activity !== 'provider-wait' && !away && (

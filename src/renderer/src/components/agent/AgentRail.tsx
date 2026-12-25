@@ -284,7 +284,7 @@ function GroupHeader({
         borderRadius: 'var(--r-chip)',
         boxShadow: 'inset 3px 0 0 var(--accent-warm), inset 0 1px 0 rgba(255, 255, 255, .05)',
         cursor: 'pointer',
-        transition: 'background .12s ease'
+        transition: 'background var(--dur) var(--ease)'
       }}
     >
       {/* Top line: chevron + glyphs + name/sub + provider·model + count + checkbox */}
@@ -300,7 +300,7 @@ function GroupHeader({
           flex: 'none',
           color: 'var(--tx-2)',
           transform: expanded ? 'rotate(90deg)' : 'none',
-          transition: 'transform .12s ease'
+          transition: 'transform var(--dur) var(--ease)'
         }}
       >
         <Icon name="caret" size={10} />

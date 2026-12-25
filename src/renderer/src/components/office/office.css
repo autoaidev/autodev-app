@@ -126,7 +126,7 @@
 }
 .ad-at-sort:hover { background: var(--bg-hover); color: var(--tx-2); }
 .ad-at-sort[data-active] { color: var(--tx-hi); }
-.ad-at-sort .ad-at-sort-ico { opacity: .3; transition: transform .12s ease, opacity .12s ease; }
+.ad-at-sort .ad-at-sort-ico { opacity: .3; transition: transform var(--dur) var(--ease), opacity var(--dur) var(--ease); }
 .ad-at-sort:hover .ad-at-sort-ico { opacity: .7; }
 .ad-at-sort[data-active] .ad-at-sort-ico { opacity: 1; }
 .ad-at-sort[data-dir="asc"] .ad-at-sort-ico { transform: rotate(180deg); }
@@ -265,11 +265,29 @@
   border-radius: var(--r-tiny);
   background: transparent;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity .1s ease, background .1s ease;
+  /* Faint at rest, never invisible: a control that only exists under the pointer
+     cannot be found by someone who has not hovered that exact row yet. */
+  opacity: .45;
+  transition: opacity var(--dur) var(--ease), background var(--dur) var(--ease);
 }
 .ad-at-pin[aria-pressed="true"],
 .ad-at-row:hover .ad-at-pin,
 .ad-at-row:focus-within .ad-at-pin,
 .ad-at-pin:focus-visible { opacity: 1; }
 .ad-at-pin:hover { background: var(--bg-hover); }
+
+/* The character card's provider bar: a short straight bar on the left edge, in the
+   provider's hue (--cc-accent, set by CharacterCard). Classic keeps it, so a stopped
+   character is still a recognisable coloured object. */
+.ad-cc::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--cc-accent, transparent);
+  pointer-events: none;
+}
+.ad-cc.is-offline::before { opacity: .55; }

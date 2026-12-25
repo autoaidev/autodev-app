@@ -59,7 +59,7 @@ test('agents in no office: every workspace no office character claimed', () => {
 test('the count beside an office name', () => {
   assert.equal(liveLabel(0, 0), 'empty')
   assert.equal(liveLabel(0, 4), 'none live')
-  assert.equal(liveLabel(4, 5), '4 of 5 live')
+  assert.equal(liveLabel(4, 5), '4/5 live')
   assert.equal(liveLabel(5, 5), '5 live')
 })
 

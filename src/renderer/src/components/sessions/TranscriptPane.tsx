@@ -1,3 +1,4 @@
+import { transcriptEmptyCopy } from './transcriptEmptyCopy'
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Pill, Button, Icon } from '@renderer/ui'
 import { type SessionMeta, type SessionMsg, baseName, clock } from './types'
@@ -127,6 +128,8 @@ export function TranscriptMessages({ msgs, agent, file, typing, resetKey, empty,
 export function TranscriptPane({
   session,
   msgs,
+  loading,
+  failed,
   onResume,
   resumeDisabled,
   resumeTitle,
@@ -142,6 +145,9 @@ export function TranscriptPane({
 }: {
   session: SessionMeta
   msgs: SessionMsg[]
+  /** The messages are still being read / the read failed: said instead of "empty". */
+  loading?: boolean
+  failed?: boolean
   onResume: () => void
   resumeDisabled?: boolean
   resumeTitle?: string
@@ -222,7 +228,7 @@ export function TranscriptPane({
 
       {connectSlot}
 
-      <TranscriptMessages msgs={msgs} agent={agent} file={session.file} typing={session.live} resetKey={session.id} empty="(empty transcript)" />
+      <TranscriptMessages msgs={msgs} agent={agent} file={session.file} typing={session.live} resetKey={session.id} empty={transcriptEmptyCopy({ loading: !!loading, failed: !!failed, expected: session.msgs || 0 })} />
 
       <div className="sv-composer">
         <input

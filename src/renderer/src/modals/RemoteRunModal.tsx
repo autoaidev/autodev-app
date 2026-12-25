@@ -1,3 +1,4 @@
+import { SecretInput } from '@renderer/ui/SecretInput'
 import React from 'react'
 import { Modal, Button, Icon, AdvancedSection, SegmentedTabs } from '@renderer/ui'
 import { NativeSelect } from '@renderer/components/NativeSelect'
@@ -312,14 +313,14 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
                 </label>
                 <label>
                   <span style={label}>Password</span>
-                  <input type="password" autoComplete="current-password" value={siPassword} onChange={(e) => setSiPassword(e.target.value)} style={inputStyle} />
+                  <SecretInput autoComplete="current-password" value={siPassword} onChange={(e) => setSiPassword(e.target.value)} style={inputStyle} />
                 </label>
               </>
             ) : (
               <label>
                 <span style={label}>Personal access token</span>
-                <input
-                  type="password" value={siToken} onChange={(e) => setSiToken(e.target.value)} placeholder="pat_…" spellCheck={false}
+                <SecretInput
+                  value={siToken} onChange={(e) => setSiToken(e.target.value)} placeholder="pat_…" spellCheck={false}
                   style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
                 />
                 <div style={hint}>Create one in Pixel Office → Account → Tokens.</div>
@@ -439,7 +440,7 @@ function PlanPreview({ plan, model, onRetry }: {
   if (f.gitAuthor) forwarded.push('git author')
   if (f.defaults) forwarded.push('your default runner/model')
   return (
-    <div style={{ ...card, opacity: plan.loading ? 0.6 : 1, transition: 'opacity .15s' }} aria-busy={plan.loading}>
+    <div style={{ ...card, opacity: plan.loading ? 0.6 : 1, transition: 'opacity var(--dur) var(--ease)' }} aria-busy={plan.loading}>
       <div style={{ ...label, marginBottom: 8 }}>Plan {plan.loading && <span style={{ textTransform: 'none', letterSpacing: 0 }}>· updating…</span>}</div>
       {row('Repo', <span style={{ fontFamily: 'var(--font-mono)' }}>{p.repo}</span>)}
       {row('Base', <span style={{ fontFamily: 'var(--font-mono)' }}>{p.base}</span>)}

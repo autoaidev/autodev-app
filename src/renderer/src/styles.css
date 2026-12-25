@@ -41,7 +41,7 @@ body {
 .agent-row .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-row .sub { color: var(--fg2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Multi-select checkbox: subtle until the row is hovered, active, or checked. */
-.row-check { width: auto; margin: 0; flex: 0 0 auto; cursor: pointer; opacity: .35; transition: opacity .12s; }
+.row-check { width: auto; margin: 0; flex: 0 0 auto; cursor: pointer; opacity: .35; transition: opacity var(--dur) var(--ease); }
 .agent-row:hover .row-check, .agent-row.active .row-check, .agent-row.checked .row-check { opacity: 1; }
 .agent-row.checked { background: var(--accent-dim); }
 .bulk-bar { display: flex; align-items: center; gap: 6px; padding: 7px 12px; background: var(--bg3);
@@ -268,4 +268,21 @@ label.field .lbl { color: var(--fg2); font-size: 11px; display: block; margin-bo
    was cut off. Give the center the space back (tokens; html:root beats :root). */
 @media (max-width: 1100px) {
   html:root { --w-inspector: 264px; }
+}
+
+/* Agents at the window's minimum width (900px): rail 262 + Inspector 264 left the
+   centre column ~370px, so the agent header wrapped to three rows and the "needs
+   sign-in" banner had no room. Both side columns give a little more back. */
+@media (max-width: 1000px) {
+  html:root { --w-agents-rail: 236px; --w-inspector: 248px; }
+}
+
+/* Office on a small window (the minimum is 900x560): the header, the folder line and
+   the toolbar took four rows and left the character cards about 100px, less than one
+   card. The folder line is reference (it is also in Settings, Storage), so it goes
+   first and the Leader picker joins the toolbar row. */
+.ad-office-toolbar { flex: 1 1 100%; }
+@media (max-width: 1000px), (max-height: 660px) {
+  .ad-office-target { display: none !important; }
+  .ad-office-toolbar { flex: 1 1 420px; }
 }

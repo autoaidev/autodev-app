@@ -68,7 +68,7 @@ export function AdvancedSection({
             flex: 'none',
             color: 'var(--tx-3)',
             transform: open ? 'rotate(90deg)' : 'none',
-            transition: 'transform .12s ease'
+            transition: 'transform var(--dur) var(--ease)'
           }}
         >
           <Icon name="caret" size={10} />

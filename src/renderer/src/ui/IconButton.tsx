@@ -53,7 +53,7 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(f
         border: `1px solid ${active ? 'var(--bd-accent)' : 'var(--bd-icon-btn)'}`,
         color: iconColor ?? 'var(--tx-2)',
         cursor: 'pointer',
-        transition: 'background .12s ease, border-color .12s ease',
+        transition: 'background var(--dur) var(--ease), border-color var(--dur) var(--ease)',
         ...style
       }}
       {...rest}

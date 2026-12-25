@@ -406,8 +406,7 @@ export function AddCharacterModal({
       onClose={onClose}
       width={468}
       title={<>Add a character <span style={{ color: 'var(--tx-5)', fontWeight: 400 }}>· {officeName}</span></>}
-      subtitle={mode === 'one' ? (onCloud ? 'one new agent on its own cloud VM — never started on this computer' : 'one new character — give it a name; the rest is already filled in') : 'AI-author a complementary team — no duplicate roles'}
-      subtitleMono
+      subtitle={mode === 'one' ? (onCloud ? 'One new agent on its own cloud computer. It is never started on this computer.' : 'Give it a name. Everything else is already filled in.') : 'Describe the work and AutoDev proposes a team with no duplicate roles.'}
       footer={
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
           {status && <span role="alert" style={{ fontSize: 'var(--fs-meta)', maxWidth: 230, lineHeight: 1.35, color: status.startsWith('Saved') ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
@@ -496,9 +495,19 @@ export function AddCharacterModal({
               )
             })}
           </div>
-          <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 6 }}>
+          {/* What the chosen option means comes first; why the others are greyed out
+              sits under it, apart. Run together they read as one dense paragraph. */}
+          <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-3)', marginTop: 8, lineHeight: 1.5 }}>
+            {placement === 'local'
+              ? 'Local: it runs on the computer that starts this office — this one, when you connect the office here. Free.'
+              : view.options.some((o) => o.value === placement && o.enabled) && cloudOpts
+                ? cloudCostNote(placement as CloudKind, cloud || cloudOpts.defaultCloud)
+                : null}
+            {onCloud && cloudOpts && cloudOpts.active > 0 && (
+              <div style={{ marginTop: 4 }}>{cloudOpts.active} of {cloudOpts.limits.maxConcurrent} cloud agents running for this account.</div>
+            )}
             {view.note && (
-              <div style={{ color: 'var(--tx-3)' }}>
+              <div style={{ color: 'var(--tx-5)', marginTop: 4 }}>
                 {noteParts(view.note).map((part, i) => part.settingsLink ? (
                   <button
                     key={i}
@@ -513,14 +522,6 @@ export function AddCharacterModal({
                   <> · <a href={view.upgradeUrl} onClick={(e) => { e.preventDefault(); void window.api.openExternal(view.upgradeUrl!) }} style={{ color: 'var(--accent)' }}>Upgrade</a></>
                 )}
               </div>
-            )}
-            {placement === 'local'
-              ? 'Local: it runs on the computer that starts this office — this one, when you connect the office here. Free.'
-              : view.options.some((o) => o.value === placement && o.enabled) && cloudOpts
-                ? cloudCostNote(placement as CloudKind, cloud || cloudOpts.defaultCloud)
-                : null}
-            {onCloud && cloudOpts && cloudOpts.active > 0 && (
-              <div style={{ marginTop: 4 }}>{cloudOpts.active} of {cloudOpts.limits.maxConcurrent} cloud agents running for this account.</div>
             )}
           </div>
         </div>

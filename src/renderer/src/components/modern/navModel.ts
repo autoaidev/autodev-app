@@ -74,12 +74,16 @@ export function looseAgents<A extends { path: string }>(agents: readonly A[], cl
   return agents.filter((a) => !claimedPaths.has(a.path))
 }
 
-/** "3 of 5 live" / "5 live" / "none live" / "empty" — the count beside an office name. */
+/**
+ * "3/5 live" / "5 live" / "none live" / "empty" — the count beside an office name.
+ * Short on purpose: in the 232px sidebar of a 900px window "3 of 5 live" pushed the
+ * office NAME out ("Test …"), and the name is what the user is looking for.
+ */
 export function liveLabel(live: number, total: number): string {
   if (total === 0) return 'empty'
   if (live === 0) return 'none live'
   if (live >= total) return `${total} live`
-  return `${live} of ${total} live`
+  return `${live}/${total} live`
 }
 
 export type NavTone = 'working' | 'attention' | 'waiting' | 'idle' | 'offline'

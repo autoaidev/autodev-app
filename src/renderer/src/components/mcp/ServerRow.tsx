@@ -22,7 +22,7 @@ export interface ServerRowProps {
 
 const badge: React.CSSProperties = {
   fontFamily: 'var(--font-mono)',
-  fontSize: '9.5px',
+  fontSize: '10px',
   letterSpacing: '.04em',
   color: 'var(--tx-4)',
   background: 'var(--bg-chip-idle)',
@@ -72,7 +72,7 @@ export function ServerRow({ server, onMenu, onInstallCli, onSetPath }: ServerRow
           flex: 1,
           minWidth: 0,
           fontFamily: 'var(--font-mono)',
-          fontSize: '10.5px',
+          fontSize: '11px',
           color: 'var(--tx-dim)',
           overflow: 'hidden',
           textOverflow: 'ellipsis',
@@ -86,7 +86,7 @@ export function ServerRow({ server, onMenu, onInstallCli, onSetPath }: ServerRow
         style={{
           flex: 'none',
           fontFamily: 'var(--font-mono)',
-          fontSize: '10.5px',
+          fontSize: '11px',
           letterSpacing: '.06em',
           color: stateColor
         }}

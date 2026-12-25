@@ -32,7 +32,7 @@ export function NativeSelect({ compact, style, children, onFocus, onBlur, onMous
     // extra right padding leaves room for the caret so a long label never runs under it
     padding: compact ? '4px 22px 4px 7px' : '7px 26px 7px 9px',
     outline: 'none',
-    transition: 'border-color .12s ease',
+    transition: 'border-color var(--dur) var(--ease)',
     ...style
   }
 

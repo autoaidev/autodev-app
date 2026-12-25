@@ -66,6 +66,9 @@ import { waitDetail } from '../../../shared/providerOutage'
 import { ProviderOutageBanner } from '../components/office/ProviderOutageBanner'
 import { WakeUndecidedLine } from '../components/office/WakeControl'
 
+/** Default height of the card grid / table above the stream: two whole card rows. */
+const OFFICE_GRID_H = 296
+
 /**
  * OfficeView — SCREEN 2c. One stream at a time (not 3 scrolling columns).
  *
@@ -207,7 +210,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     })
   }, [])
   const [railW, setRailW] = usePersistedSize('autodev.office.railW', 282, 200, 520)
-  const [gridH, setGridH] = usePersistedSize('autodev.office.gridH', 260, 72, 1200)
+  // 296 = two whole rows of cards. The old 260 cut the second row through its
+  // footer, so a six-character office opened with half its buttons out of view.
+  const [gridH, setGridH] = usePersistedSize('autodev.office.gridH', OFFICE_GRID_H, 72, 1200)
   const [eventsW, setEventsW] = usePersistedSize('autodev.office.eventsW', 320, 220, 720)
   const gridRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLDivElement>(null)
@@ -1956,7 +1961,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     onClick={() => toggleSection(section.key)}
                     style={{ ...headStyle, display: 'flex', alignItems: 'center', gap: 6, width: '100%', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', minHeight: 28 }}
                   >
-                    <span aria-hidden="true" style={{ display: 'inline-block', width: 10, transform: folded ? 'none' : 'rotate(90deg)', transition: 'transform 120ms' }}>▸</span>
+                    <span aria-hidden="true" style={{ display: 'inline-block', width: 10, transform: folded ? 'none' : 'rotate(90deg)', transition: 'transform var(--dur) var(--ease)' }}>▸</span>
                     <span style={{ flex: 1, minWidth: 0 }}>{section.label}</span>
                     <span style={{ fontVariantNumeric: 'tabular-nums' }}>{section.offices.length}</span>
                   </button>
@@ -2230,6 +2235,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               if ((leaderUnsupported || selectedGroup.leaderSupported === false) && !lead) {
                 return note ? <div role="status" style={{ flex: '1 1 260px', fontSize: 'var(--fs-meta)', color: 'var(--st-needsyou)' }}>{note.text}</div> : null
               }
+              // The Leader picker beside this already names the leader ("★ Lead"); saying
+              // "★ Lead leads the team" again next to it only made the strip wrap.
+              if (lead && !note && leaderControlsState(selectedGroup) !== 'unsupported') return null
               return (
                 <div style={{ flex: '0 1 auto', minWidth: 0 }}>
                   <LeaderToggle
@@ -2250,11 +2258,14 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             {/* team management toolbar — bulk-select + the two single-office actions
                 (Add one character, Set model across the selection). A Team-view concern. */}
             <div
+              // Its own row under the folder line and the Leader picker (flex-basis 100%
+              // in styles.css). On a small window, where the folder line is dropped,
+              // it shares the row with the Leader picker instead.
+              className="ad-office-toolbar"
               style={{
                 display: officeTab === 'team' && listMode ? 'flex' : 'none',
                 alignItems: 'center',
-                gap: 10,
-                flex: '1 1 auto',
+                gap: 8,
                 flexWrap: 'wrap'
               }}
             >
@@ -2417,7 +2428,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 getSize={() => (officeViewMode === 'table' ? tableRef : gridRef).current?.getBoundingClientRect().height ?? gridH}
                 // Always leave room for the terminal tab strip + a few lines below.
                 onResize={(h) => setGridH(Math.min(h, ((officeViewMode === 'table' ? tableRef : gridRef).current?.parentElement?.clientHeight ?? 2000) - 180))}
-                defaultSize={260}
+                defaultSize={OFFICE_GRID_H}
               />
             )}
 

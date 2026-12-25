@@ -429,7 +429,8 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
             busyAction={busyAction}
             idleCount={agents.filter((a) => !a.running && !a.external).length}
           />
-          <div style={{ display: 'flex', gap: 10, marginTop: 8, marginBottom: 8 }}>
+          {/* With no agents the tiles are three boxes of zeros above "No agents yet". */}
+          <div style={{ display: agents.length === 0 ? 'none' : 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8, marginBottom: 8 }}>
             {/* NeedsYou is the triage tile — always shown. Throughput + Providers are
                 Advanced-only analytics. */}
             <NeedsYouTile agents={needsYou} actionFor={attentionAction} />

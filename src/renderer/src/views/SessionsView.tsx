@@ -83,6 +83,8 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
   const transcript = useSessionTranscript(selRef)
   const sel = transcript.session
   const { messages: msgs, workspace } = transcript
+  const transcriptLoading = transcript.loading
+  const transcriptFailed = transcript.failed
 
   const {
     term,
@@ -131,7 +133,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
       <div className="sv-list">
         <div className="sv-list-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <strong style={{ fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>Sessions</strong>
+            <strong className="ad-dup-title" style={{ fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>Sessions</strong>
             {/* Readable counts ("12 sessions · 2 live"), and nothing at all over an
                 empty list instead of a cryptic "0 · 0 live". */}
             {total > 0 && (
@@ -259,7 +261,7 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
                           return next
                         })}
                       >
-                        <Icon name="caret" size={9} color="var(--tx-4)" style={{ transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s' }} />
+                        <Icon name="caret" size={9} color="var(--tx-4)" style={{ transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform var(--dur) var(--ease)' }} />
                         <span className="sv-fold-label">{it.sessions.length} runs of “{it.title}”</span>
                         <span className="sv-fold-link">{isOpen ? 'collapse' : 'expand'}</span>
                       </button>
@@ -340,6 +342,8 @@ export function SessionsView({ active = true }: { active?: boolean } = {}): JSX.
             <TranscriptPane
               session={sel}
               msgs={msgs}
+              loading={transcriptLoading}
+              failed={transcriptFailed}
               onResume={() => resume(sel)}
               resumeDisabled={sel.provider !== 'claude'}
               resumeTitle={sel.provider === 'claude'

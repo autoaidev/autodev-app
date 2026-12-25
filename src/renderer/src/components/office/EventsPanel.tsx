@@ -173,7 +173,7 @@ const EventItem = memo(function EventItem({
         </span>
         {/* A subtle disclosure caret when there's expandable detail. */}
         {expandable && (
-          <span aria-hidden style={{ marginRight: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', display: 'inline-block', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform .12s ease' }}>▸</span>
+          <span aria-hidden style={{ marginRight: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', display: 'inline-block', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform var(--dur) var(--ease)' }}>▸</span>
         )}
         <span className="ev-text" style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', whiteSpace: isOpen ? 'pre-wrap' : 'normal' }}>{e.text}</span>
         {/* In All-events mode, tag each row with its agent name (muted, right-aligned). */}

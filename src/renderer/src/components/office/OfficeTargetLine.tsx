@@ -125,6 +125,9 @@ export function OfficeTargetLine({
 
   return (
     <div
+      // Reference, not a control: a small window (styles.css) drops this line so the
+      // cards keep their height. A low disk is a warning and always stays.
+      className={low ? undefined : 'ad-office-target'}
       style={{
         display: 'flex', alignItems: 'center', gap: 8, rowGap: 4, flexWrap: 'wrap', minWidth: 0,
         // A flex item of the office's strip under the header (OfficeView), which owns
