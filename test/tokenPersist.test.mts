@@ -291,3 +291,6 @@ test('atomicWriteFileSync: a failed write leaves the previous file intact and no
     assert.equal(readFileSync(ok, 'utf8'), 'keep')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

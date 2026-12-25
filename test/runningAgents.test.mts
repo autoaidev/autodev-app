@@ -318,3 +318,6 @@ test('a batch of starts: one process list on Windows, with time for PowerShell; 
   }
   assert.ok(scanTimeoutMs('win32') >= 15_000 && scanTimeoutMs('linux') <= 5000)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -29,3 +29,6 @@ test('persisted pending purge: merge, read, corrupt ⇒ still pending, clear', (
   assert.equal(readLogoutPending(f), null)
   clearLogoutPending(f) // idempotent
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

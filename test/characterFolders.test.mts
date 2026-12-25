@@ -405,3 +405,6 @@ test('REGRESSION (round 5 item 7): a corrupt map + a folder that can\'t be class
   const good = path.join(d, 'good.json')
   assert.equal(attachedModeUnknown(path.join(d, 'x'), [root], good), false, 'a missing map is fine')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

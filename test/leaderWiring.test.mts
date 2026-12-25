@@ -241,3 +241,6 @@ test('officeService.setLeader: an error rolls back; two failures roll back to th
   await tick(20) // the reconcile poll after an error
   assert.equal(shown(s), 'a')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

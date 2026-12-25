@@ -76,3 +76,6 @@ test('dump/load round-trips for persistence across launches', () => {
   assert.equal(revived.header(), jar.header())
   assert.equal(revived.xsrf(), jar.xsrf())
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

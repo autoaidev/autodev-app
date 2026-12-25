@@ -2176,6 +2176,7 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
               )}
             </div>
             <LogsRow />
+            <FreeSpaceRow />
           </Section>
 
           {/* ── About ──────────────────────────────────────────────────── */}
@@ -2378,6 +2379,80 @@ function LogsRow(): JSX.Element {
       <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, maxWidth: 240 }}>
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void open()}>
           {busy ? 'Opening…' : 'Open logs folder'}
+        </Button>
+        {err && <div role="alert" style={{ ...S.errText, marginTop: 0, textAlign: 'right' }}>{err}</div>}
+      </div>
+    </div>
+  )
+}
+
+/** Storage → Free up space. Same row in both skins (tokens, not a second layout). */
+function FreeSpaceRow(): JSX.Element {
+  const [bytes, setBytes] = useState<number | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [label, setLabel] = useState<string | null>(null)
+  const inFlight = useRef(false)
+  useEffect(() => {
+    let alive = true
+    void window.api.tempSpace().then((r) => {
+      if (!alive) return
+      if ('error' in r) setErr(r.error)
+      else setBytes(r.bytes)
+    }).catch((e) => { if (alive) setErr(String((e as Error)?.message ?? e)) })
+    return () => { alive = false }
+  }, [])
+  const clean = async (): Promise<void> => {
+    // Set before the dialog: a double click must not open two confirms / run twice.
+    if (inFlight.current) return
+    inFlight.current = true
+    try { await cleanOnce() } finally { inFlight.current = false }
+  }
+  const cleanOnce = async (): Promise<void> => {
+    const ok = await window.api.confirmDialog(
+      'Free up space?',
+      'This removes AutoDev temporary files and update downloads older than 24 hours that nothing is using. Anything still in use is left alone.',
+      true
+    )
+    if (!ok) return
+    setErr('')
+    setBusy(true)
+    try {
+      const r = await window.api.tempCleanup()
+      if ('error' in r) { setErr(r.error); return }
+      setLabel(r.label)
+      if (r.cli === 'failed') setErr('The AutoDev command-line cleanup did not finish. Temporary files in this app were still removed.')
+      const again = await window.api.tempSpace()
+      if (!('error' in again)) setBytes(again.bytes)
+    } catch (e) {
+      setErr(String((e as Error)?.message ?? e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const desc = bytes == null
+    ? 'Checking how much space AutoDev’s temporary files and update downloads are using…'
+    : bytes === 0
+      ? 'No temporary files or update downloads right now. Cleanup removes anything older than 24 hours that nothing is using.'
+      : `Temporary files and update downloads are using ${formatBytes(bytes)}. Cleanup removes anything older than 24 hours that nothing is using.`
+  return (
+    <div
+      data-testid="free-up-space"
+      style={{ display: 'flex', alignItems: 'flex-start', gap: 18, flexWrap: 'wrap', padding: 'var(--pad-set-row) 0', borderTop: '1px solid var(--bd-2)' }}
+    >
+      <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+        <div style={S.rowLabel}>Free up space</div>
+        <div style={S.rowDesc}>{desc}</div>
+      </div>
+      <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, maxWidth: 280 }}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy || (bytes == null && !err)}
+          data-testid="free-up-space-clean"
+          onClick={() => void clean()}
+        >
+          {busy ? 'Cleaning…' : (label ?? 'Clean up')}
         </Button>
         {err && <div role="alert" style={{ ...S.errText, marginTop: 0, textAlign: 'right' }}>{err}</div>}
       </div>

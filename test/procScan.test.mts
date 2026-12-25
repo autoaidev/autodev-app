@@ -150,3 +150,6 @@ test('sameCandidates / matchCandidates', () => {
   assert.equal(matchCandidates([...a, { pid: 0, cwd: '/a', cwdReal: '/a' }], '/a', '/a'), '0,1')
   assert.equal(matchCandidates(a, '/z', '/z'), '')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

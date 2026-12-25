@@ -19,7 +19,7 @@
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "lint:hooks": "eslint --quiet --no-config-lookup -c eslint.hooks.config.mjs \"src/renderer/src/**/*.{ts,tsx}\"",
-    "test": "node --test \"test/*.test.mts\"",
+    "test": "node --import ./test/tmpGuard.mts --test \"test/*.test.mts\"",
     "test:coverage": "c8 npm test",
     "pack": "npm run bundle:cli && npm run build && electron-builder --dir",
     "dist": "npm run bundle:cli && npm run build && electron-builder",
@@ -59,7 +59,7 @@
     "typescript": "^5.5.3",
     "vite": "^8.4.4"
   },
-  "//overrides": "Security floors for transitive build tools whose parents still pin a vulnerable range (electron-builder 26, node-gyp, c8). Drop an entry once its parent asks for a fixed version itself.",
+  "//overrides": "Security floors for transitive build tools whose parents still pin a vulnerable range (electron-builder 26, node-gyp, c8). htmlparser2 10 (via the pinned autodev-cli) still asks for domutils ^3.2.2; 3.x has no patch for GHSA-42h4-gpjh-8xhf / GHSA-qx47-vpjg-465w / GHSA-pvqx-4ghw-x6gp, so that edge is forced to 4.1.0 (first fixed release). Drop an entry once its parent asks for a fixed version itself.",
   "overrides": {
     "semver@^6.0.0": "^6.3.2",
     "semver@^7.0.0": "^7.8.6",
@@ -69,6 +69,9 @@
     "minimatch@>=7": "^11.0.19",
     "glob": "^14.0.9",
     "@electron/asar": "^4.3.4",
-    "@electron/universal": "^3.0.6"
+    "@electron/universal": "^3.0.6",
+    "htmlparser2": {
+      "domutils": "4.1.0"
+    }
   }
 }

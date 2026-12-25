@@ -166,3 +166,6 @@ test('view: passive note is silent when fine or unavailable; problems + Repair o
   assert.match(v.repairedNote({ ok: true, status: 'warn', problems: [], repairable: false, checked: 1, checkedAt: 1, repaired: 1 }), /Deleted 1 broken copy of AutoDev/)
   assert.match(v.repairedNote({ ok: true, status: 'ok', problems: [], repairable: false, checked: 1, checkedAt: 1, repaired: 2 }), /Deleted 2 broken copies of AutoDev/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

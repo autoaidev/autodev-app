@@ -132,3 +132,6 @@ test('idempotent: calling twice does not duplicate the entry', () => {
   assert.equal(keys.filter((k) => k === EXP).length, 1)
   assert.equal(keys.length, 1)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

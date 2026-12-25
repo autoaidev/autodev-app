@@ -57,3 +57,6 @@ test('no renderer file breaks the rules of hooks', async () => {
   const found = results.flatMap((r) => r.messages.filter((m) => m.severity === 2).map((m) => `${relative(ROOT, r.filePath)}:${m.line} ${m.ruleId ?? 'parse'} — ${m.message}`))
   assert.deepEqual(found, [], 'a conditional hook changes the hook count between renders and crashes the screen')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -60,3 +60,6 @@ test('sortOffices does not mutate its input', () => {
   sortOffices(gs, 'recent')
   assert.deepEqual(ids(gs), before)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

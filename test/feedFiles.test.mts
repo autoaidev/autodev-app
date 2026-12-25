@@ -50,3 +50,6 @@ test('publish.mjs + distribute.mjs send the feeds in a separate, final pass', ()
   assert.equal((distribute.match(/for \(const batch of feedsLast\(files\)\)/g) || []).length, 2, 'PROD and the mirror both go feeds-last')
   assert.ok(!/\.\.\.files,/.test(distribute), 'no single rsync carries the feeds together with the installers')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

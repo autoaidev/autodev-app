@@ -463,3 +463,6 @@ test('diskSpace + nearestExistingAncestor', async () => {
   const s = await diskSpace(path.join(t.dir, 'not', 'yet'))
   assert.ok(s && s.total > 0 && s.free >= 0 && s.free <= s.total)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

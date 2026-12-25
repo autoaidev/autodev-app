@@ -26,3 +26,6 @@ test('anything else is null', () => {
   assert.equal(pngSize('data:image/png;base64,AAAA'), null)
   assert.equal(pngSize('https://example.com/x.png'), null)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -223,3 +223,6 @@ test('a symlinked CLI still takes the export; an export that fails to load warns
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

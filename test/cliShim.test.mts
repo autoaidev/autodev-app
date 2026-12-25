@@ -121,3 +121,6 @@ test('refresh: writes a runnable shim at the stable copy (real node), no mount p
     assert.equal(execFileSync(r.shim, [], { encoding: 'utf8' }).trim(), '1.10.5')
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

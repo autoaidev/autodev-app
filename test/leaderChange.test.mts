@@ -276,3 +276,6 @@ test('leaderChangeLine: says who leads now', () => {
   assert.equal(leaderChangeLine({ requested: 'a', result: { leaderAgentId: null, lostRace: true }, nameOf }), 'Someone else just changed the leader — no one leads now.')
   assert.equal(leaderChangeLine({ requested: 'zz', result: { leaderAgentId: 'zz', lostRace: false }, nameOf }), 'That character is now the team leader.')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -73,3 +73,6 @@ test('friendlySpawnError passes a non-ENOENT error through unchanged', () => {
   const msg = friendlySpawnError(new Error('EPERM: operation not permitted'), 'grok', 'linux')
   assert.match(msg, /EPERM/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -199,3 +199,6 @@ test('Classic keeps its office rail; Modern renders the navigator into the sideb
   assert.match(view, /hideList=\{modern\}/)
   assert.match(view, /renderActions=\{modern \? /)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

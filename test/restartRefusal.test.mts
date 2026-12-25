@@ -25,3 +25,6 @@ test('bulk restart collects every refusal, including a throw, and summarizes the
   )
   assert.equal(restartRefusalSummary(['lock held']), '1 agent not restarted. lock held.')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -7,7 +7,7 @@
 //
 // Run: node test/launcher.test.mjs
 import assert from 'node:assert';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +22,21 @@ const BIN = path.join(HERE, '..', 'bin', 'autodev-app.js');
 const PKG = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'utf8'));
 const SRC = fs.readFileSync(BIN, 'utf8');
 const PINNED = /const SHA256 = '([a-f0-9]{64})'/.exec(SRC)?.[1];
+
+// Every temp dir this file creates, removed in after() and again on exit.
+const made = [];
+function scratch(prefix) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(d);
+  return d;
+}
+function removeMade() {
+  for (const d of made) {
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* already gone */ }
+  }
+}
+after(() => removeMade());
+process.on('exit', () => removeMade());
 
 // MUST be async. spawnSync blocks this process's event loop, so an in-process
 // test server can never answer the child and both sides hang until the timeout.
@@ -74,7 +89,7 @@ test('a file that fails the checksum is refused, not executed', async () => {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'autodev-launcher-'));
+  const cache = scratch('autodev-launcher-');
   try {
     const r = await run({ AUTODEV_APP_DOWNLOAD_BASE: base, XDG_CACHE_HOME: cache });
     assert.strictEqual(r.status, 1, 'must exit non-zero on a checksum mismatch');
@@ -90,7 +105,7 @@ test('a file that fails the checksum is refused, not executed', async () => {
 });
 
 test('an unreachable host explains itself instead of saying "fetch failed"', async () => {
-  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'autodev-launcher-'));
+  const cache = scratch('autodev-launcher-');
   try {
     const port = await closedPort();
     const r = await run({ AUTODEV_APP_DOWNLOAD_BASE: `http://127.0.0.1:${port}`, XDG_CACHE_HOME: cache });

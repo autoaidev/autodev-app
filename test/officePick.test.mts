@@ -47,3 +47,6 @@ test('lastOffice is on disk as soon as it is set', async () => {
   s.updateSettings({ advancedMode: true })
   assert.equal(s.getSettings().lastOffice, 'microweber-devs', 'other settings keep it')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

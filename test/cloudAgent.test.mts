@@ -51,3 +51,6 @@ test('Spawn / Connect all skip cloud characters', () => {
   const agents = [{ id: 'a', online: false }, { id: 'b', online: false, cloud: true }]
   assert.deepEqual(spawnPending(agents, () => false).map((a) => a.id), ['a'])
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

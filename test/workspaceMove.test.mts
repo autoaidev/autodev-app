@@ -650,3 +650,6 @@ test('processesWithCwdInside finds a child running in the dir (Linux)', { skip: 
   } finally { child.kill('SIGKILL') }
   assert.deepEqual(await waitForProcessesGone(path.join(r1, 'office'), 3000), [])
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

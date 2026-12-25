@@ -114,3 +114,6 @@ test('the table: a resize handle per column, the badge under the name, two-line 
   assert.match(h, /data-cell="Name"[^>]*>A very long character name indeed<\/span><span[^>]*data-leader-badge/)
   assert.doesNotMatch(h, /Reset widths/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

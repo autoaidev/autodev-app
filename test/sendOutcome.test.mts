@@ -210,3 +210,6 @@ test('a second loop the workspace lock refused is not "Restarted"', () => {
   assert.match(read('src/renderer/src/components/agent/AgentLifecycleControls.tsx'), /role="alert"/)
   assert.ok((read('src/renderer/src/components/agent/AgentLifecycleControls.tsx').match(/!hideRestart/g) || []).length >= 2)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

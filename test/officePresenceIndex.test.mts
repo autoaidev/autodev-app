@@ -35,3 +35,6 @@ test('a unique slug still resolves bare (case-insensitive); empty index/ref → 
   assert.equal(lookupPresence(idx, {}), undefined)
   assert.equal(idx.get('id:101')?.isLeader, true)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

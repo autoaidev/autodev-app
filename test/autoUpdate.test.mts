@@ -1238,3 +1238,6 @@ test('real electron-updater: a versioned AppImage name keeps launching the newes
     assert.equal(installedVersion(at('AutoDev-0.3.1-x86_64.AppImage')), '0.3.3')
   } finally { await env.done() }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -241,3 +241,6 @@ test('HeadLru: a Room full load over 40 characters (insert=false) never evicts t
   assert.equal(c.has('k4'), true)
   assert.equal(c.has('k5'), false)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

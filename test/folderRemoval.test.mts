@@ -152,3 +152,6 @@ test('REGRESSION (review D): map missing (no attachments) + a folder outside eve
   fs.mkdirSync(path.join(cliRoot, 'team', 'alice'), { recursive: true })
   assert.equal(removalDecision(path.join(cliRoot, 'team', 'alice'), { roots: [w.root, cliRoot], attached: [] }).action, 'delete')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

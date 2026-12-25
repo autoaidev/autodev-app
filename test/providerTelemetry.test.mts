@@ -31,3 +31,6 @@ test("the user's own variables (also empty) are left alone; the env override wor
   assert.deepEqual(T.telemetryOffEnv('claude', { AUTODEV_CLAUDE_TELEMETRY: 'on' }, false), {})
   assert.equal(T.telemetryOffEnv('claude', { AUTODEV_CLAUDE_TELEMETRY: 'off' }, true).DISABLE_ERROR_REPORTING, '1')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

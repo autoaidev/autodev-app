@@ -82,3 +82,6 @@ test('anchorMoved ignores sub-pixel jitter but catches a real move', () => {
   assert.equal(anchorMoved(a, { ...a, top: a.top + 12, bottom: a.bottom + 12 }), true)
   assert.equal(anchorMoved(a, { ...a, right: a.right + 1 }), true)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

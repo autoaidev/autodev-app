@@ -347,3 +347,6 @@ test('CloudAgentsCache: signing out during a GET does not drop the next sign-in'
   assert.equal(cache.view.state, 'ok')
   assert.equal((cache.view as { account: CloudAgentsAccount }).account.saas_mode, true)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

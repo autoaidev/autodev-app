@@ -309,3 +309,6 @@ test('main window: each visibility event registers updateScanBackground exactly 
   const loops = src.match(/for \(const ev of \['show', 'hide', 'minimize', 'restore'\] as const\) mainWindow\.on\(ev as any, \(\) => updateScanBackground\(\)\)/g) ?? []
   assert.equal(loops.length, 1)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

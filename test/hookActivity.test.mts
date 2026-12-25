@@ -197,3 +197,6 @@ test('no heartbeats + a long-stale work event (by ts) still surfaces as stalled'
   const tail = fresh({ hook_event_name: 'PreToolUse', tool_name: 'Bash', timestamp: iso(NOW - (STALE_MS + 30_000)) })
   assert.equal(classifyHookActivity(tail, NOW, NOW - (STALE_MS + 30_000)), 'stalled')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()
