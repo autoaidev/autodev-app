@@ -271,3 +271,6 @@ test('the dialog asks main to check the folder before it creates anyone, and the
 })
 
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

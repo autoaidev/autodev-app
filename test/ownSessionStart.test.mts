@@ -195,3 +195,6 @@ test('a batch can share one process list', async () => {
   await starter.loopWouldJoin('/code', 'claude', { stored: ID, fallback: false, processes })
   assert.deepEqual([scans, s.checks], [1, 0])
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

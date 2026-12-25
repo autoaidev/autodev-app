@@ -109,3 +109,6 @@ test('REGRESSION (round 5 item 6): the checklist reads the same queue as the cou
   assert.deepEqual((await readTodoStatus(ws)).map((i) => i.text), ['user item'])
   fs.rmSync(ws, { recursive: true, force: true })
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -199,3 +199,6 @@ test('deferred start: already-loaded page → delay only; never-loading page →
   runAfterFirstLoad(null, 250, () => ranC++, { timers: c.timers })
   c.advance(250); assert.equal(ranC, 1, 'no window → plain delay')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -99,3 +99,6 @@ test('capDetail / capRaw / hasDetail basics', () => {
   assert.equal(hasDetail(ev(1, { toolInput: { x: 1 } })), true)
   assert.equal(hasDetail(ev(1, { raw: {} })), false)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

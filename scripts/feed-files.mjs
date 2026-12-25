@@ -25,8 +25,8 @@ export function copyAtomic(src, dst) {
   try {
     fs.copyFileSync(src, tmp);
     fs.renameSync(tmp, dst);
-  } catch (e) {
-    fs.rmSync(tmp, { force: true });
-    throw e;
+  } finally {
+    // rename takes the temp name away; if it's still here the copy failed.
+    if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
   }
 }

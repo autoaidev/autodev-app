@@ -3,18 +3,16 @@
 // with esbuild (already installed via electron-vite) into a temp .mjs and imports
 // it. `electron` is replaced by a small stub whose userData is a temp folder.
 import { build } from 'esbuild'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
+import { makeTemp } from './tmp.mts'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
-/** A temp folder that is gone when the test file is done (they used to pile up in /tmp). */
+/** A temp folder removed when the test file's after-hook runs (and again on exit). */
 export function testDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
-  return dir
+  return makeTemp(prefix)
 }
 process.setMaxListeners(0)
 

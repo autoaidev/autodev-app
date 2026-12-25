@@ -69,3 +69,6 @@ test('null / undefined row is offline (never throws)', () => {
   assert.equal(isOfficeAgentPresent(null), false)
   assert.equal(isOfficeAgentPresent(undefined), false)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

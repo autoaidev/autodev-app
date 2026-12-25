@@ -103,3 +103,6 @@ test('mirror: an invalid provider is not written', () => {
   assert.equal(mirrorCliRunnerDefaults({ provider: 'grok', models: { grok: 'grok-4' } }, { file }), true)
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { defaultModels: { grok: 'grok-4' } })
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

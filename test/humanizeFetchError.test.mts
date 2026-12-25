@@ -59,3 +59,6 @@ test('a malformed URL does not throw — falls back to the raw string', () => {
   const msg = humanizeFetchError(fetchFailed('ENOTFOUND'), 'not a url').message
   assert.ok(msg.includes('not a url'))
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -41,3 +41,6 @@ test('a terminal that can’t start takes its row with it; a running one keeps i
   o.fails = true; p.spawn('op-t-4', { cwd: '/d' })
   assert.deepEqual([...rows], ['/d'])
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

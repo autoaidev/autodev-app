@@ -74,3 +74,6 @@ test('devDownloadUrl reads APP_URL from the pixel-office .env (no hardcoded host
     if (saved === undefined) delete process.env.AUTODEV_DEV_URL; else process.env.AUTODEV_DEV_URL = saved
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

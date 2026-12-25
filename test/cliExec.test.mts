@@ -70,3 +70,6 @@ test('providers: a CLI that fails or prints nonsense is an error, never a crash'
   assert.ok('error' in (await of({ stdout: '{"providers": oops', stderr: '', code: 0 })))
   assert.deepEqual(await of(new Error('spawn failed')), { error: 'spawn failed' })
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

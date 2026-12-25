@@ -76,3 +76,6 @@ test('C3: the dialog’s check (characterFolder:check / :set) uses the same own-
   const src = fs.readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
   assert.match(src, /office\.boundRefusalFor\(/, 'index.ts must ask the async own-key-aware refusal, not the map-only one')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

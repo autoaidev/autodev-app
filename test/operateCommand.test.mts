@@ -145,3 +145,6 @@ test('opencode never uses copilot/claude headless flags and vice-versa (no cross
   assert.ok(!buildOperateCommand('copilot', false).includes('--prompt'), 'copilot must not use opencode --prompt (its --prompt is headless)')
   assert.ok(!buildOperateCommand('claude', false).includes('--print'), 'claude must not use --print (headless)')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

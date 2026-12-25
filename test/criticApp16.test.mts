@@ -255,3 +255,6 @@ test('R2-C6: a folder already bound by `autodev connect` keeps its character (no
   assert.equal(seq, made, 'no office character is made for a refused folder')
   assert.equal(CF.isProtectedFolder(d), false)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -439,6 +439,12 @@ const api = {
   openPath: (p: string) => ipcRenderer.invoke('shell:openPath', p),
   logsInfo: (): Promise<{ dir: string; file: string | null }> => ipcRenderer.invoke('app:logsInfo'),
   openLogsFolder: (): Promise<{ ok: true } | { error: string }> => ipcRenderer.invoke('app:openLogsFolder'),
+  /** Bytes in AutoDev temp folders plus the app's updater/download cache. */
+  tempSpace: (): Promise<{ bytes: number; tempBytes: number; cacheBytes: number; entries: number } | { error: string }> =>
+    ipcRenderer.invoke('app:tempSpace'),
+  /** Delete stale temp folders (and `autodev cleanup` when the CLI has it). `label` is "Freed 1.2 GB". */
+  tempCleanup: (): Promise<{ bytes: number; label: string; cli: 'skipped' | 'ran' | 'failed' } | { error: string }> =>
+    ipcRenderer.invoke('app:tempCleanup'),
   agentTodoItems: (path: string): Promise<Array<{ state: 'done' | 'active' | 'pending'; text: string }>> => ipcRenderer.invoke('agent:todoItems', path),
   onAgentUpdated: (cb: (s: any) => void) => sub('agent:updated', cb),
   /** Replace the set of agents whose lastOutput the renderer shows; returns their current snapshots. */

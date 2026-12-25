@@ -248,3 +248,6 @@ test('the permission mode a conversation was last in', async () => {
   writeFileSync(f, [user({ permissionMode: 'bypassPermissions' }), user({ toolUseResult: { permissionMode: 'default' } }), user({ message: { content: '"permissionMode":"plan"' } }), '{"type":"assistant"}'].join('\n') + '\n')
   assert.equal(await lastPermissionMode(f), 'bypassPermissions')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

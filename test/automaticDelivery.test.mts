@@ -396,3 +396,6 @@ test('switch to automatic delivery replaces only our http entry and keeps a stor
 })
 
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

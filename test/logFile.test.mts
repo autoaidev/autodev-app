@@ -42,3 +42,6 @@ test('installFileLog tees console output into main.log (rotating an oversized ol
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

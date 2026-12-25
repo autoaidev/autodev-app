@@ -19,7 +19,7 @@
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "lint:hooks": "eslint --quiet --no-config-lookup -c eslint.hooks.config.mjs \"src/renderer/src/**/*.{ts,tsx}\"",
-    "test": "node --test \"test/*.test.mts\"",
+    "test": "node --import ./test/tmpGuard.mts --test \"test/*.test.mts\"",
     "test:coverage": "c8 npm test",
     "pack": "npm run bundle:cli && npm run build && electron-builder --dir",
     "dist": "npm run bundle:cli && npm run build && electron-builder",

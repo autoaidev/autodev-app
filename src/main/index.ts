@@ -15,6 +15,7 @@ import { runMcpDoctor, reapMcpDoctors } from './mcpDoctor'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
+import { startupTempPrune, measureForSettings, cleanupForSettings } from './tempPrune'
 import { killTree } from './killTree'
 import { registerRemoteRunIpc, disposeRemoteRuns } from './remoteRun'
 import type { McpCatalogServer, McpJsonEntry } from './agentManager'
@@ -1004,6 +1005,22 @@ ipcMain.handle('app:openLogsFolder', async (): Promise<{ ok: true } | { error: s
   try { mkdirSync(dir, { recursive: true }) } catch { /* openPath reports it */ }
   const err = await shell.openPath(dir)
   return err ? { error: err } : { ok: true }
+})
+// Settings → Free up space. Measures AutoDev temp folders + the updater cache,
+// and (on confirm, from the renderer) deletes the stale ones. The bundled CLI's
+// `autodev cleanup` is called only when that command exists.
+ipcMain.handle('app:tempSpace', async () => {
+  try { return await measureForSettings() }
+  catch (e) { return { error: String((e as Error)?.message ?? e) } }
+})
+ipcMain.handle('app:tempCleanup', async () => {
+  try {
+    return await cleanupForSettings({
+      runCli: (args) => manager.runCli(args, undefined, args[0] === 'cleanup' && args.length === 1 ? 60_000 : 20_000)
+    })
+  } catch (e) {
+    return { error: String((e as Error)?.message ?? e) }
+  }
 })
 ipcMain.handle('shell:openExternal', (_e, url: string) => openExternalSafe(url))
 // --- Sessions (capture: cross-provider discover + claude live attach) ------
@@ -2131,6 +2148,11 @@ app.whenReady().then(() => {
   runAfterFirstLoad(firstWc, 6000, () => {
     modelCatalog.openGate()
     void modelCatalog.refresh()
+  })
+  // Stale AutoDev temp folders (remote-task dirs, crashed test fixtures). After
+  // the first paint, off the startup path — a slow /proc walk must not delay launch.
+  runAfterFirstLoad(firstWc, 7000, () => {
+    void startupTempPrune()
   })
   // A GPU process that failed init can fall back to software compositing after the
   // window exists — re-derive the flag and push only a real change.

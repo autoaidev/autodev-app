@@ -192,3 +192,6 @@ test('setCloudAgents: both booleans, 404 note, server message, bad body, signed 
   const incomplete = await c.setCloudAgents({ remote_enabled: true } as { remote_enabled: boolean; ephemeral_enabled: boolean })
   assert.match(incomplete.error, /Both remote and ephemeral/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

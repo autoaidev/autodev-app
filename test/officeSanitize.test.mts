@@ -127,3 +127,6 @@ test('safeWsUrl rejects a ws (non-loopback) downgrade but allows loopback dev', 
   // host mismatch on a loopback base still rejected
   assert.equal(safeWsUrl('ws://localhost:9999/ws', 'http://localhost:8000', 'ws://localhost:8000/fb'), 'ws://localhost:8000/fb')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

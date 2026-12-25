@@ -38,3 +38,6 @@ test('machineHereOf: same machine other user / same user / other machine / old C
   assert.equal(machineHereOf({ machineFp: FP, osUser: 'MWDev' }, self, 'win32')?.sameUser, true)
   assert.equal(machineHereOf({ machineFp: FP, osUser: 'MWDev' }, self, 'linux')?.sameUser, false)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

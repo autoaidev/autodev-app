@@ -106,3 +106,6 @@ test('EventsDelta: feeds are independent, bounded, and reset() forgets them', ()
   d.reset()
   assert.equal(d.diff('y', y.token, page(1)).delta, false)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

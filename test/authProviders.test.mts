@@ -389,3 +389,6 @@ test('sign-in copy says sign-up is closed once and names the button that failed'
   assert.match(socialProviderUnavailable('google'), /Sign in with your browser/)
   assert.match(socialProviderUnavailable('github'), /GitHub sign-in is not available/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

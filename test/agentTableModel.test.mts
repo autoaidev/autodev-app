@@ -91,3 +91,6 @@ test('stored layout: cards / table / chat; anything else falls back to cards', (
   assert.equal(parseViewMode('cards'), 'cards')
   for (const junk of [null, undefined, '', 'grid', 'TABLE', 42]) assert.equal(parseViewMode(junk), 'cards')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

@@ -28,3 +28,6 @@ test('rejects paths outside the projects tree', () => {
     assert.equal(underProjects(bad), false, bad)
   }
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

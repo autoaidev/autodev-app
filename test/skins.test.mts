@@ -157,3 +157,6 @@ test('office watch panel: the timeline uses the block markdown renderer', () => 
   assert.match(timeline, /className="dv-md" dangerouslySetInnerHTML=\{\{ __html: renderMarkdown\(m\.text\) \}\}/)
   assert.doesNotMatch(timeline, /renderMarkdownInline/)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

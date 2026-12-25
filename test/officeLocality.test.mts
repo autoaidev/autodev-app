@@ -114,3 +114,6 @@ test('a tracked current-account workspace beats a stale other-account report', (
   const loc = classifyOfficeLocality(reported({ a: { user: 'chunkfs', sameUser: false } }, 'a'), tracked('a'), owners({}))
   assert.deepEqual(loc, { kind: 'current' })
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

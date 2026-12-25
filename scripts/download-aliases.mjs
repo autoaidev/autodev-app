@@ -71,9 +71,13 @@ export function refreshAliases(dir, log = () => {}) {
       continue;
     }
     const tmp = `${dst}.tmp-${process.pid}`;
-    fs.copyFileSync(src, tmp);
-    if (alias.endsWith('.AppImage')) fs.chmodSync(tmp, 0o755);
-    fs.renameSync(tmp, dst);
+    try {
+      fs.copyFileSync(src, tmp);
+      if (alias.endsWith('.AppImage')) fs.chmodSync(tmp, 0o755);
+      fs.renameSync(tmp, dst);
+    } finally {
+      if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
+    }
     log(`  updated  ${alias}  <-  ${newest}`);
     result.updated.push(alias);
   }

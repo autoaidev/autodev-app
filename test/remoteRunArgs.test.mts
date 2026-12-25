@@ -159,3 +159,6 @@ test('planBlocker: dry-run notes for not-logged-in / no office', () => {
   assert.ok(planBlocker({ office: 'o', notes: ['not logged in to Pixel Office — run `autodev login` first'] })?.needsLogin)
   assert.ok(planBlocker({ office: null, notes: ['no office chosen — pass --office <slug>'] })?.needsOffice)
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

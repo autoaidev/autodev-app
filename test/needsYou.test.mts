@@ -71,3 +71,6 @@ test('the "Needs you" label is used exactly for the agents the count includes', 
   assert.equal(STATE_LABEL.crashed, 'Failed')
   assert.equal(STATE_LABEL.stalled, 'Failed')
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()

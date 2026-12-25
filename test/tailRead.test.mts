@@ -63,3 +63,6 @@ test('escape-code-heavy tail widens the window until it has enough clean text', 
 test('missing file throws (caller degrades to undefined)', () => {
   assert.throws(() => readTail(join(dir, 'nope.txt')))
 })
+
+import { installTempCleanup } from './tmp.mts'
+installTempCleanup()
