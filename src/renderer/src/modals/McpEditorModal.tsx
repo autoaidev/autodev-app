@@ -2,7 +2,7 @@ import React from 'react'
 import { Modal, Button, Icon, InfoTip, ContextMenu, SegmentedTabs, type ContextMenuEntry } from '@renderer/ui'
 import { ServerRow } from '../components/mcp/ServerRow'
 import { McpRawJson } from '../components/mcp/McpRawJson'
-import { maskMcpJson } from '@renderer/lib/mcpSecretMask'
+import { maskMcpJson, maskSecretText } from '@renderer/lib/mcpSecretMask'
 import { McpCatalogList } from '../components/mcp/McpCatalogList'
 import { McpCatalogPicker } from '../components/mcp/McpCatalogPicker'
 import { summarize, metaFor, type McpServerStatus } from '../components/mcp/mcpStatus'
@@ -89,7 +89,9 @@ function ToolsPanel({
           Probing “{name}” for tools…
         </div>
       ) : error ? (
-        <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)' }}>{error}</div>
+        // A probe error can quote the server URL, credentials included ("Request cannot be
+        // constructed from a URL that includes credentials: https://user:pw@…").
+        <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)' }}>{maskSecretText(error)}</div>
       ) : !tools || tools.length === 0 ? (
         <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-4)' }}>This server advertises no tools.</div>
       ) : (
@@ -448,7 +450,7 @@ export function McpEditorModal(props: {
         </div>
         {statusError ? (
           <div style={{ padding: '10px 12px', background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', borderRadius: 'var(--r-card)', fontSize: 'var(--fs-desc)', color: 'var(--st-error-bright)' }}>
-            {statusError}
+            {maskSecretText(statusError)}
           </div>
         ) : servers.length === 0 ? (
           <div style={{ padding: '12px', fontSize: 'var(--fs-desc)', color: 'var(--tx-4)', textAlign: 'center' }}>
