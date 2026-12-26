@@ -43,7 +43,7 @@
  *   stopAll(): void          — kill+remove EVERY Operate PTY (log terms untouched).
  *   closeLogsForOffice(slug) — drop an office's log terms (loop stop is separate).
  *   closeLogsForPaths(paths) — drop the log terms of specific loops (hosted-office removal).
- *   setActiveTerm(id) · markEnded(id) · clearNotice()
+ *   setActiveTerm(id) · markEnded(id, end?) · clearNotice()
  *   reconcilePresence(presentSlugs): void
  *       Feed the set of office slugs present in the latest poll. Reaps the orphan
  *       Operate PTYs of an office that has been absent ABSENT_POLLS_TO_REAP polls
@@ -53,10 +53,10 @@
  *   getActiveId() · getEndedIds() · hasLiveTerms() · getNotice() · getSnapshot()
  *
  * Hook:
- *   useTerms(officeSlug?) → { terms, activeId, endedIds, notice }
+ *   useTerms(officeSlug?) → { terms, activeId, endedIds, exitById, notice }
  *       Live snapshot for rendering. With a slug, `terms` is scoped to that office
- *       (longest-match bucketed); without, it is every open term. `endedIds` feeds
- *       TerminalTabs; `notice` surfaces a reap/removal message (clearNotice to ack).
+ *       (longest-match bucketed); without, it is every open term. `endedIds` and
+ *       `exitById` feed TerminalTabs; `notice` surfaces a reap/removal message.
  *
  * No JSX, no design tokens — this is the PTY-lifecycle data layer the office view
  * consumes. The streamed log TEXT buffer is a separate concern (services/logBuffer).
@@ -66,6 +66,8 @@ import type { OpenTerm } from '../TerminalTabs'
 import { providerToCommand } from '../components/office/officeTypes'
 import type { OfficeAgent } from '../components/office/officeTypes'
 import { remapPath, type PathRemap } from '../lib/workspace'
+import { providerFromLaunch, type DirectPtyLaunch } from '../../../shared/ptyLaunch'
+import type { SessionEnd } from '../../../shared/sessionEnd'
 
 /**
  * Consecutive polls an office owning a live Operate PTY must be absent from the
@@ -86,7 +88,7 @@ type Api = {
     provider?: string,
     name?: string,
     separate?: boolean
-  ) => Promise<{ ok?: boolean; cwd?: string; mcpUrl?: string; command?: string; error?: string; note?: string }>
+  ) => Promise<{ ok?: boolean; cwd?: string; mcpUrl?: string; command?: string; launch?: DirectPtyLaunch; error?: string; note?: string }>
   officeEnsureWorkspace: (
     officeSlug: string,
     agentId: string,
@@ -103,6 +105,8 @@ const api = (): Api => (window as unknown as { api: Api }).api
 let terms: OpenTerm[] = [] // stable ref — replaced only on change
 let activeId = ''
 let endedIds: ReadonlySet<string> = new Set() // new Set only when it changes
+/** Why an ended pane stopped. Cleared when the pane is reopened or dropped. */
+let exitById: Readonly<Record<string, SessionEnd>> = {}
 let notice = ''
 
 /** Every office slug we have ever minted a term for — the bucketing dictionary. */
@@ -117,12 +121,13 @@ export interface TermSnapshot {
   terms: OpenTerm[]
   activeId: string
   endedIds: ReadonlySet<string>
+  exitById: Readonly<Record<string, SessionEnd>>
   notice: string
 }
-let snapshot: TermSnapshot = { terms, activeId, endedIds, notice }
+let snapshot: TermSnapshot = { terms, activeId, endedIds, exitById, notice }
 
 function emit(): void {
-  snapshot = { terms, activeId, endedIds, notice }
+  snapshot = { terms, activeId, endedIds, exitById, notice }
   listeners.forEach((cb) => cb())
 }
 
@@ -164,8 +169,16 @@ export function listForOffice(officeSlug: string): OpenTerm[] {
 function dropEnded(ids: Iterable<string>): void {
   const next = new Set(endedIds)
   let changed = false
-  for (const id of ids) if (next.delete(id)) changed = true
+  let exits: Record<string, SessionEnd> | null = null
+  for (const id of ids) {
+    if (next.delete(id)) changed = true
+    if (id in exitById) {
+      exits = exits ?? { ...exitById }
+      delete exits[id]
+    }
+  }
   if (changed) endedIds = next
+  if (exits) exitById = exits
 }
 
 /** Pick the fallback active id after `removed` ids leave, given the next list. */
@@ -217,7 +230,10 @@ export async function operate(
       // --continue) so Operate re-opens the existing session; fall back to the bare
       // provider command when main didn't supply one (ADD 2).
       command: r.command || providerToCommand(agent.provider),
-      provider: agent.provider
+      ...(r.launch?.file ? { launch: r.launch } : {}),
+      // A character with no provider of its own is launched on the default runner.
+      // The `-p` argument is that runner (grok-acp), which the card string may not say.
+      provider: providerFromLaunch(r.launch) || agent.provider
     }
   ]
   dropEnded([id])
@@ -434,7 +450,6 @@ export function setActiveTerm(id: string): void {
   emit()
 }
 
-/** Mark a term's PTY as exited (its pane stays mounted; TerminalTabs greys it). */
 /**
  * Point existing log panes at new workspace paths (after a workspace-folder move the
  * same office character's loop restarts under a different folder). `pathFor` maps a
@@ -492,9 +507,20 @@ export function remapPaths(map: readonly PathRemap[]): void {
   emit()
 }
 
-export function markEnded(id: string): void {
-  if (endedIds.has(id)) return
-  endedIds = new Set(endedIds).add(id)
+/** Mark a term's PTY as exited (the pane stays mounted). `end` is the exit code and the last lines. */
+export function markEnded(id: string, end?: SessionEnd): void {
+  // A late exit for a tab the user already closed must not resurrect that id.
+  if (!terms.some((t) => t.id === id)) return
+  const already = endedIds.has(id)
+  const prev = exitById[id]
+  const same = !!end && !!prev
+    && prev.exitCode === end.exitCode
+    && prev.summary === end.summary
+    && prev.detail === end.detail
+    && prev.needsGrokSignIn === end.needsGrokSignIn
+  if (already && (!end || same)) return
+  if (!already) endedIds = new Set(endedIds).add(id)
+  if (end) exitById = { ...exitById, [id]: end }
   emit()
 }
 
@@ -579,7 +605,7 @@ export function hasLiveTerms(): boolean {
 /* ------------------------------------------------------------------- hooks -- */
 
 /**
- * useTerms(officeSlug?) → { terms, activeId, endedIds, notice }
+ * useTerms(officeSlug?) → { terms, activeId, endedIds, exitById, notice }
  * Live registry snapshot for rendering the terminal panes. With `officeSlug`,
  * `terms` is scoped to that office (longest-match bucketed) so switching offices
  * never mixes another office's panes; without it, every open term is returned.
@@ -593,6 +619,7 @@ export function useTerms(officeSlug?: string): TermSnapshot {
       terms: officeSlug ? snap.terms.filter((t) => ownerSlug(t.id) === officeSlug) : snap.terms,
       activeId: snap.activeId,
       endedIds: snap.endedIds,
+      exitById: snap.exitById,
       notice: snap.notice
     }),
     [snap, officeSlug]

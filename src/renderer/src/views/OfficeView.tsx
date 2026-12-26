@@ -9,6 +9,7 @@ import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel
 import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
+import type { SessionEnd } from '../../../shared/sessionEnd'
 import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
@@ -113,7 +114,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // ── connection + office list + conversations (owned by officeService) ──
   const office = officeService.useOffice()
   // ── open Operate/log terminals (owned by termRegistry) ──
-  const { terms: allTerms, activeId, endedIds, notice } = termRegistry.useTerms()
+  const { terms: allTerms, activeId, endedIds, exitById, notice } = termRegistry.useTerms()
   // One-line notes from a hosted office following its roster (leader added/removed someone).
   const hostedNotes = useHostedNotes()
   // Make any character the team leader / remove it (card ⋯ menu; owner-only).
@@ -1591,7 +1592,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const operating = officeTerms.length > 0
 
   // Shared pane handlers — the registry owns term ids/lifecycle, so these are office-agnostic.
-  const onTermExit = (id: string): void => { termRegistry.markEnded(id); void officeService.refresh() }
+  const onTermExit = (id: string, end?: SessionEnd): void => {
+    termRegistry.markEnded(id, end)
+    // A bare "[session ended]" used to hide an expired grok login. The tab keeps
+    // a Sign in button; open the existing sign-in dialog as well.
+    if (end?.needsGrokSignIn) {
+      const term = allTerms.find((t) => t.id === id)
+      const agent = office.agents.find((a) => a.id === term?.agentId)
+      const provider = term?.provider || agent?.provider || ''
+      if (agent && /grok/i.test(provider)) setSignInAgent(agent)
+    }
+    void officeService.refresh()
+  }
 
   // The focused character's office stream — its pane when it has no tab of its own
   // (offline, running on another PC, or its tab was closed).
@@ -1731,6 +1743,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           }}
           onClose={(id) => void closeTab(id)}
           onExit={onTermExit}
+          exitById={exitById}
+          onGrokSignIn={(agentId) => {
+            const agent = office.agents.find((a) => a.id === agentId)
+            if (agent) setSignInAgent(agent)
+          }}
           sessionExists={(t) => existingSession(agentById(t.agentId)?.ownSession)}
           noteFor={(t) => (t.ownSession ? secondCopyNote(agentById(t.agentId)?.ownSession) : null)}
           // Only the one on screen is drawn (it reads nothing while hidden).
