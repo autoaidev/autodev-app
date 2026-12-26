@@ -31,7 +31,13 @@ const SECRET_ASSIGN = /("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token
 const FLAG = /(^|[\s])(--?(?:key|token|api[-_]?key|secret|password|auth(?:orization)?|bearer)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi
 const URL_USER = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^@\s/]+)(@)/gi
 const QUERY = /([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)=)[^&\s#]+/gi
-const PREFIX = /\b(?:agt|pat|sk|xai|ghp|github_pat)_[A-Za-z0-9_-]{6,}\b/g
+const PREFIX = /\b(?:agt|pat|sk|xai|gh[pousr]|github_pat|msk)_[A-Za-z0-9_-]{6,}\b/g
+/** Shapes the CLI's outbound redactor (core/redactSecrets) also removes. */
+const VENDOR = /\bAIza[0-9A-Za-z_-]{25,}|\bxox[baprs]-[0-9A-Za-z-]{20,}|\bAKIA[0-9A-Z]{16}\b/g
+const PEM = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
+/** Session cookies and OAuth codes / id tokens in a callback URL or a header. */
+const COOKIE = /((?:laravel_session|XSRF-TOKEN)=)[^\s;,&]{8,}/gi
+const OAUTH_QUERY = /([?&#](?:code|id_token|client_secret)=)[^&\s#]+/gi
 const SK_HYPHEN = /\bsk-[A-Za-z0-9_-]{12,}\b/g
 const XAI_HYPHEN = /\bxai-[A-Za-z0-9_-]{12,}\b/g
 /** `XAI_API_KEY=…`, `api_key: …`, `token=…` — the value, not the label. */
@@ -53,12 +59,16 @@ export function stripTerminal(s: string): string {
 export function redactSecrets(text: string): string {
   if (!text) return text
   return text
+    .replace(PEM, '[redacted private key]')
     .replace(BEARER, 'Bearer [redacted]')
     .replace(SECRET_ASSIGN, '$1[redacted]$3')
     .replace(ASSIGN, '$1[redacted]')
     .replace(FLAG, (_all, lead: string, flag: string) => `${lead}${flag}[redacted]`)
     .replace(URL_USER, '$1[redacted]$3')
     .replace(QUERY, '$1[redacted]')
+    .replace(OAUTH_QUERY, '$1[redacted]')
+    .replace(COOKIE, '$1[redacted]')
+    .replace(VENDOR, '[redacted]')
     .replace(JWT, '[redacted]')
     .replace(SK_HYPHEN, '[redacted]')
     .replace(XAI_HYPHEN, '[redacted]')

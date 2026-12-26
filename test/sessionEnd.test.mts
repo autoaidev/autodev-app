@@ -125,3 +125,23 @@ test('hyphen keys and assignments are removed from the banner', () => {
 })
 
 installTempCleanup()
+
+test('redactSecrets also removes the shapes the CLI redactor covers', () => {
+  const lines = [
+    'gho_' + 'a'.repeat(36),
+    'ghs_' + 'b'.repeat(36),
+    'msk_' + 'c'.repeat(24),
+    'AIza' + 'd'.repeat(33),
+    'xoxb-1234567890-' + 'e'.repeat(24),
+    'AKIA' + 'ABCDEFGHIJKLMNOP',
+    'Cookie: laravel_session=' + 'f'.repeat(40),
+    'https://auth.x.ai/callback?code=' + 'g'.repeat(30) + '&state=ok'
+  ]
+  for (const l of lines) {
+    const out = redactSecrets(l)
+    assert.match(out, /\[redacted/, l)
+    assert.equal(/(.)\1{15,}/.test(out), false, `secret survived: ${out}`)
+  }
+  assert.equal(redactSecrets('-----BEGIN RSA PRIVATE KEY-----'), '[redacted private key]')
+  assert.match(redactSecrets('https://auth.x.ai/callback?code=abcdefghijkl&state=ok'), /state=ok/)
+})

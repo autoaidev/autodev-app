@@ -7,8 +7,8 @@ import { stripAnsi } from '@renderer/lib/ansi'
 import { runModeLabel } from '@renderer/lib/providers'
 import { leaderFirst } from '@renderer/lib/leader'
 import { LeaderBadge } from '@renderer/ui/LeaderBadge'
-import type { DirectPtyLaunch } from '../../../shared/ptyLaunch'
-import type { SessionEnd } from '../../../shared/sessionEnd'
+import type { DirectPtyLaunch } from '../../shared/ptyLaunch'
+import type { SessionEnd } from '../../shared/sessionEnd'
 
 /**
  * One open pane in the office view. Three kinds:

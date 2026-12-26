@@ -1619,6 +1619,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // of this app is here by definition and is re-operated.
   const retryCharacterSignIn = async (a: OfficeAgent): Promise<RetryOutcome> => {
     if (liveOpTermId(a.officeSlug, a.id)) { await restartCharacter(a); return 'restarted' }
+    // Its card-Connect terminal ended (signed out). The PTY exit dropped the tracked
+    // row, so there is no folder entry to restart: connect it again instead of
+    // reporting it as running.
+    const opBase = `op-${a.officeSlug}-${a.id}`
+    if (allTerms.some((t) => t.kind === 'pty' && (t.id === opBase || t.id.startsWith(`${opBase}#`)) && endedIds.has(t.id))) {
+      await operate(a)
+      actions.toast(`Restarted ${a.name}`)
+      return 'restarted'
+    }
     const local = localOf(a)
     if (local?.elsewhere || onOtherMachine(a)) return 'elsewhere'
     // No folder of it here: nothing of ours to restart (the banner offers no retry).

@@ -2,8 +2,8 @@ import { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import type { DirectPtyLaunch } from '../../../shared/ptyLaunch'
-import { describeSessionEnd, type SessionEnd } from '../../../shared/sessionEnd'
+import type { DirectPtyLaunch } from '../../shared/ptyLaunch'
+import { describeSessionEnd, type SessionEnd } from '../../shared/sessionEnd'
 
 // React.StrictMode (dev only) mounts an effect, tears it down, then re-mounts it
 // synchronously — which would ptyKill(id) then respawn the PTY on every mount,
@@ -95,7 +95,10 @@ export default function TerminalPane({
     // the session is running.
     void window.api
       .ptySpawn(id, { cwd, command, cols: term.cols, rows: term.rows, keepShell, launch, gen })
-      .then((res: { ok?: true; error?: string } | undefined) => {
+      .then((res: { ok?: true; gen?: number; error?: string } | undefined) => {
+        // Main reuses a live PTY for this id (renderer reload, a second mount) and
+        // answers with that process's generation. Follow it, or its exit is ignored.
+        if (typeof res?.gen === 'number' && res.gen !== gen) { gen = res.gen; paneGens.set(id, gen) }
         if (res?.error) {
           term.write('\r\n\x1b[31mFailed to start session: ' + res.error + '\x1b[0m\r\n')
           onExit?.(describeSessionEnd(1, res.error))
