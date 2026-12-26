@@ -1,3 +1,6 @@
+import type { DirectPtyLaunch } from '../shared/ptyLaunch'
+import { loopLaunchEnv } from './loopLaunchEnv'
+
 /**
  * operateCommand — the pure builder for an Operate pane's raw-TUI launch command.
  *
@@ -122,12 +125,13 @@ function shSingleQuote(s: string): string {
  * written by the caller's office bind), posts started/completed to the office chat,
  * and shows online — identical to `autodev office <slug>` and `office:spawnOffice`.
  *
- * The command is handed to a PTY as `sh -lc "<cmd>"` (unix) / `cmd /d /s /c "<cmd>"`
- * (win32), so it must be a self-contained shell line. We run the EXACT bundled CLI
- * via its resolved node runner (absolute paths, double-quoted for spaces) rather
- * than a bare `autodev`, because `autodev` is frequently not on a GUI PATH even
- * though the app bundles the CLI. When the runner is Electron's own node we must
- * export ELECTRON_RUN_AS_NODE=1 (the "ELECTRON_RUN_AS_NODE trap"), per-platform.
+ * `command` (this function) is the human-readable shell line for the tab tooltip.
+ * The PTY does NOT run it: node-pty on Windows escapes the quotes and cmd.exe
+ * then fails at once. {@link buildLoopOperateLaunch} is what actually starts.
+ * The line still names the resolved node runner (absolute paths) rather than a
+ * bare `autodev`, which is frequently not on a GUI PATH. When the runner is
+ * Electron's own node the line shows the ELECTRON_RUN_AS_NODE prefix; the launch
+ * puts that in the environment instead.
  */
 export function buildLoopOperateCommand(
   opts: { nodeCmd: string; cliJs: string; dir: string; provider: string; electronRunAsNode?: boolean },
@@ -143,6 +147,46 @@ export function buildLoopOperateCommand(
   // POSIX: single-quote each path; `VAR=val cmd` inline-env prefix when Electron-node.
   const core = `${shSingleQuote(opts.nodeCmd)} ${shSingleQuote(opts.cliJs)} start ${shSingleQuote(opts.dir)} -p ${provider}`
   return opts.electronRunAsNode ? `ELECTRON_RUN_AS_NODE=1 ${core}` : core
+}
+
+/**
+ * How a card's Connect button actually starts an ACP loop.
+ *
+ * `command` is the same shell line as {@link buildLoopOperateCommand} (tooltip).
+ * `launch` is what the PTY runs: the Node binary plus argv, no shell. On Windows
+ * node-pty feeds one cmd.exe `/c` argument through `argsToCommandLine`, which
+ * rewrites every `"` as `\"`. cmd.exe does not treat that as a quote, so a line
+ * whose paths are double-quoted (every loop command, and the bundled-Node
+ * `set "ELECTRON_RUN_AS_NODE=1" && …` fallback) exits immediately. Connect all
+ * never hits that path — it uses `child_process.spawn(node, argv)`. This matches it.
+ */
+export function buildLoopOperateLaunch(
+  opts: {
+    nodeCmd: string
+    cliJs: string
+    dir: string
+    provider: string
+    electronRunAsNode?: boolean
+    /** Extra env (leader mode, workspace root, attached). Applied on top of the Node choice. */
+    extraEnv?: Record<string, string>
+  },
+  platform: NodeJS.Platform = process.platform
+): { command: string; launch: DirectPtyLaunch } {
+  const provider = String(opts.provider ?? '').trim() || 'grok-acp'
+  // Same keys AgentManager.start sets, except AUTODEV_EXIT_WITH_PARENT: the
+  // PTY's parent is not the app (on Windows it is ConPTY), so inheriting that
+  // flag ends the session at once. extraEnv still overlays leader / root / attached.
+  const built = loopLaunchEnv({ electronRunAsNode: !!opts.electronRunAsNode, exitWithParent: false })
+  const env: Record<string, string> = { ...built.env, ...(opts.extraEnv ?? {}) }
+  return {
+    command: buildLoopOperateCommand({ ...opts, provider }, platform),
+    launch: {
+      file: opts.nodeCmd,
+      args: [opts.cliJs, 'start', opts.dir, '-p', provider],
+      env,
+      unset: built.unset
+    }
+  }
 }
 
 /** `fresh` = a new conversation: the folder's last one is (or may be) the user's. */

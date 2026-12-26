@@ -17,6 +17,9 @@ import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
 import { startupTempPrune, measureForSettings, cleanupForSettings } from './tempPrune'
 import { killTree } from './killTree'
+import { handoffOperate } from './operateHandoff'
+import { reapGrokLeader } from './leaderStop'
+import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import { registerRemoteRunIpc, disposeRemoteRuns } from './remoteRun'
 import type { McpCatalogServer, McpJsonEntry } from './agentManager'
 import * as appSettings from './appSettings'
@@ -776,11 +779,47 @@ function ownSessionEnded(id: string): void {
   ownSessions.invalidate()
 }
 
+/** Card-Connect PTYs that asked for the grok leader daemon. */
+const leaderPtyIds = new Set<string>()
+/** Folders whose leader outlived a spontaneous loop exit. Quit still reaps them. */
+const leaderRoots = new Set<string>()
+
+function rememberLeaderPty(id: string, opts: { cwd?: string; launch?: DirectPtyLaunch } | undefined): void {
+  if (opts?.launch?.env?.AUTODEV_GROK_LEADER !== '1' || !opts.cwd) return
+  leaderPtyIds.add(id)
+  leaderRoots.add(opts.cwd)
+}
+
+/** User Stop / Close of the loop that started the leader. A crash, a reauth
+ *  exit, a sign-in pane, or a Claude pane in the same folder does not come here,
+ *  so a detached leader another session still uses stays up. */
+function reapLeaderOnUserStop(id: string, keepLeader = false): void {
+  const cwd = operatePtyCwd.get(id)
+  const alive = ptys.pidOf(id) !== undefined
+  const wasLeader = leaderPtyIds.delete(id)
+  if (!wasLeader || !alive || !cwd) return
+  // Restart passes keepLeader so the next loop reattaches to the warm daemon.
+  // Quit still reaps leaderRoots if nothing takes it over.
+  if (keepLeader) return
+  for (const other of leaderPtyIds) {
+    if (operatePtyCwd.get(other) === cwd) return
+  }
+  if (existsSync(join(cwd, '.autodev', 'leader.json'))) reapGrokLeader(cwd)
+  leaderRoots.delete(cwd)
+}
+
 ptys.on('exit', (d) => {
   broadcast('pty:exit', d)
   ownSessionEnded(d.id)
   const cwd = operatePtyCwd.get(d.id)
-  if (cwd) { operatePtyCwd.delete(d.id); manager.endOperate(cwd) }
+  if (cwd) {
+    operatePtyCwd.delete(d.id)
+    // Do not reap here. This also fires for a Claude pane, the grok login pane,
+    // and a loop that died on its own (reauth exits 0). Connect all leaves the
+    // detached leader up across those. A user Stop reaps; quit reaps the rest.
+    leaderPtyIds.delete(d.id)
+    manager.endOperate(cwd)
+  }
 })
 
 // --- IPC -------------------------------------------------------------------
@@ -840,6 +879,7 @@ ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
       // Capture the OS pid BEFORE kill() drops the entry, then reap grok's whole
       // child tree (essential on Windows where the PTY kill leaves it alive).
       const pid = ptys.pidOf(id)
+      reapLeaderOnUserStop(id, keepLeader === true)
       ptys.kill(id); killed = true
       killTree(pid)
     }
@@ -1034,14 +1074,16 @@ ipcMain.handle('sessions:message', (_e, file: string, id: string) => sessions.fu
 ipcMain.handle('sessions:open', (_e, file: string) => { sessions.open(file); return true })
 ipcMain.handle('sessions:close', (_e, file: string) => { sessions.close(file); return true })
 // --- Interactive PTY panes (spawn: run `claude` in a chosen folder) --------
-ipcMain.handle('pty:spawn', (_e, id: string, opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean }) => {
+ipcMain.handle('pty:spawn', (_e, id: string, opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean; launch?: DirectPtyLaunch; gen?: number }) => {
   // An Operate PTY's cwd is remembered so its exit de-registers the tracked office
   // character (Change 1). Operate ids are `op-<officeSlug>-<agentId>[#gen]`.
-  return operatePtys.spawn(id, opts)
+  const r = operatePtys.spawn(id, opts)
+  if (!('error' in r)) rememberLeaderPty(id, opts)
+  return r
 })
 ipcMain.handle('pty:write', (_e, id: string, data: string) => { ptys.write(id, data); return true })
 ipcMain.handle('pty:resize', (_e, id: string, cols: number, rows: number) => { ptys.resize(id, cols, rows); return true })
-ipcMain.handle('pty:kill', (_e, id: string) => { ptys.kill(id); ownSessionEnded(id); return true })
+ipcMain.handle('pty:kill', (_e, id: string) => { reapLeaderOnUserStop(id); ptys.kill(id); ownSessionEnded(id); return true })
 // --- Remote pixel-office: connect + list + operate agents -------------------
 // After a fresh login / token re-verify, immediately refresh office presence so
 // the Agents list reflects online characters without waiting for the 8s poll.
@@ -1205,39 +1247,63 @@ ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string
   // Run by the user's own session → never a second agent in that folder.
   const refused = cf.sessionOperateRefusal(officeSlug, agentId, agentSlug, name)
   if (refused) return { error: refused }
-  // MUTUAL EXCLUSION: operating a character and running its tracked LOOP both use
-  // the SAME scratch dir (<workspace root>/<slug>/<agentSlug>). Running both
-  // launches TWO grok/claude processes in that one dir, fighting over the single
-  // office connection + provider session (task_already_running / "Grok stopped
-  // before this turn finished" / endless retry). So BEFORE launching the Operate
-  // PTY, STOP any tracked, non-operating LOOP at that exact dir — leaving only one.
-  // resolveOperateCwd derives the same dir operate() will use, so we can stop the
-  // loop up-front (stopping after operate() returns is too late — grok has launched).
+  // The Operate PTY and a loop share one folder and one harness lock. Every
+  // operate() check (not authed, bind, Node, LOOP_WOULD_JOIN, …) runs FIRST.
+  // Only when those pass do we stop the old loop and wait for the lock. A
+  // failed check leaves a loop this app did not start (a terminal `autodev
+  // office`) running. If the stop itself throws after a loop was signaled,
+  // the error comes back with Restart previous so the folder is not left empty.
+  const cwd = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
+  const effective = resolveOperateProvider(provider, appSettings.getDefaultProvider()) || undefined
+  // Leader vs tree-kill is the loop that is running now. operate() rewrites the
+  // folder's provider before the lock is released; reading it again after that
+  // would follow the session that has not started.
+  const leaderAtStop = cwd ? manager.leaderModeFor(cwd) : false
+  let stoppedPath: string | null = null
   try {
-    const cwd = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
-    if (cwd && manager.list().some((s) => s.path === cwd) && !manager.isOperating(cwd)) {
-      manager.stop(cwd) // kills the loop + marks stay-stopped so the supervisor won't respawn it
+    const r = await handoffOperate({
+      path: cwd,
+      loopRunning: !!(cwd && manager.isRunning(cwd)),
+      alreadyOperating: !!(cwd && manager.isOperating(cwd)),
+      provider: effective,
+      prepare: () => office.operate(officeSlug, agentId, agentSlug, provider ?? '', { separate: separate === true, conversationInUse, loopWouldJoin }),
+      releaseLock: async () => {
+        if (!cwd || manager.isOperating(cwd)) return false
+        try {
+          const stopped = await manager.releaseLockForOperate(cwd, leaderAtStop)
+          if (stopped) stoppedPath = cwd
+          return stopped
+        } catch (e) {
+          // The loop may already have been signaled. Remember the folder so
+          // the catch below can offer Restart previous.
+          stoppedPath = cwd
+          throw e
+        }
+      }
+    })
+    if ('error' in r) return r
+    // Register the operating character as a tracked Agents-tab row (Change 1) so it
+    // shows in the fleet while its Operate PTY runs. De-registered on PTY exit (see
+    // the ptys 'exit' handler). Idempotent by scratch dir — re-operating never dupes.
+    if (r.cwd) {
+      try {
+        manager.registerOperate(r.cwd, {
+          name: name || agentSlug || agentId,
+          // The EFFECTIVE runner (character's own, else the default runner) so the
+          // Agents-tab row shows what actually launched.
+          provider: effective,
+          officeSlug,
+          officeAgentSlug: agentSlug || agentId,
+          officeAgentId: agentId
+        })
+      } catch { /* tracking is best-effort — never fail the operate launch */ }
     }
-  } catch { /* pre-stop is best-effort — never block the operate launch */ }
-  const r = await office.operate(officeSlug, agentId, agentSlug, provider ?? '', { separate: separate === true, conversationInUse, loopWouldJoin })
-  // Register the operating character as a tracked Agents-tab row (Change 1) so it
-  // shows in the fleet while its Operate PTY runs. De-registered on PTY exit (see
-  // the ptys 'exit' handler). Idempotent by scratch dir — re-operating never dupes.
-  if ((r as { ok?: boolean; cwd?: string }).ok && (r as { cwd?: string }).cwd) {
-    const cwd = (r as { cwd: string }).cwd
-    try {
-      manager.registerOperate(cwd, {
-        name: name || agentSlug || agentId,
-        // The EFFECTIVE runner (character's own, else the default runner) so the
-        // Agents-tab row shows what actually launched.
-        provider: resolveOperateProvider(provider, appSettings.getDefaultProvider()) || undefined,
-        officeSlug,
-        officeAgentSlug: agentSlug || agentId,
-        officeAgentId: agentId
-      })
-    } catch { /* tracking is best-effort — never fail the operate launch */ }
+    return r
+  } catch (e) {
+    const message = String((e as Error)?.message ?? e)
+    if (stoppedPath) return { error: message, restartPrevious: { path: stoppedPath, ...(effective ? { provider: effective } : {}) } }
+    return { error: message }
   }
-  return r
 }))
 // "Connect" on a character run by the user's own session while none is running: carry on
 // its folder's last conversation in an interactive terminal here. Explicit click only —
@@ -2190,4 +2256,18 @@ app.whenReady().then(() => {
 // Only truly quit when no agents are running (else the window-close guard has
 // hidden us to the tray and the loops keep going).
 app.on('window-all-closed', () => { if (process.platform !== 'darwin' && manager.runningCount() === 0) app.quit() })
-app.on('before-quit', () => { quitting = true; clearInterval(ownSessionTimer); ownSessionReporter.stop(); manager.disposeAll(); sessions.closeAll(); ptys.killAll(); disposeRemoteRuns(); reapMcpDoctors() })
+app.on('before-quit', () => {
+  quitting = true
+  clearInterval(ownSessionTimer)
+  ownSessionReporter.stop()
+  manager.disposeAll()
+  // A card Connect leader whose loop already exited is no longer in the manager's
+  // path list (endOperate dropped it). Reap that daemon too; leader-stop is a
+  // no-op when the folder never wrote leader.json.
+  for (const root of leaderRoots) reapGrokLeader(root, { detached: true })
+  leaderRoots.clear()
+  sessions.closeAll()
+  ptys.killAll()
+  disposeRemoteRuns()
+  reapMcpDoctors()
+})

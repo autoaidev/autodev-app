@@ -9,11 +9,9 @@
  * (The office-presence duplicate path still exits 0 = a clean end.)
  */
 
-/** CLI EXIT_ROOT_BUSY (commands/start.ts): another loop/harness owns the workspace. */
-export const EXIT_ROOT_BUSY = 75
+import { EXIT_ROOT_BUSY } from '../shared/loopExit'
 
-export const ROOT_BUSY_MESSAGE =
-  'Already running in this workspace — another autodev loop or harness owns it (.autodev/harness.lock). Stop that one first, then Start.'
+export { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE } from '../shared/loopExit'
 
 /**
  * Restart overlap budget. A restart is stop → short gap → start, and the old loop

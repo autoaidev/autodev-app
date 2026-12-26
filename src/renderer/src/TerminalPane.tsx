@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
+import type { DirectPtyLaunch } from '../../shared/ptyLaunch'
+import { describeSessionEnd, type SessionEnd } from '../../shared/sessionEnd'
 
 // React.StrictMode (dev only) mounts an effect, tears it down, then re-mounts it
 // synchronously — which would ptyKill(id) then respawn the PTY on every mount,
@@ -12,11 +14,16 @@ import '@xterm/xterm/css/xterm.css'
 // the two invocations of the same pane share it. (No-op in the production AppImage,
 // which doesn't double-invoke effects.)
 const pendingKills = new Map<string, ReturnType<typeof setTimeout>>()
+/** Generation of the live process for an id. StrictMode remounts reuse it (the
+ *  kill is cancelled). A real close drops it, so the next open does not treat
+ *  the previous process's exit as its own. */
+const paneGens = new Map<string, number>()
+let nextPtyGen = 1
 
 /** A live terminal pane backed by a main-process PTY (runs `claude` in a folder). */
 export default function TerminalPane({
-  id, cwd, command, onExit, keepShell
-}: { id: string; cwd: string; command?: string; onExit?: () => void; keepShell?: boolean }): JSX.Element {
+  id, cwd, command, launch, onExit, keepShell
+}: { id: string; cwd: string; command?: string; launch?: DirectPtyLaunch; onExit?: (end: SessionEnd) => void; keepShell?: boolean }): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -70,8 +77,16 @@ export default function TerminalPane({
       // The banner arrives before the canvas has painted under VNC — nudge once.
       if (firstData) { firstData = false; requestAnimationFrame(refit) }
     })
-    const offExit = window.api.onPtyExit(({ id: pid }: { id: string; exitCode: number }) => {
-      if (pid === id) { term.write('\r\n\x1b[90m[session ended]\x1b[0m\r\n'); onExit?.() }
+    let gen = paneGens.get(id)
+    if (gen == null) { gen = nextPtyGen++; paneGens.set(id, gen) }
+    const offExit = window.api.onPtyExit((d) => {
+      if (d.id !== id || d.gen !== gen) return
+      // Always say why. The main process sends the exit code and the last lines
+      // (secrets already redacted). A pane that only printed "[session ended]"
+      // hid a Windows launch failure and a grok sign-in.
+      const end = d.detail ? d : describeSessionEnd(typeof d.exitCode === 'number' ? d.exitCode : null, '')
+      term.write('\r\n\x1b[33m' + end.detail.replace(/\r?\n/g, '\r\n') + '\x1b[0m\r\n')
+      onExit?.(end)
     })
 
     // Surface a spawn failure IN the pane. PtyManager.spawn returns {error} (bad
@@ -79,16 +94,20 @@ export default function TerminalPane({
     // without this the pane stays a blank black box forever while the UI claims
     // the session is running.
     void window.api
-      .ptySpawn(id, { cwd, command, cols: term.cols, rows: term.rows, keepShell })
-      .then((res: { ok?: true; error?: string } | undefined) => {
+      .ptySpawn(id, { cwd, command, cols: term.cols, rows: term.rows, keepShell, launch, gen })
+      .then((res: { ok?: true; gen?: number; error?: string } | undefined) => {
+        // Main reuses a live PTY for this id (renderer reload, a second mount) and
+        // answers with that process's generation. Follow it, or its exit is ignored.
+        if (typeof res?.gen === 'number' && res.gen !== gen) { gen = res.gen; paneGens.set(id, gen) }
         if (res?.error) {
           term.write('\r\n\x1b[31mFailed to start session: ' + res.error + '\x1b[0m\r\n')
-          onExit?.()
+          onExit?.({ ...describeSessionEnd(1, res.error), launchFailed: true, message: res.error })
         }
       })
       .catch((e: unknown) => {
-        term.write('\r\n\x1b[31mFailed to start session: ' + String((e as Error)?.message ?? e) + '\x1b[0m\r\n')
-        onExit?.()
+        const msg = String((e as Error)?.message ?? e)
+        term.write('\r\n\x1b[31mFailed to start session: ' + msg + '\x1b[0m\r\n')
+        onExit?.({ ...describeSessionEnd(1, msg), launchFailed: true, message: msg })
       })
 
     const ro = new ResizeObserver(() => {
@@ -101,7 +120,7 @@ export default function TerminalPane({
       clearTimeout(t1); clearTimeout(t2)
       dispInput.dispose(); offData(); offExit(); ro.disconnect()
       // Defer the kill so an immediate StrictMode remount can cancel it (above).
-      const timer = setTimeout(() => { pendingKills.delete(id); void window.api.ptyKill(id) }, 0)
+      const timer = setTimeout(() => { pendingKills.delete(id); paneGens.delete(id); void window.api.ptyKill(id) }, 0)
       pendingKills.set(id, timer)
       term.dispose()
     }

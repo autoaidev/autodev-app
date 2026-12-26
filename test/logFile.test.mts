@@ -16,6 +16,14 @@ test('redactSecrets masks token shapes and labelled secrets, keeps ordinary text
   assert.equal(redactSecrets('login ok peter@example.com cookies: 3'), 'login ok peter@example.com cookies: 3')
 })
 
+test('redactSecrets removes a private key that spans lines', () => {
+  const body = 'MIIEowIBAAKCAQEA0123456789abcdef'
+  const pem = `-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----`
+  const out = redactSecrets(pem)
+  assert.doesNotMatch(out, new RegExp(body))
+  assert.match(out, /\[redacted private key\]/)
+})
+
 test('installFileLog tees console output into main.log (rotating an oversized old log)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'logfile-'))
   try {

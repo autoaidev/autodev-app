@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { CloudTeammateOptions, CloudPayload } from '../shared/cloudTeammate'
 import type { CloudAgentsFetch, CloudAgentsPrefs, CloudAgentsSave } from '../shared/cloudAgentsAccount'
 import type { AuthProviders, SocialVia } from '../shared/authProviders'
+import type { DirectPtyLaunch } from '../shared/ptyLaunch'
+import type { SessionEnd } from '../shared/sessionEnd'
 
 /** "Run remotely" (AUT-54) — mirrors main/remoteRunArgs.ts (CLI `autodev remote run` contract). */
 export interface RemoteRunRequest {
@@ -462,12 +464,12 @@ const api = {
   sessionClose: (file: string) => ipcRenderer.invoke('sessions:close', file),
   onSessionData: (cb: (d: { file: string; msgs: any[] }) => void) => sub('session:data', cb),
   // Interactive PTY panes — spawn `claude` (or a shell) in a folder
-  ptySpawn: (id: string, opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean }) => ipcRenderer.invoke('pty:spawn', id, opts),
+  ptySpawn: (id: string, opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean; launch?: DirectPtyLaunch; gen?: number }) => ipcRenderer.invoke('pty:spawn', id, opts),
   ptyWrite: (id: string, data: string) => ipcRenderer.invoke('pty:write', id, data),
   ptyResize: (id: string, cols: number, rows: number) => ipcRenderer.invoke('pty:resize', id, cols, rows),
   ptyKill: (id: string) => ipcRenderer.invoke('pty:kill', id),
   onPtyData: (cb: (d: { id: string; data: string }) => void) => sub('pty:data', cb),
-  onPtyExit: (cb: (d: { id: string; exitCode: number }) => void) => sub('pty:exit', cb),
+  onPtyExit: (cb: (d: SessionEnd & { id: string; gen?: number }) => void) => sub('pty:exit', cb),
   // Remote pixel-office — connect + list + operate agents
   officeLogin: (baseUrl: string, email: string, password: string) => ipcRenderer.invoke('office:login', baseUrl, email, password),
   /** One-click Pixel Office connect (OAuth PKCE, scope account → pat_…).

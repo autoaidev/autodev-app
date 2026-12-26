@@ -291,3 +291,6 @@
   pointer-events: none;
 }
 .ad-cc.is-offline::before { opacity: .55; }
+/* A pane that just ended is Needs you / Error, not a dimmed Offline card. */
+.ad-cc.has-pane-end > :not(.ad-cc-foot) { opacity: 1; }
+.ad-cc.has-pane-end::before { opacity: 1; }

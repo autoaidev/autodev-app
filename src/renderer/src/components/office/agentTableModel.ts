@@ -15,7 +15,7 @@
 export type StatusTone = 'good' | 'warn' | 'neutral'
 
 export interface CharacterStatus {
-  key: 'needs-you' | 'sign-in' | 'waiting' | 'working' | 'live' | 'offline'
+  key: 'needs-you' | 'sign-in' | 'waiting' | 'working' | 'live' | 'offline' | 'error'
   variant: StatusTone
   label: string
   /** Ascending status sort: needs you first, offline last. */
@@ -28,7 +28,22 @@ export interface CharacterStatus {
  * wins over Offline: when the provider (or the office) is down the local loop is the
  * truth, and it is alive and will continue by itself.
  */
-export function characterStatus(s: { online: boolean; needsYou: boolean; needsAuth: boolean; working: boolean; waitingFor?: string }): CharacterStatus {
+export function characterStatus(s: {
+  online: boolean
+  needsYou: boolean
+  needsAuth: boolean
+  working: boolean
+  waitingFor?: string
+  /**
+   * Set only when THIS app's terminal just ended. It wins over Offline, so a
+   * card does not read "Offline" after a sign-in failure or a crash. Absent
+   * (a remote loop, a clean exit) keeps the old order, including offline
+   * winning over a stale needsAuth flag.
+   */
+  paneEnd?: 'needs-auth' | 'error' | null
+}): CharacterStatus {
+  if (s.paneEnd === 'needs-auth') return { key: 'needs-you', variant: 'warn', label: 'Needs you', rank: 0 }
+  if (s.paneEnd === 'error') return { key: 'error', variant: 'warn', label: 'Error', rank: 0.25 }
   if (s.waitingFor && !s.needsAuth) return { key: 'waiting', variant: 'warn', label: `Waiting for ${s.waitingFor}`, rank: 0.5 }
   if (!s.online) return { key: 'offline', variant: 'neutral', label: 'Offline', rank: 3 }
   if (s.needsAuth) return { key: 'sign-in', variant: 'warn', label: 'Needs you', rank: 0 }

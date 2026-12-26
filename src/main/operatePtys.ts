@@ -1,10 +1,13 @@
+import type { DirectPtyLaunch } from '../shared/ptyLaunch'
+
 /**
  * operatePtys — the Operate terminals (`op-…` PTYs) and the Agents-tab row each one
  * stands for. A row exists exactly as long as its terminal: one that was refused or
  * failed to start leaves none behind. Pure apart from its injected deps
  * (test/operatePtys.test.mts).
  */
-export interface PtyOpts { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean }
+
+export interface PtyOpts { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean; launch?: DirectPtyLaunch; gen?: number }
 export type SpawnResult = { ok: true } | { error: string }
 
 export interface OperatePtyDeps<M> {

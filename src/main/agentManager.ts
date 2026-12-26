@@ -8,7 +8,8 @@ import { homedir, userInfo } from 'os'
 import { app } from 'electron'
 import { resolveCliJs, nodeRunner } from './cli'
 import { collectSecrets, runSecretMcpAdd, scrubSecrets, serverCarriesSecrets } from './mcpSecretApply'
-import { killTree } from './killTree'
+import { killTree, killTreeSettled } from './killTree'
+import { operateStopSet } from './operateStop'
 import { reapGrokLeader } from './leaderStop'
 import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
@@ -25,6 +26,7 @@ import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknow
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
+import { loopLaunchEnv } from './loopLaunchEnv'
 import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 
 /** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
@@ -1705,22 +1707,23 @@ export class AgentManager extends EventEmitter {
     // `autodev leader-stop` on every full teardown (see stop/disposeAll), so it
     // never leaks. When the toggle is OFF (or non-grok) the var is absent → the
     // CLI's default no-leader behavior, byte-for-byte unchanged.
-    const leaderEnv = this._leaderMode(path, runner || provider) ? { AUTODEV_GROK_LEADER: '1' } : {}
-    // AUTODEV_WORKSPACE_ROOT: the effective workspace root (custom or default), so
-    // anything the loop spawns that resolves `<root>/<office-slug>` agrees with
-    // the app's resolver (workspaceRoot.ts) — same value mirrored into the CLI's
-    // ~/.autodev/config.json for terminal `autodev office`.
-    // Only when a CUSTOM root is set — default users' loop env is unchanged.
-    const custom = isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot()
-    const rootEnv: Record<string, string> = custom ? { AUTODEV_WORKSPACE_ROOT: custom } : {}
-    // A character's own (attached) folder: tell the CLI explicitly — attached mode
-    // must hold even if .autodev/settings.json is missing or unreadable (fail closed).
-    // Only on a POSITIVE match (runsAttached) — a corrupt folder map must never
-    // flip a normal workspace into attached mode — and an inherited value is dropped.
-    const spawnEnv: Record<string, string | undefined> = { ...baseEnv, ...leaderEnv, ...rootEnv }
-    delete spawnEnv.AUTODEV_ATTACHED
-    if (runsAttached(path)) spawnEnv.AUTODEV_ATTACHED = '1'
-    const child = spawn(cmd, args, { cwd: path, env: { ...spawnEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
+    // Same keys a card's Connect PTY sets (loopLaunchEnv), plus
+    // AUTODEV_EXIT_WITH_PARENT: this child is parented to the app, so closing
+    // the app must take the loop with it. The PTY path leaves that flag unset.
+    // `unset` drops an inherited attached flag and, on a system Node, a stray
+    // ELECTRON_RUN_AS_NODE. Keys the overlay sets are put back.
+    const launch = loopLaunchEnv({
+      leader: this._leaderMode(path, runner || provider),
+      customWorkspaceRoot: isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot(),
+      attached: runsAttached(path),
+      electronRunAsNode: !!(baseEnv as Record<string, string>).ELECTRON_RUN_AS_NODE,
+      exitWithParent: true
+    })
+    const spawnEnv: Record<string, string | undefined> = { ...baseEnv, ...launch.env }
+    for (const key of launch.unset) {
+      if (!Object.prototype.hasOwnProperty.call(launch.env, key)) delete spawnEnv[key]
+    }
+    const child = spawn(cmd, args, { cwd: path, env: { ...spawnEnv, PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
     this._procs.set(path, child)
     this._spawnedAt.set(path, Date.now())
     const onData = (buf: Buffer) => {
@@ -1872,6 +1875,17 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
+   * Leader mode from the folder's settings as they are right now. Connect reads
+   * this before operate() rewrites `.autodev/settings.json` provider, then passes
+   * the result into releaseLockForOperate. Reading it again after that write
+   * would tree-kill a warm grok leader (or spare a non-grok provider) based on
+   * the session that has not started yet.
+   */
+  leaderModeFor(path: string): boolean {
+    return this._leaderMode(path)
+  }
+
+  /**
    * Reap a grok agent's detached leader+keepalive backend (via `autodev
    * leader-stop`). Called on FULL teardown only (user stop / office stop / remove /
    * quit) — NOT on a keep-leader restart. A no-op when the workspace never spawned
@@ -1881,6 +1895,99 @@ export class AgentManager extends EventEmitter {
   private _reapLeader(path: string, opts?: { detached?: boolean }): void {
     if (!this._isGrokWorkspace(path)) return
     reapGrokLeader(path, opts)
+  }
+
+  /**
+   * Free `.autodev/harness.lock` before a card's Connect PTY starts.
+   *
+   * `stop()` only signals and returns; the CLI then waits and exits 75. This
+   * signals the loop (our child or an external `autodev start`), waits for it
+   * to leave, then SIGKILLs whatever is still holding the lock. Returns true
+   * when a loop was actually stopped.
+   *
+   * Leader mode signals the loop pid only, so a warm always-open provider stays
+   * up. Outside leader mode the provider child is stopped too: the CLI's
+   * `kill-tree` (`taskkill /T /F` on Windows) is awaited while the loop pid is
+   * still alive, then each descendant this platform can see is signaled. The
+   * tree is read before either signal. `leaderModeAtStop` is that decision
+   * taken before operate() rewrites the provider; omitted, it is read now.
+   *
+   * Does nothing when no loop is running (no `.autodev/stopped` marker) and
+   * nothing while a move or an operate session already owns the folder. The
+   * stay-stopped marker is cleared again so the PTY's CLI is allowed to start.
+   */
+  async releaseLockForOperate(path: string, leaderModeAtStop?: boolean): Promise<boolean> {
+    if (this.isMoving(path) || this._operating.has(path)) return false
+    this._extPidCache.delete(path)
+    // A crash retry is not a live pid yet. Cancel it before deciding there is
+    // nothing to stop, or it can spawn `autodev start` under the new PTY and
+    // the pane exits 75. Setting the flag makes a callback that already passed
+    // its timer check bail inside start().
+    const pending = this._retryTimers.get(path)
+    if (pending) { clearTimeout(pending); this._retryTimers.delete(path); this._intentionalStop.add(path) }
+    this._crashRetries.delete(path)
+    const child = this._procs.get(path)
+    const external = this._externalPids(path, true).filter((pid) => pid !== child?.pid)
+    if (!child && external.length === 0) {
+      this._intentionalStop.delete(path)
+      return false
+    }
+    const leaderMode = leaderModeAtStop ?? this._leaderMode(path)
+    const loopPids = [...(child?.pid ? [child.pid] : []), ...external].filter((pid) => pid > 1)
+    // Snapshot before any signal. Once the loop dies its provider reparents to
+    // init and a later walk cannot find it. On Windows the snapshot is empty
+    // (no /proc); the awaited tree reap is what reaches the provider there.
+    const plan = operateStopSet(this._procNodes(), loopPids, leaderMode)
+    this._intentionalStop.add(path)
+    this._markUserStopped(path)
+    let childStillAlive = false
+    try {
+      if (!leaderMode) {
+        // Finish the tree reap before the loop pid is signaled. The next kill
+        // on Windows is TerminateProcess, and taskkill /T does not follow
+        // children that have already reparented.
+        for (const pid of plan.treeKill) await killTreeSettled(pid)
+        const loops = new Set(loopPids)
+        for (const pid of plan.signal) {
+          if (loops.has(pid)) continue
+          try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
+        }
+      }
+      if (child && child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGTERM') } catch { /* ignore */ }
+        await this._waitChildExit(child, 1500)
+        if (child.exitCode === null && child.signalCode === null) {
+          // The loop pid only. In leader mode the provider was left out of
+          // `plan` on purpose. Outside leader mode its pid was already signaled
+          // above, while it was still a child of this loop.
+          try { child.kill('SIGKILL') } catch { /* ignore */ }
+          await this._waitChildExit(child, 1000)
+        }
+        childStillAlive = child.exitCode === null && child.signalCode === null
+      }
+      if (external.length) {
+        for (const pid of external) {
+          try { process.kill(pid, 'SIGTERM') } catch { /* ignore */ }
+        }
+        this._extStopping.set(path, Date.now())
+        const deadline = Date.now() + 1500
+        while (Date.now() < deadline) {
+          this._extPidCache.delete(path)
+          const left = this._externalPids(path, true).filter((pid) => pid !== child?.pid)
+          if (left.length === 0) break
+          await new Promise((r) => setTimeout(r, 50))
+        }
+      }
+      await this._killExternalAndWait(path)
+    } finally {
+      // The new CLI must be allowed to start even if a wait rejects.
+      // A child that has not exited yet keeps the intentional-stop flag so its
+      // late exit is not auto-restarted on top of the PTY. The exit handler
+      // clears the flag.
+      if (!childStillAlive) this._intentionalStop.delete(path)
+      this._clearUserStopped(path)
+    }
+    return true
   }
 
   /**
@@ -2001,6 +2108,28 @@ export class AgentManager extends EventEmitter {
         for (const pid of [...pids, ...tree]) { try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ } }
       }, 4000).unref()
     }
+  }
+
+  /** pid/ppid rows from /proc. Empty outside Linux (no /proc). */
+  private _procNodes(): { pid: number; ppid: number }[] {
+    if (process.platform !== 'linux') return []
+    const nodes: { pid: number; ppid: number }[] = []
+    try {
+      for (const ent of readdirSync('/proc')) {
+        if (!/^\d+$/.test(ent)) continue
+        const pid = parseInt(ent, 10)
+        if (!Number.isFinite(pid) || pid <= 1) continue
+        let ppid = 0
+        try {
+          const stat = readFileSync(`/proc/${ent}/stat`, 'utf8')
+          const rp = stat.lastIndexOf(')')
+          ppid = parseInt(stat.slice(rp + 2).split(' ')[1] ?? '', 10)
+        } catch { continue }
+        if (!Number.isFinite(ppid)) continue
+        nodes.push({ pid, ppid })
+      }
+    } catch { /* no /proc */ }
+    return nodes
   }
 
   // Every descendant pid of `roots` (children, grandchildren, …) from /proc's

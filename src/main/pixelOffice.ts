@@ -1,4 +1,5 @@
 import { steerAnswerOf, type SteerAnswer } from '../shared/steerAnswer'
+import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import { SIGNED_OUT_MID_SEND } from '../shared/officeSession'
 import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
 import { app, safeStorage } from 'electron'
@@ -16,15 +17,16 @@ import { machineHereOf, hostPlaceOf, officeSignInOf, machineSelf, type MachineHe
 // NOTE: appSettings imports DEFAULT_OFFICE_BASE from this module; the dependency
 // is only ever used inside function bodies (never at module top level) on both
 // sides, so the cycle resolves before either is called.
-import { getOfficeBaseUrl, getCozempicAutoInit, getResetSessionEveryNTurns, getSkillSyncByDefault, getMcpSyncByDefault, getDefaultProvider } from './appSettings'
+import { getOfficeBaseUrl, getCozempicAutoInit, getResetSessionEveryNTurns, getSkillSyncByDefault, getMcpSyncByDefault, getDefaultProvider, getAlwaysOpenSessions } from './appSettings'
 import { markGrokFolderTrusted } from './grokTrust'
 import { removeCozempicHooks } from './cozempicClean'
-import { buildOperateCommand, buildLoopOperateCommand, isLoopProvider, attachedOperateCommand } from './operateCommand'
+import { buildOperateCommand, buildLoopOperateLaunch, isLoopProvider, attachedOperateCommand } from './operateCommand'
+import { loopLaunchEnv } from './loopLaunchEnv'
 import { isOfficeAgentPresent } from './officePresence'
 import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type ReportResult, type SessionReport } from './ownSessionPresence'
-import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath, validateAttachFolder, allConfiguredRoots } from './workspaceRoot'
+import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath, validateAttachFolder, allConfiguredRoots, isDefaultWorkspaceRoot, getCustomWorkspaceRoot } from './workspaceRoot'
 import { applyConnectConsent, clearPendingTurnOff, refuse, retryTurnOff, setConsent, turnOff, turnOn, wakeDecision, wakeHere, wakeLocal, type WakeDeps, type WakeLocal } from './sessionWake'
-import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, setCharacterFolder, clearCharacterFolder, type CharacterFolderEntry } from './characterFolders'
+import { characterFolderFor, sessionOperateRefusal, recordConnectionSwitch, recordKeyStored, attachedOwnerOf, ensureGitExclude, gitIgnoreModeFor, recordCharacterConnection, isProtectedFolder, listAttached, folderKey, characterFoldersState, CORRUPT_MAP_ERROR, deleteBlockedReason, ensureAutodevExcluded, autodevGitStatus, isSessionOperated, setCharacterFolder, clearCharacterFolder, runsAttached, type CharacterFolderEntry } from './characterFolders'
 import { forgetMcpDoctor } from './mcpDoctor'
 import { upsertMcpServer, ensureCharacterConnection, releaseOfficeConnection, keyHash, editableUnlessTracked, keyedServerIn, isReusedConnection, keylessOfficeEntry, officeLauncher, migrateOfficeEntries, ourHttpOfficeServer, isOperateEntryFor, parseMcpText, serversOf } from './mcpJsonEdit'
 import { cliKnowsWake, tryOfficeBridge } from './cliShim'
@@ -2568,7 +2570,7 @@ export class PixelOfficeClient {
   async operate(
     officeSlug: string, agentId: string, agentSlug: string, provider = '',
     opts: { separate?: boolean; conversationInUse?: (dir: string, provider: string) => Promise<'yes' | 'no' | 'unknown'>; loopWouldJoin?: (dir: string, provider: string) => Promise<boolean> } = {}
-  ): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string; note?: string } | { error: string }> {
+  ): Promise<{ ok: true; cwd: string; mcpUrl: string; command: string; launch?: DirectPtyLaunch; note?: string } | { error: string }> {
     const refused = sessionOperateRefusal(officeSlug, agentId, agentSlug)
     if (refused) return { error: refused }
     if (!this._authed) return { error: 'Not connected to a pixel-office.' }
@@ -2657,9 +2659,21 @@ export class PixelOfficeClient {
         const electronRunAsNode = !!(baseEnv as Record<string, string>)['ELECTRON_RUN_AS_NODE']
         // A loop always carries on its conversation; it can't be told not to.
         if (await opts.loopWouldJoin?.(dir, providerId)) return { error: LOOP_WOULD_JOIN }
-        const command = buildLoopOperateCommand({ nodeCmd: cmd, cliJs, dir, provider: providerId, electronRunAsNode })
-        dbg('operate: ACP loop wired', agentSlug || agentId, '→', url, 'cwd', dir, 'provider', providerId, 'cmd', command)
-        return { ok: true, cwd: dir, mcpUrl: url, command }
+        // Same env Connect all puts on `autodev start` (agentManager.start): the
+        // bundled-Node fallback, the grok leader daemon when that setting is on,
+        // and the workspace root. The PTY runs this as argv, not a shell line.
+        // Same overlay AgentManager.start applies, minus AUTODEV_EXIT_WITH_PARENT
+        // (a PTY must not inherit it — see loopLaunchEnv).
+        const { env: extraEnv } = loopLaunchEnv({
+          leader: getAlwaysOpenSessions() && providerId.toLowerCase().startsWith('grok'),
+          customWorkspaceRoot: isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot(),
+          attached: !!(made.attached || runsAttached(dir)),
+          electronRunAsNode,
+          exitWithParent: false
+        })
+        const built = buildLoopOperateLaunch({ nodeCmd: cmd, cliJs, dir, provider: providerId, electronRunAsNode, extraEnv })
+        dbg('operate: ACP loop wired', agentSlug || agentId, '→', url, 'cwd', dir, 'provider', providerId, 'cmd', built.command)
+        return { ok: true, cwd: dir, mcpUrl: url, command: built.command, launch: built.launch }
       }
 
       // Resume the agent's existing session (grok --continue / claude --continue)

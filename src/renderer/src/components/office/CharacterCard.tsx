@@ -11,6 +11,8 @@ import { OfficeAgent, tickFor } from './officeTypes'
 import { characterStatus, showsSignIn } from './agentTableModel'
 import { sinceLabel } from './ownSession'
 import { CharacterPrimaryAction, CharacterMoreMenu, SignInButton, ACTION_ICON_SIZE, ACTION_GLYPH_SIZE } from './CharacterActions'
+import { SessionEndBar } from './SessionEndBar'
+import { paneEndKind, type SessionEnd } from '../../../../shared/sessionEnd'
 
 /**
  * CharacterCard — one tile in the 4-col character grid (2c).
@@ -152,6 +154,11 @@ export interface CharacterCardProps {
   onOpenSession?: () => void
   /** Start an agent of its own next to that session (⋯ menu). */
   onStartSeparate?: () => void
+  /**
+   * This app's terminal just ended. Drives the status (Needs you / Error, not
+   * a plain Offline) and the action buttons. Cleared once a live pane is up.
+   */
+  sessionEnd?: SessionEnd | null
 }
 
 /** A single "N s / N m / N h" elapsed readout from an epoch-ms start. */
@@ -201,7 +208,8 @@ function CharacterCardView({
   lastActivity,
   sessionOpen = false,
   onOpenSession,
-  onStartSeparate
+  onStartSeparate,
+  sessionEnd = null
 }: CharacterCardProps): React.JSX.Element {
   const connected = agent.online
   // Online but not managed from this app (no local session, and no same-host loop
@@ -209,7 +217,8 @@ function CharacterCardView({
   const elsewhere = liveElsewhere && !running
   // A grok character whose loop paused for re-auth gets a provider-aware "sign in"
   // affordance; other providers keep the generic needs-you attention line.
-  const showSignIn = showsSignIn(needsAuth, authProvider, agent.provider, !!onSignIn)
+  const showSignIn = showsSignIn(needsAuth, authProvider, agent.provider, !!onSignIn) && sessionEnd?.reason !== 'needs-auth'
+  const paneKind = paneEndKind(sessionEnd?.reason)
   // Basic softens the CTA to a plain "Connect" and hides the online "Open console"
   // (operating a live terminal is an Advanced action). Advanced keeps both.
   const { advanced } = useAdvancedMode()
@@ -223,8 +232,8 @@ function CharacterCardView({
   // animated subtitle below — not a new colour — carries the "actively doing" cue.
   // A re-auth pause is a "needs you" state even when the office presence heuristic
   // (tickFor) hasn't caught it — surface it as the same amber NEEDS YOU.
-  const needsYou = tick === 'needs-you' || needsAuth
-  const status = characterStatus({ online: connected, needsYou, needsAuth, working, waitingFor })
+  const needsYou = tick === 'needs-you' || needsAuth || paneKind === 'needs-auth'
+  const status = characterStatus({ online: connected, needsYou, needsAuth, working, waitingFor, paneEnd: paneKind })
   const waiting = status.key === 'waiting'
   // The working activity line: a real narration if we have one, else "Working…"
   // plus elapsed-since-started — never a fabricated task. Truncated to one line by
@@ -233,7 +242,13 @@ function CharacterCardView({
   const workLine = (activityText && activityText.trim()) || (elapsed ? `Working… · ${elapsed}` : 'Working…')
   // subtitle when NOT working: amber attention line, else the raw status, else a
   // calm idle hint (no more speculative "working…" for a quiet online character).
-  const subtitle = waiting
+  const endLines = paneKind && sessionEnd?.message
+    ? sessionEnd.message.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 4)
+    : []
+  const endLine = endLines[0] || ''
+  const subtitle = endLine
+    ? endLine
+    : waiting
     ? `${waitingFor} is down · continues automatically`
     : !connected
     ? 'not connected'
@@ -264,7 +279,7 @@ function CharacterCardView({
   // When not working, the calm status line (idle / needs-you / raw office status).
   // Offline shows only "not connected" (Basic drops it). On its own row normally; in
   // the compact density it rides in the meta row instead (one row less per card).
-  const activity: React.ReactNode = working ? (
+  const activity: React.ReactNode = working && !paneKind ? (
     <div
       title={workLine}
       style={{
@@ -293,29 +308,38 @@ function CharacterCardView({
   ) : (
     // "idle" beside an "Idle" pill only repeats it: an idle card shows when it was
     // last active, or nothing at all.
-    (connected || advanced || waiting) && !(subtitle === 'idle' && !idleAgo) && (
+    (connected || advanced || waiting || !!paneKind) && !(subtitle === 'idle' && !idleAgo) && (
       <div
-        title={waiting ? waitingDetail : subtitle === 'idle' && idleAgo ? `Last active ${idleAgo}` : undefined}
+        title={paneKind && sessionEnd?.message ? sessionEnd.message : waiting ? waitingDetail : subtitle === 'idle' && idleAgo ? `Last active ${idleAgo}` : undefined}
         style={{
           fontSize: 'var(--fs-desc)',
           // Waiting-on-you → amber; online-but-quiet → calm grey (idle); offline
           // → dim. A quiet online character no longer borrows the working green.
-          color: waiting
+          // A pane that just ended names the reason, even when the character is offline.
+          color: paneKind === 'needs-auth'
+            ? stateColor('needs-auth')
+            : paneKind === 'error'
+            ? stateColor('crashed')
+            : waiting
             ? stateColor('provider-wait')
             : !connected
             ? 'var(--tx-4)'
             : needsYou
               ? stateColor('needs-auth')
               : 'var(--tx-4)',
-          whiteSpace: 'nowrap',
+          whiteSpace: paneKind && endLines.length > 1 ? 'pre-line' : 'nowrap',
           overflow: 'hidden',
           textOverflow: 'ellipsis'
         }}
       >
         {/* "last active" is dropped where the line shares the meta row (office.css):
             the slot there is about 48px and cut it to "last ac…". "4m ago" beside an
-            Idle pill says the same. */}
-        {subtitle === 'idle' && idleAgo ? <><span className="ad-cc-ago-long">last active </span>{idleAgo}</> : subtitle}
+            Idle pill says the same. A crash shows the code and the last lines. */}
+        {paneKind && endLines.length > 1
+          ? endLines.join('\n')
+          : subtitle === 'idle' && idleAgo
+            ? <><span className="ad-cc-ago-long">last active </span>{idleAgo}</>
+            : subtitle}
       </div>
     )
   )
@@ -325,7 +349,7 @@ function CharacterCardView({
   // too. Squeezed between the provider and the pill it read "sign in t…" / "Dr…",
   // which hid the one instruction on the card. "idle" / "not connected" only repeat
   // the pill, so those stay inline (office.css).
-  const keyLine = working || needsYou || waiting
+  const keyLine = working || needsYou || waiting || !!paneKind
 
   return (
     <div
@@ -334,7 +358,7 @@ function CharacterCardView({
       aria-pressed={selected}
       tabIndex={0}
       // Offline dims the content (office.css), never the footer's Connect button.
-      className={connected ? 'ad-cc' : 'ad-cc is-offline'}
+      className={paneKind ? 'ad-cc has-pane-end' : connected ? 'ad-cc' : 'ad-cc is-offline'}
       onKeyDown={(e) => {
         // Only keys aimed at the card itself — Enter on a footer button must
         // activate that button, not also select the card.
@@ -525,6 +549,15 @@ function CharacterCardView({
           minWidth: 0
         }}
       >
+        {sessionEnd && paneKind && (
+          <SessionEndBar
+            end={sessionEnd}
+            provider={agent.provider}
+            onSignIn={onSignIn}
+            onRestart={onRestart}
+            compact
+          />
+        )}
         <CharacterPrimaryAction
           name={agent.name}
           connected={connected}

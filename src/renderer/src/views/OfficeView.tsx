@@ -9,6 +9,7 @@ import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel
 import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
+import { paneEndKind, presentSessionEnd, type SessionEnd } from '../../../shared/sessionEnd'
 import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
@@ -66,6 +67,15 @@ import { waitDetail } from '../../../shared/providerOutage'
 import { ProviderOutageBanner } from '../components/office/ProviderOutageBanner'
 import { WakeUndecidedLine } from '../components/office/WakeControl'
 
+/** The loop a failed Connect can bring back, when the main process sent one. */
+function restartTarget(v: object): { path: string; provider?: string } | null {
+  if (!('restartPrevious' in v)) return null
+  const prev = (v as { restartPrevious?: unknown }).restartPrevious
+  if (!prev || typeof prev !== 'object' || !('path' in prev) || typeof (prev as { path?: unknown }).path !== 'string') return null
+  const provider = (prev as { provider?: unknown }).provider
+  return { path: (prev as { path: string }).path, ...(typeof provider === 'string' && provider ? { provider } : {}) }
+}
+
 /** Default height of the card grid / table above the stream: two whole card rows. */
 const OFFICE_GRID_H = 296
 
@@ -113,7 +123,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // ── connection + office list + conversations (owned by officeService) ──
   const office = officeService.useOffice()
   // ── open Operate/log terminals (owned by termRegistry) ──
-  const { terms: allTerms, activeId, endedIds, notice } = termRegistry.useTerms()
+  const { terms: allTerms, activeId, endedIds, exitById, notice } = termRegistry.useTerms()
   // One-line notes from a hosted office following its roster (leader added/removed someone).
   const hostedNotes = useHostedNotes()
   // Make any character the team leader / remove it (card ⋯ menu; owner-only).
@@ -271,7 +281,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Errors surfaced by an explicit action (operate/spawn/stop/create). The list/auth
   // keep-alive notices come from officeService (`listError`) and the reap notice from
   // termRegistry (`notice`); all three share the rail's error box.
-  const [actionErr, setActionErr] = useState('')
+  const [actionErr, setActionErrRaw] = useState('')
+  // A Connect that stopped a running loop and then failed to start. The button
+  // brings that loop back (`autodev start` in the same folder). Any other error
+  // clears it — the offer belongs to this failure only.
+  const [restartPrev, setRestartPrev] = useState<{ path: string; provider?: string } | null>(null)
+  const setActionErr = (msg: string): void => { setActionErrRaw(msg); setRestartPrev(null) }
+  const offerRestart = (msg: string, prev: { path: string; provider?: string }): void => {
+    setActionErrRaw(msg)
+    setRestartPrev(prev)
+  }
   // Create-office failure, shown inline at the Create button (e.g. the workspace
   // folder's drive isn't connected) instead of in the rail's connection box.
   const [createErr, setCreateErr] = useState('')
@@ -451,14 +470,43 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     if (agentsLoaded) setFleetKnown(true)
   }, [agents, agentsLoaded, rebuildLocal])
 
+  /**
+   * Why this app's Connect pane for the character ended, or null when a live
+   * (non-login) pane is up or none has ended. A live pane clears the overlay.
+   */
+  const endedSessionFor = useCallback((a: OfficeAgent): SessionEnd | null => {
+    // Something else runs it now (Connect all, another computer): the old pane's
+    // reason is history and must not hide a live, working character.
+    if (a.online) return null
+    const baseId = `op-${a.officeSlug}-${a.id}`
+    // A login pane is `op-<slug>-<id>-login`. It is neither the base id nor
+    // `base#…`, so it is already left out. Do not also drop ids that contain
+    // the letters "-login" — an office slug can be "login".
+    const operate = allTerms.filter((x) => x.id === baseId || x.id.startsWith(`${baseId}#`))
+    if (operate.some((x) => !endedIds.has(x.id))) return null
+    let latest: SessionEnd | null = null
+    let latestAt = -1
+    for (const x of operate) {
+      if (!endedIds.has(x.id)) continue
+      const end = exitById[x.id]
+      if (!end || paneEndKind(end.reason) == null) continue
+      const at = Number(x.id.split('#')[1] || 0)
+      if (!latest || at >= latestAt) { latest = end; latestAt = at }
+    }
+    return latest
+  }, [allTerms, endedIds, exitById])
+
   /** Merge the office character with its immediate local signal → the card's
    *  working verdict + activity line + working-since. */
   const workingFor = useCallback((a: OfficeAgent): { working: boolean; text?: string; since?: number; lastActivity?: number; needsAuth: boolean; authMessage?: string; authProvider?: string; wait?: ProviderWait } => {
+    const ended = endedSessionFor(a)
+    const paneAuth = ended?.reason === 'needs-auth'
+    const paneOverlay = paneEndKind(ended?.reason) != null
     // Run by the user's own session: main already put that session's state in the row. A
     // local entry would be the character's OLD AutoDev folder, which says nothing here.
     if (a.ownSession?.setUp) {
-      const busy = characterWorking(a)
-      return { working: busy, text: busy ? workingText(a.status) : undefined, lastActivity: a.ownSession.lastMessageAt, needsAuth: false }
+      const busy = !paneOverlay && characterWorking(a)
+      return { working: busy, text: busy ? workingText(a.status) : undefined, lastActivity: a.ownSession.lastMessageAt, needsAuth: paneAuth }
     }
     const local = localOf(a)
     // Provider outage: the local hooks (works with no office at all) or the office's
@@ -467,15 +515,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // Sign-in needed: a folder here answers through main (which already folds in the
     // office's signal for a loop it cannot see); a character with no folder here has
     // only the office's own attention / signIn to go by.
-    const needsAuth = local?.path ? local.activity === 'needs-auth' : !!a.signIn && a.online
+    const needsAuth = paneAuth || (local?.path ? local.activity === 'needs-auth' : !!a.signIn && a.online)
     const authProvider = local?.authProvider || a.signIn?.provider
     if (wait) return { working: false, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider, wait }
-    const working = characterWorking(a, local?.activity)
+    const working = paneOverlay ? false : characterWorking(a, local?.activity)
     // Prefer the office's own live narration (status) as the "what it's doing" line;
     // else the local current task. Never fabricated — undefined falls back to "Working…".
     const text = working ? workingText(a.status, local?.text) : undefined
     return { working, text, since: local?.since, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider }
-  }, [localByKey])
+  }, [localByKey, endedSessionFor])
 
   // Office-agent ids that are working right now, for the rail's breathing segment
   // ticks. Ids are globally unique so one set serves every OfficeCard.
@@ -951,7 +999,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         return
       }
       if ('error' in r) {
+        const prev = restartTarget(r)
         if (isAuthError(r.error)) handleAuthExpiry()
+        else if (prev) offerRestart(r.error, prev)
         else setActionErr(r.error)
         return
       }
@@ -1374,12 +1424,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       waitingFor: work.wait?.label,
       waitingDetail: work.wait ? waitDetail(work.wait) : undefined,
       running: !!liveOpTermId(a.officeSlug, a.id),
+      sessionEnd: endedSessionFor(a),
       busy: operatingId === a.officeSlug + a.id,
       elsewhere: liveElsewhere(a),
       modelLabel: modelNameFor(a),
       pinned: isPinned(a.id)
     }
-  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned, sessionTabs])
+  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned, sessionTabs, endedSessionFor])
   // The live selected characters handed to the bulk MCP editor (filtered from the
   // selected office's roster, so a stale/cross-office id can never leak in). This
   // array's identity still churns on each office poll; the modal snapshots it at
@@ -1430,8 +1481,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const navOffices = useMemo(() => officeSections.flatMap((sec) => sec.offices), [officeSections])
   const navRowView = useCallback((a: OfficeAgent): NavRowView => {
     const w = workingFor(a)
-    return rowViewOf({ online: a.online, needsAuth: w.needsAuth, working: w.working, waitingFor: w.wait?.label, text: w.text, role: a.role })
-  }, [workingFor])
+    const ended = endedSessionFor(a)
+    return rowViewOf({
+      online: a.online,
+      needsAuth: w.needsAuth,
+      working: w.working,
+      waitingFor: w.wait?.label,
+      text: w.text,
+      role: a.role,
+      paneEnd: paneEndKind(ended?.reason),
+      endMessage: ended?.message
+    })
+  }, [workingFor, endedSessionFor])
   const navRows = useMemo(() => {
     const m = new Map<string, NavRowView>()
     if (!modern) return m
@@ -1591,7 +1652,29 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const operating = officeTerms.length > 0
 
   // Shared pane handlers — the registry owns term ids/lifecycle, so these are office-agnostic.
-  const onTermExit = (id: string): void => { termRegistry.markEnded(id); void officeService.refresh() }
+  const onTermExit = (id: string, end?: SessionEnd): void => {
+    // Drop the pane's generic Restart on a failed launch. It would connect
+    // again, clear Restart previous, and the second attempt has no loop to restore.
+    const shown = end ? presentSessionEnd(end) : end
+    termRegistry.markEnded(id, shown)
+    // The PTY never started, and a loop was stopped to free the folder. Show
+    // the reason and offer to bring that loop back.
+    if (shown?.launchFailed) {
+      const prev = termRegistry.previousLoopOf(id)
+      const reason = shown.message || 'Could not start the session'
+      if (prev) offerRestart(reason, prev)
+      else setActionErr(reason)
+    }
+    // A bare "[session ended]" used to hide an expired grok login. The tab keeps
+    // a Sign in button; open the existing sign-in dialog as well.
+    if (end?.needsGrokSignIn) {
+      const term = allTerms.find((t) => t.id === id)
+      const agent = office.agents.find((a) => a.id === term?.agentId)
+      const provider = term?.provider || agent?.provider || ''
+      if (agent && /grok/i.test(provider)) setSignInAgent(agent)
+    }
+    void officeService.refresh()
+  }
 
   // The focused character's office stream — its pane when it has no tab of its own
   // (offline, running on another PC, or its tab was closed).
@@ -1607,6 +1690,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // of this app is here by definition and is re-operated.
   const retryCharacterSignIn = async (a: OfficeAgent): Promise<RetryOutcome> => {
     if (liveOpTermId(a.officeSlug, a.id)) { await restartCharacter(a); return 'restarted' }
+    // Its card-Connect terminal ended (signed out). The PTY exit dropped the tracked
+    // row, so there is no folder entry to restart: connect it again instead of
+    // reporting it as running.
+    const opBase = `op-${a.officeSlug}-${a.id}`
+    if (allTerms.some((t) => t.kind === 'pty' && (t.id === opBase || t.id.startsWith(`${opBase}#`)) && endedIds.has(t.id))) {
+      await operate(a)
+      actions.toast(`Restarted ${a.name}`)
+      return 'restarted'
+    }
     const local = localOf(a)
     if (local?.elsewhere || onOtherMachine(a)) return 'elsewhere'
     // No folder of it here: nothing of ours to restart (the banner offers no retry).
@@ -1731,6 +1823,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           }}
           onClose={(id) => void closeTab(id)}
           onExit={onTermExit}
+          exitById={exitById}
+          onGrokSignIn={(agentId) => {
+            const agent = office.agents.find((a) => a.id === agentId)
+            if (agent) setSignInAgent(agent)
+          }}
+          onRestart={(agentId) => {
+            const agent = office.agents.find((a) => a.id === agentId) ?? selectedGroup?.agents.find((a) => a.id === agentId)
+            if (agent) void restartCharacter(agent)
+          }}
           sessionExists={(t) => existingSession(agentById(t.agentId)?.ownSession)}
           noteFor={(t) => (t.ownSession ? secondCopyNote(agentById(t.agentId)?.ownSession) : null)}
           // Only the one on screen is drawn (it reads nothing while hidden).
@@ -1825,7 +1926,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   <Button variant="ghost" size="sm" onClick={() => setActionErr('')}>Dismiss</Button>
                 </div>
               ) : (
-                <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
+                <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {restartPrev && (
+                    <Button variant="secondary" size="sm" onClick={() => {
+                      const prev = restartPrev
+                      void window.api.startAgent(prev.path, prev.provider).then((res: { error?: string } | undefined) => {
+                        if (res?.error) offerRestart(res.error, prev)
+                        else { setActionErr(''); actions.toast('Restarted the previous loop') }
+                      }).catch((e: unknown) => {
+                        offerRestart(String((e as Error)?.message ?? e), prev)
+                      })
+                    }}>Restart previous</Button>
+                  )}
                   <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
                   <Button variant="secondary" size="sm" danger onClick={onReconnect}>Reconnect</Button>
                 </div>
@@ -2380,6 +2492,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   authProvider={work.authProvider}
                   waitingFor={work.wait?.label}
                   waitingDetail={work.wait ? waitDetail(work.wait) : undefined}
+                  sessionEnd={endedSessionFor(a)}
                   latestEvent={latestByAgent.get(a.id)}
                   // Card ↔ console-tab sync: selecting a card also switches the
                   // active console tab to this character IF one is already open.

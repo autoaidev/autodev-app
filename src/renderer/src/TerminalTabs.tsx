@@ -7,6 +7,9 @@ import { stripAnsi } from '@renderer/lib/ansi'
 import { runModeLabel } from '@renderer/lib/providers'
 import { leaderFirst } from '@renderer/lib/leader'
 import { LeaderBadge } from '@renderer/ui/LeaderBadge'
+import type { DirectPtyLaunch } from '../../shared/ptyLaunch'
+import type { SessionEnd } from '../../shared/sessionEnd'
+import { SessionEndBar } from './components/office/SessionEndBar'
 
 /**
  * One open pane in the office view. Three kinds:
@@ -33,6 +36,10 @@ export interface OpenTerm {
   // pty-only:
   mcpUrl?: string
   command?: string
+  /** Direct Node argv for an ACP loop. Absent for a provider TUI (shell command). */
+  launch?: DirectPtyLaunch
+  /** A loop that was stopped so this pane could take the folder. Set only when one was running. */
+  previousLoop?: { path: string; provider?: string }
   // log-only:
   path?: string
 }
@@ -51,7 +58,13 @@ interface TerminalTabsProps {
   subscribeLog: (cb: () => void) => () => void
   onSelect: (id: string) => void
   onClose: (id: string) => void
-  onExit: (id: string) => void
+  onExit: (id: string, end?: SessionEnd) => void
+  /** Why each ended pane stopped (exit code + last lines). */
+  exitById?: Readonly<Record<string, SessionEnd>>
+  /** Open grok sign-in for the character whose pane said it needs a login. */
+  onGrokSignIn?: (agentId: string) => void
+  /** Restart the character whose pane ended (lock, crash, or after installing Node). */
+  onRestart?: (agentId: string) => void
   /** Draws the active `session` tab. Only called for it, so a background session tab
    *  reads nothing. */
   renderSession?: (t: OpenTerm) => React.ReactNode
@@ -167,9 +180,17 @@ function saveAutoScroll(on: boolean): void {
 }
 
 export default function TerminalTabs({
-  terms, activeId, endedIds, onlineAgentIds, leaderAgentIds, getLog, subscribeLog, onSelect, onClose, onExit, renderSession, sessionExists, noteFor, overlay
+  terms, activeId, endedIds, onlineAgentIds, leaderAgentIds, getLog, subscribeLog, onSelect, onClose, onExit, exitById, onGrokSignIn, onRestart, renderSession, sessionExists, noteFor, overlay
 }: TerminalTabsProps): JSX.Element {
   const active = terms.find((t) => t.id === activeId)
+  const endedInfo = active ? exitById?.[active.id] : undefined
+  const authEnd = endedInfo?.reason === 'needs-auth'
+  const endedLabel = endedInfo?.summary
+    || (endedInfo
+      ? `exit ${endedInfo.exitCode ?? '?'} — ${(endedInfo.detail || '').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('session ended —')).pop() || 'no output'}`
+      : 'session ended — reopen')
+  // The pane and the badge tooltip keep the full reason. The badge itself stays one line.
+  const endedBadge = endedLabel.length > 88 ? `${endedLabel.slice(0, 88)}…` : endedLabel
   // Keep the active tab visible in a strip with more tabs than fit.
   const stripRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -249,10 +270,23 @@ export default function TerminalTabs({
           {active.kind === 'log'
             ? <span className="badge" style={{ background: 'var(--accent-tint)', color: 'var(--accent-ink)' }}>▸ loop · read-only</span>
             : endedIds.has(active.id)
-              ? <span className="badge" style={{ background: 'var(--st-error-wash)', color: 'var(--st-error-bright)' }}>■ session ended — reopen</span>
+              ? <span className="badge" title={endedInfo?.detail || endedInfo?.message || endedLabel} style={{ background: authEnd ? 'var(--st-needsyou-soft)' : 'var(--st-error-wash)', color: authEnd ? 'var(--st-needsyou-ink)' : 'var(--st-error-bright)' }}>■ {endedBadge}</span>
               : onlineAgentIds.has(active.agentId)
                 ? <span className="badge" style={{ background: 'var(--st-running-soft)', color: 'var(--st-running)' }}>● operating (MCP)</span>
                 : <span className="badge" style={{ background: 'var(--st-needsyou-soft)', color: 'var(--st-needsyou-ink)' }}>◐ connecting…</span>}
+          {active.kind === 'pty' && endedIds.has(active.id) && endedInfo && (endedInfo.actions?.length ?? 0) > 0 && (
+            <SessionEndBar
+              end={endedInfo}
+              provider={active.provider}
+              onSignIn={onGrokSignIn ? () => onGrokSignIn(active.agentId) : undefined}
+              onRestart={onRestart ? () => onRestart(active.agentId) : undefined}
+            />
+          )}
+          {active.kind === 'pty' && endedIds.has(active.id) && endedInfo?.message && (
+            <span title={endedInfo.message} style={{ fontSize: 12, color: authEnd ? 'var(--st-needsyou-ink)' : 'var(--st-error-bright)', maxWidth: 480, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {endedInfo.message.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' · ')}
+            </span>
+          )}
           <div style={{ fontSize: 12, fontWeight: 600 }}>{active.name}</div>
           {/* WHICH DRIVER: the exact provider id + run mode (e.g. "grok-acp · ACP
               loop") so a glance at the pane tells you which engine is running — not
@@ -317,7 +351,7 @@ export default function TerminalTabs({
                   jumpTick={jumpTick}
                   onAtBottom={(v) => setAtBottom(t.id, v)}
                 />
-              : <TerminalPane id={t.id} cwd={t.cwd || ''} command={t.command || ''} keepShell={false} onExit={() => onExit(t.id)} />}
+              : <TerminalPane id={t.id} cwd={t.cwd || ''} command={t.command || ''} launch={t.launch} keepShell={false} onExit={(end) => onExit(t.id, end)} />}
           </div>
         ))}
       </div>
