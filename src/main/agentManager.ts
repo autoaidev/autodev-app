@@ -8,7 +8,8 @@ import { homedir, userInfo } from 'os'
 import { app } from 'electron'
 import { resolveCliJs, nodeRunner } from './cli'
 import { collectSecrets, runSecretMcpAdd, scrubSecrets, serverCarriesSecrets } from './mcpSecretApply'
-import { killTree } from './killTree'
+import { killTree, killTreeSettled } from './killTree'
+import { operateStopSet } from './operateStop'
 import { reapGrokLeader } from './leaderStop'
 import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
@@ -1874,6 +1875,17 @@ export class AgentManager extends EventEmitter {
   }
 
   /**
+   * Leader mode from the folder's settings as they are right now. Connect reads
+   * this before operate() rewrites `.autodev/settings.json` provider, then passes
+   * the result into releaseLockForOperate. Reading it again after that write
+   * would tree-kill a warm grok leader (or spare a non-grok provider) based on
+   * the session that has not started yet.
+   */
+  leaderModeFor(path: string): boolean {
+    return this._leaderMode(path)
+  }
+
+  /**
    * Reap a grok agent's detached leader+keepalive backend (via `autodev
    * leader-stop`). Called on FULL teardown only (user stop / office stop / remove /
    * quit) — NOT on a keep-leader restart. A no-op when the workspace never spawned
@@ -1890,14 +1902,22 @@ export class AgentManager extends EventEmitter {
    *
    * `stop()` only signals and returns; the CLI then waits and exits 75. This
    * signals the loop (our child or an external `autodev start`), waits for it
-   * to leave, then SIGKILLs whatever is still holding the lock — the loop pid
-   * only, never its tree, so a warm grok leader is not reaped. Does nothing
-   * when no loop is running (no `.autodev/stopped` marker) and nothing while
-   * a move or an operate session already owns the folder. The stay-stopped
-   * marker is cleared again so the PTY's CLI is allowed to start.
+   * to leave, then SIGKILLs whatever is still holding the lock. Returns true
+   * when a loop was actually stopped.
+   *
+   * Leader mode signals the loop pid only, so a warm always-open provider stays
+   * up. Outside leader mode the provider child is stopped too: the CLI's
+   * `kill-tree` (`taskkill /T /F` on Windows) is awaited while the loop pid is
+   * still alive, then each descendant this platform can see is signaled. The
+   * tree is read before either signal. `leaderModeAtStop` is that decision
+   * taken before operate() rewrites the provider; omitted, it is read now.
+   *
+   * Does nothing when no loop is running (no `.autodev/stopped` marker) and
+   * nothing while a move or an operate session already owns the folder. The
+   * stay-stopped marker is cleared again so the PTY's CLI is allowed to start.
    */
-  async releaseLockForOperate(path: string): Promise<void> {
-    if (this.isMoving(path) || this._operating.has(path)) return
+  async releaseLockForOperate(path: string, leaderModeAtStop?: boolean): Promise<boolean> {
+    if (this.isMoving(path) || this._operating.has(path)) return false
     this._extPidCache.delete(path)
     // A crash retry is not a live pid yet. Cancel it before deciding there is
     // nothing to stop, or it can spawn `autodev start` under the new PTY and
@@ -1910,17 +1930,36 @@ export class AgentManager extends EventEmitter {
     const external = this._externalPids(path, true).filter((pid) => pid !== child?.pid)
     if (!child && external.length === 0) {
       this._intentionalStop.delete(path)
-      return
+      return false
     }
+    const leaderMode = leaderModeAtStop ?? this._leaderMode(path)
+    const loopPids = [...(child?.pid ? [child.pid] : []), ...external].filter((pid) => pid > 1)
+    // Snapshot before any signal. Once the loop dies its provider reparents to
+    // init and a later walk cannot find it. On Windows the snapshot is empty
+    // (no /proc); the awaited tree reap is what reaches the provider there.
+    const plan = operateStopSet(this._procNodes(), loopPids, leaderMode)
     this._intentionalStop.add(path)
     this._markUserStopped(path)
     let childStillAlive = false
     try {
+      if (!leaderMode) {
+        // Finish the tree reap before the loop pid is signaled. The next kill
+        // on Windows is TerminateProcess, and taskkill /T does not follow
+        // children that have already reparented.
+        for (const pid of plan.treeKill) await killTreeSettled(pid)
+        const loops = new Set(loopPids)
+        for (const pid of plan.signal) {
+          if (loops.has(pid)) continue
+          try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
+        }
+      }
       if (child && child.exitCode === null && child.signalCode === null) {
         try { child.kill('SIGTERM') } catch { /* ignore */ }
         await this._waitChildExit(child, 1500)
         if (child.exitCode === null && child.signalCode === null) {
-          // The loop pid only. killTree would take a warm grok leader with it.
+          // The loop pid only. In leader mode the provider was left out of
+          // `plan` on purpose. Outside leader mode its pid was already signaled
+          // above, while it was still a child of this loop.
           try { child.kill('SIGKILL') } catch { /* ignore */ }
           await this._waitChildExit(child, 1000)
         }
@@ -1948,6 +1987,7 @@ export class AgentManager extends EventEmitter {
       if (!childStillAlive) this._intentionalStop.delete(path)
       this._clearUserStopped(path)
     }
+    return true
   }
 
   /**
@@ -2068,6 +2108,28 @@ export class AgentManager extends EventEmitter {
         for (const pid of [...pids, ...tree]) { try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ } }
       }, 4000).unref()
     }
+  }
+
+  /** pid/ppid rows from /proc. Empty outside Linux (no /proc). */
+  private _procNodes(): { pid: number; ppid: number }[] {
+    if (process.platform !== 'linux') return []
+    const nodes: { pid: number; ppid: number }[] = []
+    try {
+      for (const ent of readdirSync('/proc')) {
+        if (!/^\d+$/.test(ent)) continue
+        const pid = parseInt(ent, 10)
+        if (!Number.isFinite(pid) || pid <= 1) continue
+        let ppid = 0
+        try {
+          const stat = readFileSync(`/proc/${ent}/stat`, 'utf8')
+          const rp = stat.lastIndexOf(')')
+          ppid = parseInt(stat.slice(rp + 2).split(' ')[1] ?? '', 10)
+        } catch { continue }
+        if (!Number.isFinite(ppid)) continue
+        nodes.push({ pid, ppid })
+      }
+    } catch { /* no /proc */ }
+    return nodes
   }
 
   // Every descendant pid of `roots` (children, grandchildren, …) from /proc's

@@ -17,6 +17,7 @@ import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
 import { startupTempPrune, measureForSettings, cleanupForSettings } from './tempPrune'
 import { killTree } from './killTree'
+import { handoffOperate } from './operateHandoff'
 import { reapGrokLeader } from './leaderStop'
 import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import { registerRemoteRunIpc, disposeRemoteRuns } from './remoteRun'
@@ -1246,40 +1247,63 @@ ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string
   // Run by the user's own session → never a second agent in that folder.
   const refused = cf.sessionOperateRefusal(officeSlug, agentId, agentSlug, name)
   if (refused) return { error: refused }
-  // MUTUAL EXCLUSION: operating a character and running its tracked LOOP both use
-  // the SAME scratch dir (<workspace root>/<slug>/<agentSlug>). Running both
-  // launches TWO grok/claude processes in that one dir, fighting over the single
-  // office connection + provider session (task_already_running / "Grok stopped
-  // before this turn finished" / endless retry). So BEFORE launching the Operate
-  // PTY, STOP any tracked, non-operating LOOP at that exact dir — leaving only one.
-  // resolveOperateCwd derives the same dir operate() will use, so we can stop the
-  // loop up-front (stopping after operate() returns is too late — grok has launched).
+  // The Operate PTY and a loop share one folder and one harness lock. Every
+  // operate() check (not authed, bind, Node, LOOP_WOULD_JOIN, …) runs FIRST.
+  // Only when those pass do we stop the old loop and wait for the lock. A
+  // failed check leaves a loop this app did not start (a terminal `autodev
+  // office`) running. If the stop itself throws after a loop was signaled,
+  // the error comes back with Restart previous so the folder is not left empty.
+  const cwd = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
+  const effective = resolveOperateProvider(provider, appSettings.getDefaultProvider()) || undefined
+  // Leader vs tree-kill is the loop that is running now. operate() rewrites the
+  // folder's provider before the lock is released; reading it again after that
+  // would follow the session that has not started.
+  const leaderAtStop = cwd ? manager.leaderModeFor(cwd) : false
+  let stoppedPath: string | null = null
   try {
-    const cwd = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
-    // Stop a loop that still holds harness.lock — including one this app did not
-    // spawn — and wait until it has actually exited. stop() alone only signals
-    // and returns; the new PTY would then lose the lock and exit 75.
-    if (cwd && !manager.isOperating(cwd)) await manager.releaseLockForOperate(cwd)
-  } catch { /* pre-stop is best-effort — never block the operate launch */ }
-  const r = await office.operate(officeSlug, agentId, agentSlug, provider ?? '', { separate: separate === true, conversationInUse, loopWouldJoin })
-  // Register the operating character as a tracked Agents-tab row (Change 1) so it
-  // shows in the fleet while its Operate PTY runs. De-registered on PTY exit (see
-  // the ptys 'exit' handler). Idempotent by scratch dir — re-operating never dupes.
-  if ((r as { ok?: boolean; cwd?: string }).ok && (r as { cwd?: string }).cwd) {
-    const cwd = (r as { cwd: string }).cwd
-    try {
-      manager.registerOperate(cwd, {
-        name: name || agentSlug || agentId,
-        // The EFFECTIVE runner (character's own, else the default runner) so the
-        // Agents-tab row shows what actually launched.
-        provider: resolveOperateProvider(provider, appSettings.getDefaultProvider()) || undefined,
-        officeSlug,
-        officeAgentSlug: agentSlug || agentId,
-        officeAgentId: agentId
-      })
-    } catch { /* tracking is best-effort — never fail the operate launch */ }
+    const r = await handoffOperate({
+      path: cwd,
+      loopRunning: !!(cwd && manager.isRunning(cwd)),
+      alreadyOperating: !!(cwd && manager.isOperating(cwd)),
+      provider: effective,
+      prepare: () => office.operate(officeSlug, agentId, agentSlug, provider ?? '', { separate: separate === true, conversationInUse, loopWouldJoin }),
+      releaseLock: async () => {
+        if (!cwd || manager.isOperating(cwd)) return false
+        try {
+          const stopped = await manager.releaseLockForOperate(cwd, leaderAtStop)
+          if (stopped) stoppedPath = cwd
+          return stopped
+        } catch (e) {
+          // The loop may already have been signaled. Remember the folder so
+          // the catch below can offer Restart previous.
+          stoppedPath = cwd
+          throw e
+        }
+      }
+    })
+    if ('error' in r) return r
+    // Register the operating character as a tracked Agents-tab row (Change 1) so it
+    // shows in the fleet while its Operate PTY runs. De-registered on PTY exit (see
+    // the ptys 'exit' handler). Idempotent by scratch dir — re-operating never dupes.
+    if (r.cwd) {
+      try {
+        manager.registerOperate(r.cwd, {
+          name: name || agentSlug || agentId,
+          // The EFFECTIVE runner (character's own, else the default runner) so the
+          // Agents-tab row shows what actually launched.
+          provider: effective,
+          officeSlug,
+          officeAgentSlug: agentSlug || agentId,
+          officeAgentId: agentId
+        })
+      } catch { /* tracking is best-effort — never fail the operate launch */ }
+    }
+    return r
+  } catch (e) {
+    const message = String((e as Error)?.message ?? e)
+    if (stoppedPath) return { error: message, restartPrevious: { path: stoppedPath, ...(effective ? { provider: effective } : {}) } }
+    return { error: message }
   }
-  return r
 }))
 // "Connect" on a character run by the user's own session while none is running: carry on
 // its folder's last conversation in an interactive terminal here. Explicit click only —

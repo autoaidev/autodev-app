@@ -38,6 +38,8 @@ export interface OpenTerm {
   command?: string
   /** Direct Node argv for an ACP loop. Absent for a provider TUI (shell command). */
   launch?: DirectPtyLaunch
+  /** A loop that was stopped so this pane could take the folder. Set only when one was running. */
+  previousLoop?: { path: string; provider?: string }
   // log-only:
   path?: string
 }

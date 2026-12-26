@@ -2,7 +2,7 @@
 // and a grok sign-in only when the process actually stopped on that.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { describeSessionEnd, redactSecrets, paneEndKind } from '../src/shared/sessionEnd.ts'
+import { describeSessionEnd, presentSessionEnd, redactSecrets, paneEndKind } from '../src/shared/sessionEnd.ts'
 import { ROOT_BUSY_MESSAGE } from '../src/shared/loopExit.ts'
 import { installTempCleanup } from './tmp.mts'
 
@@ -211,6 +211,15 @@ test('every end reason has a human message and an action', () => {
     else if (c.reason === 'exit') assert.equal(kind, null)
     else assert.equal(kind, 'error')
   }
+})
+
+test('a failed launch does not offer the generic Restart that would drop Restart previous', () => {
+  const crashed = describeSessionEnd(1, 'pty failed')
+  assert.ok(crashed.actions.includes('restart'))
+  const shown = presentSessionEnd({ ...crashed, launchFailed: true })
+  assert.equal(shown.launchFailed, true)
+  assert.ok(!shown.actions.includes('restart'))
+  assert.deepEqual(presentSessionEnd(crashed).actions, crashed.actions)
 })
 
 test('a reauth banner the loop already resumed from is not the reason it ended', () => {

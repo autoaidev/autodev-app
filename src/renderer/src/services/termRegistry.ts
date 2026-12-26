@@ -88,7 +88,7 @@ type Api = {
     provider?: string,
     name?: string,
     separate?: boolean
-  ) => Promise<{ ok?: boolean; cwd?: string; mcpUrl?: string; command?: string; launch?: DirectPtyLaunch; error?: string; note?: string }>
+  ) => Promise<{ ok?: boolean; cwd?: string; mcpUrl?: string; command?: string; launch?: DirectPtyLaunch; error?: string; note?: string; previousLoop?: { path: string; provider?: string }; restartPrevious?: { path: string; provider?: string } }>
   officeEnsureWorkspace: (
     officeSlug: string,
     agentId: string,
@@ -198,7 +198,7 @@ export async function operate(
   officeSlug: string,
   agent: OfficeAgent,
   opts?: { separate?: boolean }
-): Promise<{ ok: true; id: string; reused?: boolean; note?: string } | { error: string }> {
+): Promise<{ ok: true; id: string; reused?: boolean; note?: string } | { error: string; restartPrevious?: { path: string; provider?: string } }> {
   seenSlugs.add(officeSlug)
   const baseId = `op-${officeSlug}-${agent.id}`
   const existing = terms.find((t) => t.id === baseId || t.id.startsWith(`${baseId}#`))
@@ -211,7 +211,12 @@ export async function operate(
   // (registered main-side in the office:operate handler, Change 1) shows the real
   // name ("Project manager") rather than its slug.
   const r = await api().officeOperate(officeSlug, agent.id, agent.slug, agent.provider, agent.name, opts?.separate === true)
-  if (r?.error || !r?.cwd) return { error: r?.error || 'Could not prepare the operate workspace' }
+  if (r?.error || !r?.cwd) {
+    return {
+      error: r?.error || 'Could not prepare the operate workspace',
+      ...(r?.restartPrevious ? { restartPrevious: r.restartPrevious } : {})
+    }
+  }
   if (existing) {
     terms = terms.filter((t) => t.id !== existing.id)
     dropEnded([existing.id])
@@ -231,6 +236,7 @@ export async function operate(
       // provider command when main didn't supply one (ADD 2).
       command: r.command || providerToCommand(agent.provider),
       ...(r.launch?.file ? { launch: r.launch } : {}),
+      ...(r.previousLoop ? { previousLoop: r.previousLoop } : {}),
       // A character with no provider of its own is launched on the default runner.
       // The `-p` argument is that runner (grok-acp), which the card string may not say.
       provider: providerFromLaunch(r.launch) || agent.provider
@@ -508,6 +514,11 @@ export function remapPaths(map: readonly PathRemap[]): void {
 }
 
 /** Mark a term's PTY as exited (the pane stays mounted). `end` is the exit code and the last lines. */
+/** A loop stopped so this pane could start, if the handoff actually stopped one. */
+export function previousLoopOf(id: string): { path: string; provider?: string } | null {
+  return terms.find((t) => t.id === id)?.previousLoop ?? null
+}
+
 export function markEnded(id: string, end?: SessionEnd): void {
   // A late exit for a tab the user already closed must not resurrect that id.
   if (!terms.some((t) => t.id === id)) return

@@ -9,7 +9,7 @@ import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel
 import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
-import { paneEndKind, type SessionEnd } from '../../../shared/sessionEnd'
+import { paneEndKind, presentSessionEnd, type SessionEnd } from '../../../shared/sessionEnd'
 import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
@@ -66,6 +66,15 @@ import { characterProviderWait, officeOutages } from '../services/providerOutage
 import { waitDetail } from '../../../shared/providerOutage'
 import { ProviderOutageBanner } from '../components/office/ProviderOutageBanner'
 import { WakeUndecidedLine } from '../components/office/WakeControl'
+
+/** The loop a failed Connect can bring back, when the main process sent one. */
+function restartTarget(v: object): { path: string; provider?: string } | null {
+  if (!('restartPrevious' in v)) return null
+  const prev = (v as { restartPrevious?: unknown }).restartPrevious
+  if (!prev || typeof prev !== 'object' || !('path' in prev) || typeof (prev as { path?: unknown }).path !== 'string') return null
+  const provider = (prev as { provider?: unknown }).provider
+  return { path: (prev as { path: string }).path, ...(typeof provider === 'string' && provider ? { provider } : {}) }
+}
 
 /** Default height of the card grid / table above the stream: two whole card rows. */
 const OFFICE_GRID_H = 296
@@ -272,7 +281,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // Errors surfaced by an explicit action (operate/spawn/stop/create). The list/auth
   // keep-alive notices come from officeService (`listError`) and the reap notice from
   // termRegistry (`notice`); all three share the rail's error box.
-  const [actionErr, setActionErr] = useState('')
+  const [actionErr, setActionErrRaw] = useState('')
+  // A Connect that stopped a running loop and then failed to start. The button
+  // brings that loop back (`autodev start` in the same folder). Any other error
+  // clears it — the offer belongs to this failure only.
+  const [restartPrev, setRestartPrev] = useState<{ path: string; provider?: string } | null>(null)
+  const setActionErr = (msg: string): void => { setActionErrRaw(msg); setRestartPrev(null) }
+  const offerRestart = (msg: string, prev: { path: string; provider?: string }): void => {
+    setActionErrRaw(msg)
+    setRestartPrev(prev)
+  }
   // Create-office failure, shown inline at the Create button (e.g. the workspace
   // folder's drive isn't connected) instead of in the rail's connection box.
   const [createErr, setCreateErr] = useState('')
@@ -981,7 +999,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         return
       }
       if ('error' in r) {
+        const prev = restartTarget(r)
         if (isAuthError(r.error)) handleAuthExpiry()
+        else if (prev) offerRestart(r.error, prev)
         else setActionErr(r.error)
         return
       }
@@ -1633,7 +1653,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // Shared pane handlers — the registry owns term ids/lifecycle, so these are office-agnostic.
   const onTermExit = (id: string, end?: SessionEnd): void => {
-    termRegistry.markEnded(id, end)
+    // Drop the pane's generic Restart on a failed launch. It would connect
+    // again, clear Restart previous, and the second attempt has no loop to restore.
+    const shown = end ? presentSessionEnd(end) : end
+    termRegistry.markEnded(id, shown)
+    // The PTY never started, and a loop was stopped to free the folder. Show
+    // the reason and offer to bring that loop back.
+    if (shown?.launchFailed) {
+      const prev = termRegistry.previousLoopOf(id)
+      const reason = shown.message || 'Could not start the session'
+      if (prev) offerRestart(reason, prev)
+      else setActionErr(reason)
+    }
     // A bare "[session ended]" used to hide an expired grok login. The tab keeps
     // a Sign in button; open the existing sign-in dialog as well.
     if (end?.needsGrokSignIn) {
@@ -1895,7 +1926,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   <Button variant="ghost" size="sm" onClick={() => setActionErr('')}>Dismiss</Button>
                 </div>
               ) : (
-                <div style={{ marginTop: 8, display: 'flex', gap: 6 }}>
+                <div style={{ marginTop: 8, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {restartPrev && (
+                    <Button variant="secondary" size="sm" onClick={() => {
+                      const prev = restartPrev
+                      void window.api.startAgent(prev.path, prev.provider).then((res: { error?: string } | undefined) => {
+                        if (res?.error) offerRestart(res.error, prev)
+                        else { setActionErr(''); actions.toast('Restarted the previous loop') }
+                      }).catch((e: unknown) => {
+                        offerRestart(String((e as Error)?.message ?? e), prev)
+                      })
+                    }}>Restart previous</Button>
+                  )}
                   <Button variant="secondary" size="sm" onClick={onRetry}>Retry</Button>
                   <Button variant="secondary" size="sm" danger onClick={onReconnect}>Reconnect</Button>
                 </div>

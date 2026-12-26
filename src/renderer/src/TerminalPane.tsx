@@ -101,13 +101,13 @@ export default function TerminalPane({
         if (typeof res?.gen === 'number' && res.gen !== gen) { gen = res.gen; paneGens.set(id, gen) }
         if (res?.error) {
           term.write('\r\n\x1b[31mFailed to start session: ' + res.error + '\x1b[0m\r\n')
-          onExit?.(describeSessionEnd(1, res.error))
+          onExit?.({ ...describeSessionEnd(1, res.error), launchFailed: true, message: res.error })
         }
       })
       .catch((e: unknown) => {
         const msg = String((e as Error)?.message ?? e)
         term.write('\r\n\x1b[31mFailed to start session: ' + msg + '\x1b[0m\r\n')
-        onExit?.(describeSessionEnd(1, msg))
+        onExit?.({ ...describeSessionEnd(1, msg), launchFailed: true, message: msg })
       })
 
     const ro = new ResizeObserver(() => {

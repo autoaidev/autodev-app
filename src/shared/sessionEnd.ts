@@ -30,6 +30,18 @@ export interface SessionEnd {
   /** The sentence the pane and the card show. */
   message: string
   actions: SessionEndAction[]
+  /** The PTY never started. A loop stopped to make room can be brought back. */
+  launchFailed?: boolean
+}
+
+/**
+ * What the pane and the card show. A launch that never started drops the
+ * generic Restart action: that button connects again and clears Restart
+ * previous, which is the only way back to the loop that was stopped.
+ */
+export function presentSessionEnd(end: SessionEnd): SessionEnd {
+  if (!end.launchFailed || !end.actions.includes('restart')) return end
+  return { ...end, actions: end.actions.filter((a) => a !== 'restart') }
 }
 
 /**
