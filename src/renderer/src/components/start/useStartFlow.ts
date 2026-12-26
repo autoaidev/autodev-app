@@ -890,7 +890,7 @@ export function useStartFlow(opts: StartFlowOptions) {
     if (alert.action === 'retry') { setFailed(''); setResend(false); void launch(); return }
     if (alert.action === 'clear-host') { setHostOn(false); return }
     if (alert.action === 'settings') { optsRef.current.onOpenSettings(); return }
-    if (alert.action === 'office') { optsRef.current.onOpenOffice(); return }
+    if (alert.action === 'office') { optsRef.current.onOpenOffice(live.current.preflight?.caps.runningOfficeSlug || undefined); return }
   }, [alert, launch])
 
   const start = useCallback(() => {
