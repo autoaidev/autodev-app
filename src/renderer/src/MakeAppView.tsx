@@ -694,7 +694,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
           <StartSection
             signedIn={false}
             onRequestSignIn={() => document.getElementById('makeapp-sign-in')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-            onOpenOffice={() => app.navigate('office')}
+            onOpenOffice={(slug) => { if (slug) app.openOffice(slug); else app.navigate('office') }}
             onOpenSettings={() => app.navigate('settings')}
           />
         </div>
@@ -769,7 +769,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
         <StartSection
           signedIn={connected}
           onRequestSignIn={requestSignIn}
-          onOpenOffice={() => app.navigate('office')}
+          onOpenOffice={(slug) => { if (slug) app.openOffice(slug); else app.navigate('office') }}
           onOpenSettings={() => app.navigate('settings')}
         />
         {!modern && (

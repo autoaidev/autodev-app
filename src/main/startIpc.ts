@@ -43,7 +43,7 @@ export interface ClipSnapshot {
 export interface UploadEnv {
   pickFiles(): Promise<string[]>
   readClipboard(): ClipSnapshot | Promise<ClipSnapshot>
-  readFile(path: string): Promise<{ name: string; mime: string; bytes: Buffer; size: number } | { error: string }>
+  readFile(path: string, maxFileMB?: number): Promise<{ name: string; mime: string; bytes: Buffer; size: number } | { error: string }>
 }
 
 export interface UploadProgress {
@@ -159,14 +159,16 @@ async function uploadPaths(office: StartOffice, sender: UploadSender, paths: str
       results.push({ clientId: id, name: safeUploadName(path), error: message })
       continue
     }
-    const read = await env.readFile(path)
+    const read = await env.readFile(path, limits.maxFileMB)
     if ('error' in read) {
+      cancelledIds.delete(id)
       sender.send('start:upload-progress', { clientId: id, name: safeUploadName(path), progress: 0, pending: false, error: read.error })
       results.push({ clientId: id, name: safeUploadName(path), error: read.error })
       continue
     }
     const rejection = reserve(read.name, read.bytes.length, read.mime, limits, settled)
     if (rejection) {
+      cancelledIds.delete(id)
       sender.send('start:upload-progress', { clientId: id, name: read.name, progress: 0, pending: false, error: rejection })
       results.push({ clientId: id, name: read.name, error: rejection })
       continue
@@ -217,6 +219,7 @@ async function oneUrl(office: StartOffice, sender: UploadSender, clientId: strin
   const rejection = rejectUpload({ name, size: 0, mime: 'text/uri-list' }, { ...limits, accept: limits.accept }, settled + reserved)
   // A link has no file type. Only the count and the daily quota apply.
   if (rejection && (rejection.includes('up to') || rejection.includes('Daily'))) {
+    cancelledIds.delete(clientId)
     sender.send('start:upload-progress', { clientId, name, progress: 0, pending: false, error: rejection })
     return { clientId, name, error: rejection }
   }
@@ -246,6 +249,7 @@ async function oneUrl(office: StartOffice, sender: UploadSender, clientId: strin
     return { clientId, name: upload.name, upload }
   } finally {
     reserved = Math.max(0, reserved - 1)
+    cancelledIds.delete(clientId)
   }
 }
 
@@ -276,6 +280,7 @@ async function uploadReservedBytes(
   const rejection = reserve(name, bytes.length, mime, limits, settled)
   if (rejection) {
     const safe = safeUploadName(name)
+    cancelledIds.delete(clientId)
     sender.send('start:upload-progress', { clientId, name: safe, progress: 0, pending: false, error: rejection })
     return { clientId, name: safe, error: rejection }
   }
@@ -336,18 +341,24 @@ async function postReserved(
     reserved = Math.max(0, reserved - 1)
     reservedBytes = Math.max(0, reservedBytes - size)
     inflight.delete(clientId)
+    cancelledIds.delete(clientId)
   }
 }
 
-/** Read a user-chosen file from disk. Directories and odd types are refused. */
-export async function readUploadFile(path: string): Promise<{ name: string; mime: string; bytes: Buffer; size: number } | { error: string }> {
+/**
+ * Read a user-chosen file from disk. Directories are refused.
+ * `maxFileMB` is the server cap. Size is checked from stat before the bytes are read,
+ * so a file over the cap is never loaded. With no cap, 100 MB is the local ceiling.
+ */
+export async function readUploadFile(path: string, maxFileMB?: number): Promise<{ name: string; mime: string; bytes: Buffer; size: number } | { error: string }> {
   if (!path || typeof path !== 'string') return { error: 'Choose a file to upload.' }
   let info
   try { info = await stat(path) } catch { return { error: 'That file could not be read.' } }
   if (!info.isFile()) return { error: 'Choose a file, not a folder.' }
-  if (info.size > 100 * 1024 * 1024) return { error: `"${basename(path)}" over 100 MB` }
   const name = safeUploadName(basename(path))
   const mime = mimeForName(name)
+  const capMB = typeof maxFileMB === 'number' && maxFileMB > 0 ? maxFileMB : 100
+  if (info.size > capMB * 1024 * 1024) return { error: `"${name}" over ${capMB} MB` }
   try {
     const bytes = await readFile(path)
     return { name, mime, bytes, size: bytes.length }
@@ -402,7 +413,7 @@ export function electronUploadEnv(): UploadEnv {
       return result.filePaths
     },
     readClipboard: () => readElectronClipboard(),
-    readFile: (path) => readUploadFile(path)
+    readFile: (path, maxFileMB) => readUploadFile(path, maxFileMB)
   }
 }
 

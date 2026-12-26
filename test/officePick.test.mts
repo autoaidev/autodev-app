@@ -40,6 +40,12 @@ test('a late or re-sorted list never changes a valid selection', () => {
   assert.equal(pick({ current: 'old-local', offices: [older, remote, devs], remembered: 'microweber-devs' }), 'old-local')
   assert.equal(pick({ current: 'old-local', ready: false, offices: [] }), 'old-local')
 })
+test('an office just opened stays selected before the list includes it', () => {
+  assert.equal(pick({ requested: 'launched-office', current: 'old-local', remembered: 'old-local' }), 'launched-office')
+  assert.equal(pick({ requested: 'launched-office', ready: false, offices: [], local: [], current: 'old-local' }), 'launched-office')
+  assert.equal(pick({ current: 'old-local' }), 'old-local', 'no request: the current office stays')
+})
+
 test('lastOffice is on disk as soon as it is set', async () => {
   const s = await importBundled('src/main/appSettings.ts')
   assert.equal(s.getSettings().lastOffice, '')

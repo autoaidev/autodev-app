@@ -55,7 +55,8 @@ const OPEN_STATUS = new Set(['running', 'pr_open', 'deploying', 'live', 'done'])
 export interface StartFlowOptions {
   signedIn: boolean
   onRequestSignIn: () => void
-  onOpenOffice: () => void
+  /** Open Office. After a launch, `officeSlug` is the office that was just created. */
+  onOpenOffice: (officeSlug?: string) => void
   onOpenSettings: () => void
 }
 
@@ -628,15 +629,15 @@ export function useStartFlow(opts: StartFlowOptions) {
     setPlan((prev) => prev ? { ...prev, reason: value.slice(0, 400), source: 'edited' } : prev)
   }, [])
 
-  const followLaunch = useCallback(async (id: string | number, firstStatus: string, firstError: string | null, slug: string | null): Promise<'ok' | 'fail'> => {
+  const followLaunch = useCallback(async (id: string | number, firstStatus: string, firstError: string | null, slug: string | null): Promise<string | null> => {
     let status = firstStatus
     let stepError = firstError
     let officeSlug = slug
     const gen = genRef.current
-    const showFailure = (): 'fail' => {
+    const showFailure = (): null => {
       setFailed(redactUserText(stepError || '') || 'The launch stopped before the office was ready.')
       setResend(false)
-      return 'fail'
+      return null
     }
     const judge = (): 'ok' | 'fail' | 'wait' => {
       if (status === 'failed') return 'fail'
@@ -644,37 +645,37 @@ export function useStartFlow(opts: StartFlowOptions) {
       return 'wait'
     }
     for (let i = 0; i < 90; i++) {
-      if (!alive.current || gen !== genRef.current) return 'fail'
+      if (!alive.current || gen !== genRef.current) return null
       const decision = judge()
       if (decision === 'fail') return showFailure()
-      if (decision === 'ok') return 'ok'
+      if (decision === 'ok') return officeSlug
       setLaunchStep(launchStepLabel(status))
       await new Promise((resolve) => window.setTimeout(resolve, 700))
       const res = await window.api.startLaunchStatus(id)
-      if (!alive.current || gen !== genRef.current) return 'fail'
+      if (!alive.current || gen !== genRef.current) return null
       if (!res.ok) {
         setFailed(res.message)
         setResend(res.resend)
-        return 'fail'
+        return null
       }
       const next = launchOf(res.data)
       if (!next) {
         setFailed('The launch stopped before the office was ready.')
-        return 'fail'
+        return null
       }
       status = next.status
       stepError = next.stepError
       officeSlug = next.officeSlug
     }
-    if (!alive.current || gen !== genRef.current) return 'fail'
+    if (!alive.current || gen !== genRef.current) return null
     if (judge() === 'fail') return showFailure()
-    if (judge() === 'ok') return 'ok'
+    if (judge() === 'ok') return officeSlug
     if (OPEN_STATUS.has(status) && !officeSlug) {
       setFailed(redactUserText(stepError || '') || 'The office was created but its address did not come back.')
-      return 'fail'
+      return null
     }
     setFailed('The office is still starting. Retry uses the same launch.')
-    return 'fail'
+    return null
   }, [])
 
   const launch = useCallback(async () => {
@@ -766,9 +767,9 @@ export function useStartFlow(opts: StartFlowOptions) {
         setFailed('The office did not start. Try again.')
         return
       }
-      const outcome = await followLaunch(snapshot.id, snapshot.status, snapshot.stepError, snapshot.officeSlug)
+      const officeSlug = await followLaunch(snapshot.id, snapshot.status, snapshot.stepError, snapshot.officeSlug)
       if (!alive.current || gen !== genRef.current) return
-      if (outcome === 'fail') {
+      if (!officeSlug) {
         idem.current = nextIdempotencyKey(idem.current, true)
         return
       }
@@ -798,7 +799,7 @@ export function useStartFlow(opts: StartFlowOptions) {
         selectedRepo: null,
         hostOn: false
       }
-      optsRef.current.onOpenOffice()
+      optsRef.current.onOpenOffice(officeSlug)
     } finally {
       if (gen === genRef.current) {
         launchingRef.current = false

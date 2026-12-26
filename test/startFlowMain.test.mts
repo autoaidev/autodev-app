@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, open, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { importBundled } from './_bundle.mts'
@@ -223,7 +223,67 @@ test('start channels, clipboard text files, and the upload cap', async () => {
       op: 'paths', paths: [bigPath], limits: { ...limits, maxFileMB: 500 }, settledCount: 0
     }, env, { ...server, maxFileMB: 1 / 1024 })
     assert.match(bigger.uploads[0].error, /over/)
+    // The renderer asked for 500 MB. The server cap is what was applied, and the
+    // bytes were not posted.
+    assert.match(bigger.uploads[0].error, /over 0\.0009765625 MB/)
+    assert.equal(calls.some((call) => call.file?.filename === 'big.txt'), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('readUploadFile uses the server cap from stat and does not read a file over it', async () => {
+  const { readUploadFile } = await importBundled('src/main/startIpc.ts')
+  const dir = await mkdtemp(join(tmpdir(), 'start-flow-cap-'))
+  try {
+    const path = join(dir, 'wide.bin')
+    const handle = await open(path, 'w')
+    await handle.truncate(2 * 1024 * 1024)
+    await handle.close()
+    const over = await readUploadFile(path, 1)
+    assert.equal('error' in over, true)
+    if ('error' in over) assert.match(over.error, /over 1 MB/)
+    const under = await readUploadFile(path, 3)
+    assert.equal('bytes' in under, true)
+    if ('bytes' in under) assert.equal(under.size, 2 * 1024 * 1024)
+    const localCeiling = await readUploadFile(path)
+    assert.equal('bytes' in localCeiling, true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a cancelled upload id is dropped once that upload settles', async () => {
+  const { handleStartUpload, resetUploadQueue } = await importBundled('src/main/startIpc.ts')
+  resetUploadQueue()
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let posts = 0
+  const office = {
+    async startExchange(spec: { method?: string }) {
+      if (spec.method === 'DELETE') return { ok: true, status: 200, data: {} }
+      posts += 1
+      if (posts === 1) {
+        await gate
+        return { ok: false, status: 0, message: 'Cancelled.', resend: false, cancelled: true }
+      }
+      return { ok: true, status: 201, data: { upload: { id: 'abcd1234', kind: 'text', name: 'a.txt', size: 4, mime: 'text/plain', previewable: false, secretHint: false } } }
+    }
+  }
+  const sender = { send() {} }
+  const env = {
+    pickFiles: async () => [],
+    readClipboard: () => ({ text: '', image: false, imagePng: null, fileUris: [] }),
+    readFile: async () => ({ error: 'no file' })
+  }
+  const limits = { maxFileMB: 25, maxFiles: 10, dailyMBLeft: 100, accept: ['text/plain'] }
+  const body = { op: 'text', text: 'note', name: 'a.txt', clientId: 'text-same', limits, settledCount: 0 }
+  const first = handleStartUpload(office, sender, body, env)
+  await handleStartUpload(office, sender, { op: 'cancel', clientId: 'text-same' }, env)
+  release()
+  const settled = await first as { uploads: Array<{ cancelled?: boolean; error?: string; upload?: { name: string } }> }
+  assert.equal(settled.uploads[0].cancelled, true)
+  const second = await handleStartUpload(office, sender, body, env) as { uploads: Array<{ cancelled?: boolean; upload?: { name: string } }> }
+  assert.equal(second.uploads[0].cancelled, undefined)
+  assert.equal(second.uploads[0].upload?.name, 'a.txt')
 })

@@ -150,7 +150,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // The office the user last selected, kept over restarts (main's app-settings.json).
   // null = not read yet. Only selectOffice writes it, never the automatic pick below.
   const [remembered, setRemembered] = useState<string | null>(null)
+  // An office opened from outside (a launch) stays selected until the list
+  // includes it. A later click on a different office clears the hold.
+  const pinnedOpenRef = useRef('')
   const selectOffice = useCallback((slug: string) => {
+    if (pinnedOpenRef.current && pinnedOpenRef.current !== slug) pinnedOpenRef.current = ''
     goneRef.current = false
     setGoneOffice(null)
     setSelectedSlug(slug)
@@ -914,13 +918,19 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   useEffect(() => {
     // While the "was deleted" note shows, nothing is picked for the user.
     if (goneOffice || goneRef.current) return
+    const requested = pinnedOpenRef.current
+    // Once the opened office is actually in the list, ordinary rules take over
+    // (a later deletion must not stay glued to a slug that is gone).
+    if (requested && sortedOffices.some((g) => g.slug === requested)) pinnedOpenRef.current = ''
+    const hold = pinnedOpenRef.current
     setSelectedSlug((current) => pickOffice({
       current,
       remembered: remembered ?? '',
       offices: sortedOffices,
       local: officeSections.find((s) => s.key === 'local')?.offices ?? [],
       ready: office.loaded && remembered !== null,
-      localReady: machineScanned && fleetKnown
+      localReady: machineScanned && fleetKnown,
+      requested: hold
     }))
   }, [sortedOffices, officeSections, remembered, office.loaded, machineScanned, fleetKnown, goneOffice])
 
@@ -973,6 +983,16 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   useEffect(() => {
     return actions.subscribeStopAll(() => termRegistry.stopAll())
   }, [actions])
+
+  // A launch (or any openOffice) names the office to show. Delivered on subscribe,
+  // including a slug that was held until this view mounted.
+  useEffect(() => {
+    return actions.subscribeOpenOffice((slug) => {
+      pinnedOpenRef.current = slug
+      selectOffice(slug)
+      void officeService.refresh()
+    })
+  }, [actions, selectOffice])
 
   // Operate a SINGLE character in an interactive terminal. The registry prepares the
   // workspace, focuses an existing live pane, or re-mints an ended one (owning the PTY

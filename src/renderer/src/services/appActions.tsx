@@ -48,8 +48,13 @@
  *   stopAll(): void
  *       Broadcast "kill everything": every stopAll subscriber (heavy views with
  *       live Operate PTYs) tears its PTYs down. (was 'office:stop-all')
+ *   openOffice(slug: string): void
+ *       Bring the Office tab forward and select that office. A slug fired before
+ *       OfficeView is mounted is held and delivered to the first subscriber.
  *   subscribeOpenAgent(fn: (ref: AgentRef) => void): () => void
  *       Register an openAgent resolver; returns an unsubscribe fn.
+ *   subscribeOpenOffice(fn: (slug: string) => void): () => void
+ *       Register an openOffice resolver; returns an unsubscribe fn.
  *   subscribeStopAll(fn: () => void): () => void
  *       Register a stop-all handler; returns an unsubscribe fn.
  *
@@ -93,13 +98,60 @@ export interface AppActions {
    *  Reachable from the AppShell "?" button and the ⌘K command palette. */
   openHelp: () => void
   stopAll: () => void
+  /** Switch to Office and select this office. Held when OfficeView is not mounted yet. */
+  openOffice: (slug: string) => void
   /** Reveal the agents that need attention. App brings the Agents tab forward and
    *  every focusAttention subscriber (AgentsView) selects the first one.
    *  (was 'redesign:focus-attention') */
   focusAttention: () => void
   subscribeOpenAgent: (fn: (ref: AgentRef) => void) => () => void
+  subscribeOpenOffice: (fn: (slug: string) => void) => () => void
   subscribeStopAll: (fn: () => void) => () => void
   subscribeFocusAttention: (fn: () => void) => () => void
+}
+
+/**
+ * One broadcast value, kept when it is published before anyone is listening.
+ * The first subscriber receives it after its own mount effects (setTimeout 0).
+ * A subscriber that is already gone by then — StrictMode's mount/unmount/mount —
+ * hands the value back so the next subscriber still gets it. A newer publish
+ * replaces a value nobody has taken.
+ */
+export function createPendingHandoff<T>(): {
+  publish: (value: T) => void
+  subscribe: (fn: (value: T) => void) => () => void
+} {
+  let pending: { value: T; gen: number } | null = null
+  let generation = 0
+  const subs = new Set<(value: T) => void>()
+
+  const publish = (value: T): void => {
+    const gen = ++generation
+    if (subs.size === 0) pending = { value, gen }
+    else pending = null
+    subs.forEach((fn) => fn(value))
+  }
+
+  const subscribe = (fn: (value: T) => void): (() => void) => {
+    subs.add(fn)
+    const held = pending
+    if (held) {
+      pending = null
+      const gen = held.gen
+      setTimeout(() => {
+        // A newer publish replaced this value. Do not deliver the stale one,
+        // and do not put it back over the newer hold.
+        if (generation !== gen) return
+        if (subs.has(fn)) fn(held.value)
+        else pending = held
+      }, 0)
+    }
+    return () => {
+      subs.delete(fn)
+    }
+  }
+
+  return { publish, subscribe }
 }
 
 /**
@@ -155,6 +207,10 @@ export function AppActionsProvider(
   const pendingOpen = useRef<AgentRef | null>(null)
   const stopAllSubs = useRef(new Set<() => void>())
   const focusAttentionSubs = useRef(new Set<() => void>())
+  // Same hold as pendingOpen: a launch can ask for an office before OfficeView
+  // mounts (the tab is created on first visit). The slug waits for that mount.
+  const officeHandoff = useRef<ReturnType<typeof createPendingHandoff<string>> | null>(null)
+  if (!officeHandoff.current) officeHandoff.current = createPendingHandoff<string>()
 
   const navigate = useCallback((nav: NavId) => {
     handlers.current.onNavigate?.(nav)
@@ -189,6 +245,15 @@ export function AppActionsProvider(
     // first agent that needs attention.
     handlers.current.onFocusAttention?.()
     focusAttentionSubs.current.forEach((fn) => fn())
+  }, [])
+
+  const openOffice = useCallback((slug: string) => {
+    handlers.current.onNavigate?.('office')
+    if (slug) officeHandoff.current?.publish(slug)
+  }, [])
+
+  const subscribeOpenOffice = useCallback((fn: (slug: string) => void) => {
+    return officeHandoff.current?.subscribe(fn) ?? (() => undefined)
   }, [])
 
   const subscribeOpenAgent = useCallback((fn: (ref: AgentRef) => void) => {
@@ -231,8 +296,10 @@ export function AppActionsProvider(
       toast,
       openHelp,
       stopAll,
+      openOffice,
       focusAttention,
       subscribeOpenAgent,
+      subscribeOpenOffice,
       subscribeStopAll,
       subscribeFocusAttention
     }),
@@ -243,8 +310,10 @@ export function AppActionsProvider(
       toast,
       openHelp,
       stopAll,
+      openOffice,
       focusAttention,
       subscribeOpenAgent,
+      subscribeOpenOffice,
       subscribeStopAll,
       subscribeFocusAttention
     ]
