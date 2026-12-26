@@ -1,9 +1,12 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { CloudTeammateOptions, CloudPayload } from '../shared/cloudTeammate'
 import type { CloudAgentsFetch, CloudAgentsPrefs, CloudAgentsSave } from '../shared/cloudAgentsAccount'
 import type { AuthProviders, SocialVia } from '../shared/authProviders'
 import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import type { SessionEnd } from '../shared/sessionEnd'
+import type { StartExchangeResult, StartUpload } from '../shared/startFlow'
+
+type StartUploadReply = { ok?: boolean; insertText?: string; uploads?: Array<{ clientId: string; name: string; error?: string; cancelled?: boolean; upload?: StartUpload }>; message?: string; resend?: boolean; status?: number }
 
 /** "Run remotely" (AUT-54) — mirrors main/remoteRunArgs.ts (CLI `autodev remote run` contract). */
 export interface RemoteRunRequest {
@@ -714,7 +717,39 @@ const api = {
     | { kind: 'started'; officeSlug: string; officeName: string; agents: Array<{ agentId: string; name: string; path: string; provider: string }> }
     | { kind: 'removed'; officeSlug: string; officeName: string; agents: Array<{ name: string; path: string }> }
     | { kind: 'failed'; officeSlug: string; officeName: string; name: string; error: string }
-  ) => void) => sub('office:hosted', cb)
+  ) => void) => sub('office:hosted', cb),
+  // Start-from-a-preset. The session stays in the main process — these calls
+  // never receive or return a token.
+  startPresets: (): Promise<StartExchangeResult> => ipcRenderer.invoke('start:presets'),
+  startPreflight: (): Promise<StartExchangeResult> => ipcRenderer.invoke('start:preflight'),
+  startPlan: (body: { prompt: string; presetId?: string | null; uploadIds?: string[]; urls?: string[] }): Promise<StartExchangeResult> =>
+    ipcRenderer.invoke('start:plan', body),
+  startLaunch: (body: Record<string, unknown>): Promise<StartExchangeResult> => ipcRenderer.invoke('start:launch', body),
+  startLaunchStatus: (id: string | number): Promise<StartExchangeResult> => ipcRenderer.invoke('start:launch-status', id),
+  startRepos: (query: string, page?: number): Promise<StartExchangeResult> => ipcRenderer.invoke('start:repos', query, page ?? 1),
+  startRepo: (owner: string, repo: string): Promise<StartExchangeResult> => ipcRenderer.invoke('start:repo', owner, repo),
+  startResend: (): Promise<StartExchangeResult> => ipcRenderer.invoke('start:resend'),
+  // `paths` is never taken from the window: dropped files are turned into paths
+  // here, from real File objects, so the window cannot name a file on disk.
+  startUpload: (req: Record<string, unknown>): Promise<StartUploadReply> => {
+    if (!req || typeof req !== 'object' || req.op === 'paths') {
+      return Promise.resolve({ ok: false, status: 400, message: 'Choose a file, a link, or paste something.', resend: false })
+    }
+    return ipcRenderer.invoke('start:upload', req)
+  },
+  startUploadDropped: (files: ArrayLike<object>, req: Record<string, unknown>): Promise<StartUploadReply> => {
+    const paths: string[] = []
+    for (const file of Array.from(files ?? [])) {
+      try {
+        const path = webUtils.getPathForFile(file as never)
+        if (path) paths.push(path)
+      } catch { /* not a file from disk */ }
+    }
+    if (!paths.length) return Promise.resolve({ ok: false, status: 400, message: 'That file could not be read.', resend: false })
+    return ipcRenderer.invoke('start:upload', { ...(req && typeof req === 'object' ? req : {}), op: 'paths', paths })
+  },
+  onStartUploadProgress: (cb: (p: { clientId: string; name: string; progress: number; pending: boolean; error?: string; cancelled?: boolean; upload?: StartUpload }) => void) =>
+    sub('start:upload-progress', cb)
 }
 
 function sub(channel: string, cb: (...a: any[]) => void): () => void {

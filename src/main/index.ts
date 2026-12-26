@@ -7,7 +7,7 @@ import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { randomUUID } from 'crypto'
 import { SessionManager, sessionFamily } from './sessionManager'
 import { PtyManager } from './ptyManager'
-import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, type OfficeAgent } from './pixelOffice'
+import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, registerStartFlow, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner } from './cli'
@@ -145,6 +145,7 @@ for (const a of cf.listAttached()) {
 for (const x of retryTurnOff((p) => ownSessionRefs().some((r) => ws.samePath(realPathOf(r.folder), p)))) console.warn(`[wake] still on in ${x.path}: ${x.error}`)
 const ptys = new PtyManager()
 const office = new PixelOfficeClient()
+registerStartFlow(office)
 office.ownSessions = ownSessions
 office.idleDefaultFolder = (officeSlug, agentId, agentSlug) => {
   if (cf.characterFolderFor(officeSlug, agentId, agentSlug)) return null

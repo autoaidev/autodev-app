@@ -14,6 +14,7 @@ import { samePath, joinPath, spaceWarning, spaceLevel, spaceColor, isWorkspaceFo
 import { PROVIDER_GROUPS, modelKeyFor, useModelCatalog, modelsForFamily, slugify, providerAuthFor, fetchDefaultModels, defaultModelFor } from '@renderer/lib/providers'
 import { defaultWithLeader, trimKeepingLeader, leaderFirst, LEADER_HELP, type LeaderOutcome } from '@renderer/lib/leader'
 import { LeaderToggle } from './components/office/LeaderToggle'
+import { StartSection } from './components/start/StartSection'
 
 interface RosterAgent { id?: string; slug?: string; name: string; role?: string; emoji: string; color: string; personality?: string; skills?: string[]; isLeader?: boolean }
 /** Per-agent editable fields the user can tweak before spawning. `id`/`slug` are
@@ -685,33 +686,46 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   // empty first snapshot is not treated as "no agents". "Sign in to a Pixel
   // Office" sets signInRequested and opens this form on purpose.
   const showSignInGate = !connected && !localOnly && (signInRequested || (fleetLoaded && !hasLocalAgents))
+  const requestSignIn = (): void => { setLocalOnly(false); setSignInRequested(true) }
   if (showSignInGate) {
     return (
-      <SignInForm
-        title="Make app"
-        description="Sign in and AutoDev plans a team for your idea and puts it in a shared office. Or skip this and set agents up on this computer yourself."
-        base={base}
-        email={email}
-        password={password}
-        onBase={setBase}
-        onEmail={setEmail}
-        onPassword={setPassword}
-        onSubmit={(server) => void connect(server)}
-        onBrowserConnect={(server, via) => void connectBrowser(server, via)}
-        onBrowserCancel={cancelBrowser}
-        browserBusy={browserBusy}
-        loading={busy}
-        error={err}
-        footer={
-          <Button
-            variant="ghost"
-            block
-            onClick={() => { setSignInRequested(false); setLocalOnly(true); officeSel.setUseOffice(false); setErr('') }}
-          >
-            Not now — use agents on this computer only →
-          </Button>
-        }
-      />
+      <div style={{ height: '100%', overflow: 'auto', background: 'var(--bg-0)' }}>
+        <div style={{ maxWidth: 720, margin: '0 auto', padding: '20px 24px 8px' }}>
+          <StartSection
+            signedIn={false}
+            onRequestSignIn={() => document.getElementById('makeapp-sign-in')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            onOpenOffice={(slug) => { if (slug) app.openOffice(slug); else app.navigate('office') }}
+            onOpenSettings={() => app.navigate('settings')}
+          />
+        </div>
+        <div id="makeapp-sign-in" style={{ minHeight: '70vh' }}>
+          <SignInForm
+            title="Make app"
+            description="Sign in and AutoDev plans a team for your idea and puts it in a shared office. Or skip this and set agents up on this computer yourself."
+            base={base}
+            email={email}
+            password={password}
+            onBase={setBase}
+            onEmail={setEmail}
+            onPassword={setPassword}
+            onSubmit={(server) => void connect(server)}
+            onBrowserConnect={(server, via) => void connectBrowser(server, via)}
+            onBrowserCancel={cancelBrowser}
+            browserBusy={browserBusy}
+            loading={busy}
+            error={err}
+            footer={
+              <Button
+                variant="ghost"
+                block
+                onClick={() => { setSignInRequested(false); setLocalOnly(true); officeSel.setUseOffice(false); setErr('') }}
+              >
+                Not now — use agents on this computer only →
+              </Button>
+            }
+          />
+        </div>
+      </div>
     )
   }
 
@@ -752,11 +766,18 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
           (right: office target · existing-project shortcut) that stacks under the funnel
           on a narrow window (flex-wrap) — R2b. */}
       <div style={{ width: '100%', maxWidth: 1040, padding: 'var(--pad-page-y) var(--pad-page-x)' }}>
+        <StartSection
+          signedIn={connected}
+          onRequestSignIn={requestSignIn}
+          onOpenOffice={(slug) => { if (slug) app.openOffice(slug); else app.navigate('office') }}
+          onOpenSettings={() => app.navigate('settings')}
+        />
         {!modern && (
           <h2 style={{ margin: '0 0 4px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-page-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>
             <Icon name="sparkle" size={17} color="var(--accent)" />Make app
           </h2>
         )}
+        <h3 style={{ margin: '18px 0 4px', fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)' }}>Advanced setup</h3>
         {oauthNotice && (
           <div role="status" style={{ margin: '0 0 10px', fontSize: 'var(--fs-desc)', color: 'var(--tx-2)', lineHeight: 1.45 }}>{oauthNotice}</div>
         )}
