@@ -43,7 +43,7 @@ import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWi
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 import { postMultipart } from './startHttp'
 import { electronUploadEnv, handleStartUpload, type StartExchange } from './startIpc'
-import { interpretStartBody, startPathAllowed, type StartExchangeResult } from '../shared/startFlow'
+import { defaultLimits, interpretStartBody, isPreflight, startPathAllowed, unwrapData, type StartExchangeResult, type UploadLimits } from '../shared/startFlow'
 
 /**
  * Does `.autodev/settings.json` in `dir` already hold an office key (`autodev connect`
@@ -4174,8 +4174,18 @@ export class PixelOfficeClient {
 /** IPC for the Make-app "Start from a preset" section. Auth stays in this process. */
 export function registerStartFlow(office: PixelOfficeClient): void {
   const env = electronUploadEnv()
+  // Upload caps come from the server's preflight, kept here. The renderer's copy
+  // can only tighten them.
+  let serverLimits: UploadLimits | null = null
   ipcMain.handle('start:presets', () => office.startExchange({ method: 'GET', path: '/api/start/presets' }))
-  ipcMain.handle('start:preflight', () => office.startExchange({ method: 'GET', path: '/api/start/preflight' }))
+  ipcMain.handle('start:preflight', async () => {
+    const res = await office.startExchange({ method: 'GET', path: '/api/start/preflight' })
+    if (res.ok) {
+      const body = isPreflight(res.data) ? res.data : unwrapData(res.data)
+      if (isPreflight(body)) serverLimits = defaultLimits(body)
+    }
+    return res
+  })
   ipcMain.handle('start:plan', (_e, body: unknown) => office.startExchange({
     method: 'POST',
     path: '/api/start/plan',
@@ -4214,7 +4224,7 @@ export function registerStartFlow(office: PixelOfficeClient): void {
     return office.startExchange({ method: 'GET', path: `/api/start/github/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}` })
   })
   ipcMain.handle('start:resend', () => office.startExchange({ method: 'POST', path: '/api/email/resend-verification', json: {} }))
-  ipcMain.handle('start:upload', (e, req: unknown) => handleStartUpload(office, e.sender, req, env))
+  ipcMain.handle('start:upload', (e, req: unknown) => handleStartUpload(office, e.sender, req, env, serverLimits))
 }
 
 function planBody(body: unknown): Record<string, unknown> {

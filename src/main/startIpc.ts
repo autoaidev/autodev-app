@@ -4,6 +4,7 @@ import { stat, readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { BrowserWindow, clipboard, dialog } from 'electron'
 import {
+  DEFAULT_ACCEPT,
   UPLOAD_PARALLEL,
   createLimiter,
   defaultLimits,
@@ -75,7 +76,17 @@ export function resetUploadQueue(): void {
   spentBytes = 0
 }
 
-export async function handleStartUpload(office: StartOffice, sender: UploadSender, req: unknown, env: UploadEnv): Promise<unknown> {
+/**
+ * `serverLimits` are the caps from this process's last preflight. The renderer's
+ * limits can only tighten them, so a renderer cannot widen the accept list.
+ */
+export async function handleStartUpload(
+  office: StartOffice,
+  sender: UploadSender,
+  req: unknown,
+  env: UploadEnv,
+  serverLimits: UploadLimits | null = null
+): Promise<unknown> {
   const body = req && typeof req === 'object' ? req as Record<string, unknown> : {}
   const op = typeof body.op === 'string' ? body.op : ''
   if (op === 'cancel') {
@@ -89,7 +100,7 @@ export async function handleStartUpload(office: StartOffice, sender: UploadSende
     if (!/^[A-Za-z0-9-]{8,80}$/.test(id)) return { ok: false, status: 400, message: 'That upload is not available.', resend: false }
     return office.startExchange({ method: 'DELETE', path: `/api/start/uploads/${encodeURIComponent(id)}` })
   }
-  const limits = limitsFrom(body.limits)
+  const limits = limitsFrom(body.limits, serverLimits)
   const settled = typeof body.settledCount === 'number' && body.settledCount >= 0 ? Math.floor(body.settledCount) : 0
   const room = typeof body.room === 'number' ? body.room : 8000
 
@@ -121,14 +132,17 @@ function clientIdOf(body: Record<string, unknown>, prefix: string): string {
   return /^[A-Za-z0-9_-]{4,80}$/.test(id) ? id : `${prefix}-${Date.now().toString(36)}`
 }
 
-function limitsFrom(value: unknown): UploadLimits {
-  if (!value || typeof value !== 'object') return defaultLimits(null)
-  const row = value as Partial<UploadLimits>
+function limitsFrom(value: unknown, server: UploadLimits | null): UploadLimits {
+  const base = server ?? defaultLimits(null)
+  const row = value && typeof value === 'object' ? value as Partial<UploadLimits> : {}
+  const tighter = (asked: unknown, cap: number): number =>
+    typeof asked === 'number' && Number.isFinite(asked) && asked >= 0 ? Math.min(asked, cap) : cap
+  const accept = server?.accept?.length ? server.accept : DEFAULT_ACCEPT
   return {
-    maxFileMB: typeof row.maxFileMB === 'number' ? row.maxFileMB : 25,
-    maxFiles: typeof row.maxFiles === 'number' ? row.maxFiles : 10,
-    dailyMBLeft: typeof row.dailyMBLeft === 'number' ? row.dailyMBLeft : 100,
-    accept: Array.isArray(row.accept) ? row.accept.filter((item): item is string => typeof item === 'string') : defaultLimits(null).accept
+    maxFileMB: tighter(row.maxFileMB, base.maxFileMB),
+    maxFiles: tighter(row.maxFiles, base.maxFiles),
+    dailyMBLeft: tighter(row.dailyMBLeft, base.dailyMBLeft),
+    accept
   }
 }
 
@@ -138,6 +152,13 @@ async function uploadPaths(office: StartOffice, sender: UploadSender, paths: str
   for (let i = 0; i < paths.length; i++) {
     const path = paths[i]
     const id = `file-${Date.now().toString(36)}-${i}-${Math.random().toString(16).slice(2, 6)}`
+    const maxFiles = limits.maxFiles > 0 ? limits.maxFiles : 10
+    if (settled + reserved >= maxFiles) {
+      const message = `You can add up to ${maxFiles} files.`
+      sender.send('start:upload-progress', { clientId: id, name: safeUploadName(path), progress: 0, pending: false, error: message })
+      results.push({ clientId: id, name: safeUploadName(path), error: message })
+      continue
+    }
     const read = await env.readFile(path)
     if ('error' in read) {
       sender.send('start:upload-progress', { clientId: id, name: safeUploadName(path), progress: 0, pending: false, error: read.error })

@@ -203,6 +203,26 @@ test('start channels, clipboard text files, and the upload cap', async () => {
     const dailyErrors = dailyCapped.uploads.map((row: { error?: string }) => row.error).filter(Boolean)
     assert.equal(dailyErrors.length, 1)
     assert.match(String(dailyErrors[0]), /Daily/)
+
+    // The window cannot widen the server's caps: an empty accept list or a bigger
+    // size limit from the renderer is ignored.
+    const keyPath = join(dir, 'id_key')
+    await writeFile(keyPath, 'not for upload')
+    const server = { maxFileMB: 25, maxFiles: 10, dailyMBLeft: 100, accept: ['text/plain'] }
+    const widened = await handleStartUpload(office, sender, {
+      op: 'paths', paths: [keyPath], limits: { ...limits, accept: [] }, settledCount: 0
+    }, env, server)
+    assert.match(widened.uploads[0].error, /isn't supported/)
+    const noServer = await handleStartUpload(office, sender, {
+      op: 'paths', paths: [keyPath], limits: { ...limits, accept: [] }, settledCount: 0
+    }, env)
+    assert.match(noServer.uploads[0].error, /isn't supported/)
+    const bigPath = join(dir, 'big.txt')
+    await writeFile(bigPath, 'c'.repeat(2048))
+    const bigger = await handleStartUpload(office, sender, {
+      op: 'paths', paths: [bigPath], limits: { ...limits, maxFileMB: 500 }, settledCount: 0
+    }, env, { ...server, maxFileMB: 1 / 1024 })
+    assert.match(bigger.uploads[0].error, /over/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

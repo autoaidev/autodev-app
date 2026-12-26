@@ -377,10 +377,10 @@ export function useStartFlow(opts: StartFlowOptions) {
 
   const limits = useMemo(() => defaultLimits(preflight), [preflight])
 
-  const runUpload = useCallback(async (req: Record<string, unknown>): Promise<void> => {
+  const runUpload = useCallback(async (req: Record<string, unknown>, files?: File[]): Promise<void> => {
     let reply: UploadReply
     try {
-      reply = await window.api.startUpload(req)
+      reply = files ? await window.api.startUploadDropped(files, req) : await window.api.startUpload(req)
     } catch {
       if (alive.current) setFailed('This file could not be uploaded.')
       return
@@ -395,6 +395,8 @@ export function useStartFlow(opts: StartFlowOptions) {
     if (reply.resend) {
       setResend(true)
       setFailed(reply.message || 'Verify your email before starting a cloud run.')
+    } else if (reply.ok === false && reply.message) {
+      setFailed(reply.message)
     }
   }, [])
 
@@ -497,12 +499,7 @@ export function useStartFlow(opts: StartFlowOptions) {
       setFilesNote('Add the files again after you sign in.')
       return
     }
-    const paths = files.map((file) => window.api.pathForFile(file)).filter((path) => path.length > 0)
-    if (!paths.length) {
-      setFailed('That file could not be read.')
-      return
-    }
-    void runUpload({ op: 'paths', paths, limits: defaultLimits(live.current.preflight), settledCount: countSettled(live.current.chips) })
+    void runUpload({ limits: defaultLimits(live.current.preflight), settledCount: countSettled(live.current.chips) }, files)
   }, [runUpload])
 
   const removeChip = useCallback(async (chip: StartChip) => {
