@@ -1,8 +1,8 @@
-version: 0.3.174
+version: 0.3.175
 files:
-  - url: AutoDev-0.3.174-setup.exe
-    sha512: HTisZLdnyqwz9VjlsHesFEPiXKk6i34Jn3OC6gBXbF+PQ1zhlZumPEnKNza9Jnl1NkCpZK2ugZh/0vEYI4HLVw==
-    size: 145816692
-path: AutoDev-0.3.174-setup.exe
-sha512: HTisZLdnyqwz9VjlsHesFEPiXKk6i34Jn3OC6gBXbF+PQ1zhlZumPEnKNza9Jnl1NkCpZK2ugZh/0vEYI4HLVw==
-releaseDate: '2026-12-26T15:53:27.541Z'
+  - url: AutoDev-0.3.175-setup.exe
+    sha512: 5qSw4M9+9NHNbdthV5s47zT5vCzFiMz2loHrhbZ5lHVIHNedKVHplkGqppid9aca8ofIX3b53392Fjy1cJvqsw==
+    size: 145864439
+path: AutoDev-0.3.175-setup.exe
+sha512: 5qSw4M9+9NHNbdthV5s47zT5vCzFiMz2loHrhbZ5lHVIHNedKVHplkGqppid9aca8ofIX3b53392Fjy1cJvqsw==
+releaseDate: '2026-12-26T21:18:53.797Z'
