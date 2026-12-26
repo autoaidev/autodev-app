@@ -457,6 +457,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
    * (non-login) pane is up or none has ended. A live pane clears the overlay.
    */
   const endedSessionFor = useCallback((a: OfficeAgent): SessionEnd | null => {
+    // Something else runs it now (Connect all, another computer): the old pane's
+    // reason is history and must not hide a live, working character.
+    if (a.online) return null
     const baseId = `op-${a.officeSlug}-${a.id}`
     // A login pane is `op-<slug>-<id>-login`. It is neither the base id nor
     // `base#…`, so it is already left out. Do not also drop ids that contain

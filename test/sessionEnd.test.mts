@@ -212,3 +212,11 @@ test('every end reason has a human message and an action', () => {
     else assert.equal(kind, 'error')
   }
 })
+
+test('a reauth banner the loop already resumed from is not the reason it ended', () => {
+  const tail = '🔑 Authentication required (grok-acp) — pausing loop until re-auth. Not signed in\n'
+    + '✓ Grok: signed in on this computer — resuming loop automatically\n▶️ Task started\n'
+  assert.equal(describeSessionEnd(1, tail + 'Error: boom\n').reason, 'crash')
+  assert.equal(describeSessionEnd(0, tail + 'stopped\n').reason, 'exit')
+  assert.equal(describeSessionEnd(0, tail + '🔑 Authentication required (grok-acp) — pausing loop until re-auth.\n').reason, 'needs-auth')
+})

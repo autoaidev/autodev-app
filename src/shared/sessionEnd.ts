@@ -172,10 +172,22 @@ function prepareTail(rawTail: string): PreparedTail {
  * Build the session-end banner from the PTY's exit code and the tail of its
  * output (stdout and stderr are one stream). Empty output still names the code.
  */
+/** The CLI's own "signed in again" lines. A reauth banner above one is history. */
+const RESUMED = /resuming (?:the )?(?:paused )?loop|resuming loop automatically/gi
+
+/** Only what the loop printed after it last resumed. */
+function sinceLastResume(text: string): string {
+  let at = -1
+  for (const m of text.matchAll(RESUMED)) at = (m.index ?? 0) + m[0].length
+  return at < 0 ? text : text.slice(at)
+}
+
 export function describeSessionEnd(exitCode: number | null, rawTail: string): SessionEnd {
   const { full, lines } = prepareTail(rawTail)
   const codeLabel = exitCode == null ? '?' : String(exitCode)
-  const provider = detectAuth(exitCode, full)
+  // A loop that paused for sign-in, got it, and resumed (CLI #15 keeps the same
+  // process alive) must not end as "needs sign-in" when it later crashes or stops.
+  const provider = detectAuth(exitCode, sinceLastResume(full))
   let reason: SessionEndReason
   let summary: string
   let message: string

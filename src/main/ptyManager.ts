@@ -78,7 +78,8 @@ function spawnPipes(file: string, args: string[], opts: { cwd: string; env: Node
   const exitListeners: Array<(e: { exitCode: number | null }) => void> = []
   let settled = false
   const emitData = (buf: Buffer | string): void => {
-    const data = typeof buf === 'string' ? buf : buf.toString('utf8')
+    // A pipe carries bare LF. xterm (no convertEol) needs CRLF, or the log staircases.
+    const data = (typeof buf === 'string' ? buf : buf.toString('utf8')).replace(/(?<!\r)\n/g, '\r\n')
     for (const cb of dataListeners) cb(data)
   }
   const finish = (code: number | null): void => {

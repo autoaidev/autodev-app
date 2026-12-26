@@ -145,6 +145,7 @@ test('the pipe bridge shows stdout, stderr, and the exit code', async () => {
   assert.equal(exits[0].exitCode, 3)
   assert.match(chunks.join(''), /hello-pipes/)
   assert.match(chunks.join(''), /err-pipes/)
+  assert.match(chunks.join(""), /hello-pipes\r\n/, "pipe output is CRLF for xterm")
   assert.match(exits[0].detail, /hello-pipes/)
   assert.match(exits[0].detail, /err-pipes/)
   assert.match(exits[0].summary, /exit 3/)
