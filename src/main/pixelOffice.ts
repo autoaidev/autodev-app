@@ -2,7 +2,7 @@ import { steerAnswerOf, type SteerAnswer } from '../shared/steerAnswer'
 import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import { SIGNED_OUT_MID_SEND } from '../shared/officeSession'
 import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
-import { app, safeStorage } from 'electron'
+import { app, safeStorage, ipcMain } from 'electron'
 import { join, resolve, sep } from 'path'
 import { homedir } from 'os'
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, chmodSync, unlinkSync, renameSync, rmSync, readdirSync, statSync, realpathSync } from 'fs'
@@ -41,6 +41,9 @@ import { normalizeCloudOptions, type CloudTeammateOptions, type CloudPayload } f
 import { normalizeCloudAgentsAccount, type CloudAgentsAccount, type CloudAgentsFetch, type CloudAgentsPrefs, type CloudAgentsSave } from '../shared/cloudAgentsAccount'
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
+import { postMultipart } from './startHttp'
+import { electronUploadEnv, handleStartUpload, type StartExchange } from './startIpc'
+import { interpretStartBody, startPathAllowed, type StartExchangeResult } from '../shared/startFlow'
 
 /**
  * Does `.autodev/settings.json` in `dir` already hold an office key (`autodev connect`
@@ -4097,4 +4100,154 @@ export class PixelOfficeClient {
       ...(this._patMemoryOnly ? { notice: PAT_MEMORY_ONLY_NOTICE } : {})
     }
   }
+
+  /**
+   * One authenticated call to the start API. Error bodies (403 verify-email,
+   * 422, 409) come back to the caller. The session credential never does.
+   * 401/419 self-heal once, the same way other office writes do.
+   */
+  async startExchange(spec: StartExchange): Promise<StartExchangeResult> {
+    if (!this._authed || !this.base) return { ok: false, status: 401, message: 'Sign in to start.', resend: false }
+    if (!startPathAllowed(spec.path)) return { ok: false, status: 400, message: 'That request is not available.', resend: false }
+    const send = async (): Promise<{ status: number; body: unknown; ep: number; cancelled?: boolean }> => {
+      const before = this.jar.header()
+      const ep = this._epoch
+      const write = spec.method !== 'GET'
+      const headers = officeAuthHeaders({
+        pat: this._pat,
+        cookie: before,
+        xsrf: this.jar.xsrf(),
+        write,
+        json: write && !spec.file
+      })
+      if (spec.idempotencyKey) headers['Idempotency-Key'] = spec.idempotencyKey
+      const fp = machineSelf().machineFp
+      if (fp && spec.fingerprint) headers['X-Machine-Fingerprint'] = fp
+      const url = `${this.base}${spec.path}`
+      try {
+        if (spec.file) {
+          const posted = await postMultipart(url, headers, { ...spec.file, signal: spec.file.signal, onProgress: spec.file.onProgress })
+          if (ep === this._epoch) {
+            for (const line of posted.setCookie) this.jar.set(line)
+            if (this._authed && this.jar.header() !== before) this.saveTokenSoon()
+          }
+          return { status: posted.status, body: posted.body, ep, cancelled: posted.cancelled }
+        }
+        const response = await fetchT(url, {
+          method: spec.method,
+          headers,
+          ...(write && !spec.file ? { body: JSON.stringify(spec.json ?? {}) } : {}),
+          ...(this._pat ? { redirect: 'error' as const } : {})
+        }, spec.timeoutMs ?? (spec.path.endsWith('/launch') ? 120_000 : 60_000))
+        this.absorbCookies(before, response, ep)
+        const body = await response.json().catch(() => ({}))
+        return { status: response.status, body, ep }
+      } catch (e) {
+        return { status: 0, body: { message: humanizeFetchError(e, url).message }, ep }
+      }
+    }
+    let result = await send()
+    if (result.cancelled) return { ok: false, status: 0, message: 'Cancelled.', resend: false, cancelled: true }
+    if (!this._pat && result.status === 419 && result.ep === this._epoch && spec.method !== 'GET') {
+      try {
+        const before = this.jar.header()
+        const csrfEp = this._epoch
+        const cr = await fetchRetry(`${this.base}/api/csrf-token`, { headers: { Accept: 'application/json', Cookie: before } })
+        this.absorbCookies(before, cr, csrfEp)
+      } catch { /* keep the original 419 */ }
+      if (result.ep === this._epoch) result = await send()
+    }
+    if (result.status === 401 && result.ep === this._epoch) {
+      const again = await this.reauth()
+      if (result.ep !== this._epoch) return { ok: false, status: 401, message: 'Sign in to start.', resend: false }
+      if (again) result = await send()
+    }
+    if (result.cancelled) return { ok: false, status: 0, message: 'Cancelled.', resend: false, cancelled: true }
+    if (result.status === 401 || result.status === 419) {
+      if (result.ep === this._epoch) { this._authed = false; this._pat = '' }
+      return { ok: false, status: result.status, message: 'Sign in to start.', resend: false }
+    }
+    return interpretStartBody(result.status, result.body)
+  }
+}
+
+/** IPC for the Make-app "Start from a preset" section. Auth stays in this process. */
+export function registerStartFlow(office: PixelOfficeClient): void {
+  const env = electronUploadEnv()
+  ipcMain.handle('start:presets', () => office.startExchange({ method: 'GET', path: '/api/start/presets' }))
+  ipcMain.handle('start:preflight', () => office.startExchange({ method: 'GET', path: '/api/start/preflight' }))
+  ipcMain.handle('start:plan', (_e, body: unknown) => office.startExchange({
+    method: 'POST',
+    path: '/api/start/plan',
+    json: planBody(body),
+    fingerprint: true,
+    timeoutMs: 90_000
+  }))
+  ipcMain.handle('start:launch', (_e, body: unknown) => {
+    const json = launchBody(body)
+    const key = typeof json.idempotencyKey === 'string' ? json.idempotencyKey : ''
+    return office.startExchange({
+      method: 'POST',
+      path: '/api/start/launch',
+      json,
+      idempotencyKey: key,
+      fingerprint: true,
+      timeoutMs: 120_000
+    })
+  })
+  ipcMain.handle('start:launch-status', (_e, id: unknown) => {
+    const launchId = String(id ?? '').trim()
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(launchId)) return { ok: false, status: 400, message: 'That launch is not available.', resend: false }
+    return office.startExchange({ method: 'GET', path: `/api/start/launches/${encodeURIComponent(launchId)}` })
+  })
+  ipcMain.handle('start:repos', (_e, query: unknown, page: unknown) => {
+    const q = typeof query === 'string' ? query.slice(0, 200) : ''
+    const n = typeof page === 'number' && page > 0 ? Math.floor(page) : 1
+    return office.startExchange({ method: 'GET', path: `/api/start/github/repos?q=${encodeURIComponent(q)}&page=${n}` })
+  })
+  ipcMain.handle('start:repo', (_e, owner: unknown, repo: unknown) => {
+    const o = typeof owner === 'string' ? owner : ''
+    const r = typeof repo === 'string' ? repo : ''
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(o) || !/^[A-Za-z0-9._-]{1,100}$/.test(r)) {
+      return { ok: false, status: 400, message: 'Use a github.com owner/repo link.', resend: false }
+    }
+    return office.startExchange({ method: 'GET', path: `/api/start/github/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}` })
+  })
+  ipcMain.handle('start:resend', () => office.startExchange({ method: 'POST', path: '/api/email/resend-verification', json: {} }))
+  ipcMain.handle('start:upload', (e, req: unknown) => handleStartUpload(office, e.sender, req, env))
+}
+
+function planBody(body: unknown): Record<string, unknown> {
+  const row = body && typeof body === 'object' ? body as Record<string, unknown> : {}
+  const prompt = typeof row.prompt === 'string' ? row.prompt.slice(0, 8000) : ''
+  const presetId = typeof row.presetId === 'string' ? row.presetId.slice(0, 40) : null
+  const uploadIds = stringList(row.uploadIds).slice(0, 10)
+  const urls = stringList(row.urls).slice(0, 10)
+  return { prompt, presetId, uploadIds, urls }
+}
+
+function launchBody(body: unknown): Record<string, unknown> {
+  const row = body && typeof body === 'object' ? body as Record<string, unknown> : {}
+  const key = typeof row.idempotencyKey === 'string' ? row.idempotencyKey.slice(0, 64) : ''
+  const prompt = typeof row.prompt === 'string' ? row.prompt.slice(0, 8000) : ''
+  const presetId = typeof row.presetId === 'string' && row.presetId ? row.presetId.slice(0, 40) : null
+  const provider = typeof row.provider === 'string' ? row.provider.slice(0, 20) : ''
+  const model = typeof row.model === 'string' && row.model ? row.model.slice(0, 64) : null
+  return {
+    idempotencyKey: key,
+    prompt,
+    presetId,
+    plan: row.plan && typeof row.plan === 'object' ? row.plan : {},
+    repo: row.repo && typeof row.repo === 'object' ? row.repo : {},
+    uploadIds: stringList(row.uploadIds).slice(0, 10),
+    urls: stringList(row.urls).slice(0, 10),
+    provider,
+    model,
+    ...(row.host && typeof row.host === 'object' ? { host: row.host } : {})
+  }
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length < 2100)
 }

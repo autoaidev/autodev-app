@@ -27,9 +27,11 @@ export async function importBundled<T = any>(entry: string, opts: { stubs?: Reco
     export const app = { getPath: () => userData, getAppPath: () => userData, getVersion: () => '0.0.0-test', isPackaged: false, on() {}, whenReady: () => Promise.resolve() }
     export const safeStorage = { isEncryptionAvailable: () => false, encryptString: (s) => Buffer.from(s), decryptString: (b) => String(b) }
     export const shell = { openPath: async () => '', openExternal: async () => {} }
-    export const BrowserWindow = class { static getAllWindows() { return [] } }
-    export const ipcMain = { handle() {}, on() {} }
-    export default { app, safeStorage, shell, BrowserWindow, ipcMain }
+    export const BrowserWindow = class { static getAllWindows() { return [] } static getFocusedWindow() { return null } }
+    export const ipcMain = { handle(name) { const bag = globalThis.__ipcHandles || (globalThis.__ipcHandles = []); bag.push(name) }, on() {}, removeHandler() {} }
+    export const clipboard = { readText() { return '' }, read() { return '' }, readImage() { return { isEmpty() { return true }, toPNG() { return Buffer.alloc(0) } } } }
+    export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) }
+    export default { app, safeStorage, shell, BrowserWindow, ipcMain, clipboard, dialog }
   `
   const stubs: Record<string, string> = { electron: defaultElectron, ...(opts.stubs ?? {}) }
   const escapeRe = (k: string): string => k.replace(/[.*+?^$()|[\]\\{}-]/g, '\\$&')
