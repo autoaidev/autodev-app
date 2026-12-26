@@ -21,6 +21,7 @@ import { getOfficeBaseUrl, getCozempicAutoInit, getResetSessionEveryNTurns, getS
 import { markGrokFolderTrusted } from './grokTrust'
 import { removeCozempicHooks } from './cozempicClean'
 import { buildOperateCommand, buildLoopOperateLaunch, isLoopProvider, attachedOperateCommand } from './operateCommand'
+import { loopLaunchEnv } from './loopLaunchEnv'
 import { isOfficeAgentPresent } from './officePresence'
 import { applyOwnSession, type OwnSessionInfo, type OwnSessionPresence, type ReportResult, type SessionReport } from './ownSessionPresence'
 import { resolveAgentDir, resolveOfficeDir, ensureAgentDir, logoutPlan, rebasePath, validateAttachFolder, allConfiguredRoots, isDefaultWorkspaceRoot, getCustomWorkspaceRoot } from './workspaceRoot'
@@ -2661,13 +2662,15 @@ export class PixelOfficeClient {
         // Same env Connect all puts on `autodev start` (agentManager.start): the
         // bundled-Node fallback, the grok leader daemon when that setting is on,
         // and the workspace root. The PTY runs this as argv, not a shell line.
-        const extraEnv: Record<string, string> = {}
-        if (getAlwaysOpenSessions() && providerId.toLowerCase().startsWith('grok')) extraEnv.AUTODEV_GROK_LEADER = '1'
-        if (!isDefaultWorkspaceRoot()) {
-          const custom = getCustomWorkspaceRoot()
-          if (custom) extraEnv.AUTODEV_WORKSPACE_ROOT = custom
-        }
-        if (made.attached || runsAttached(dir)) extraEnv.AUTODEV_ATTACHED = '1'
+        // Same overlay AgentManager.start applies, minus AUTODEV_EXIT_WITH_PARENT
+        // (a PTY must not inherit it — see loopLaunchEnv).
+        const { env: extraEnv } = loopLaunchEnv({
+          leader: getAlwaysOpenSessions() && providerId.toLowerCase().startsWith('grok'),
+          customWorkspaceRoot: isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot(),
+          attached: !!(made.attached || runsAttached(dir)),
+          electronRunAsNode,
+          exitWithParent: false
+        })
         const built = buildLoopOperateLaunch({ nodeCmd: cmd, cliJs, dir, provider: providerId, electronRunAsNode, extraEnv })
         dbg('operate: ACP loop wired', agentSlug || agentId, '→', url, 'cwd', dir, 'provider', providerId, 'cmd', built.command)
         return { ok: true, cwd: dir, mcpUrl: url, command: built.command, launch: built.launch }

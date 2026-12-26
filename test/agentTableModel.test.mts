@@ -36,6 +36,19 @@ test('status: offline beats everything, then sign-in / needs you, working, live'
   assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b))
 })
 
+test('a pane that just ended wins over Offline; a clean end does not', () => {
+  const offline = { online: false, needsYou: true, needsAuth: true, working: true }
+  assert.equal(characterStatus(offline).label, 'Offline')
+  assert.equal(characterStatus({ ...offline, paneEnd: null }).label, 'Offline')
+  const auth = characterStatus({ ...offline, paneEnd: 'needs-auth' })
+  assert.equal(auth.label, 'Needs you')
+  assert.equal(auth.key, 'needs-you')
+  const err = characterStatus({ online: false, needsYou: false, needsAuth: false, working: false, waitingFor: 'Grok', paneEnd: 'error' })
+  assert.equal(err.label, 'Error')
+  assert.equal(err.key, 'error')
+  assert.equal(err.variant, 'warn')
+})
+
 test('header clicks cycle ascending → descending → default; a new column starts ascending', () => {
   let s = nextSort(null, 'name')
   assert.deepEqual(s, { key: 'name', dir: 'asc' })

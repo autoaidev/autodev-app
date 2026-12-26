@@ -14,30 +14,13 @@
 import { createWriteStream, existsSync, mkdirSync, renameSync, statSync, type WriteStream } from 'fs'
 import { join } from 'path'
 import { format } from 'util'
+import { redactSecrets } from '../shared/redactSecrets'
 
 export const MAX_BYTES = 5 * 1024 * 1024
 export const LOG_NAME = 'main.log'
 
-/** Whole match is a secret. */
-const TOKEN_RES: RegExp[] = [
-  /\b(?:agt|pat)_[A-Za-z0-9]{8,}\b/g,
-  /\bsk-[A-Za-z0-9_-]{12,}\b/g,
-  /\bxai-[A-Za-z0-9_-]{12,}\b/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g
-]
-/** Group 1 is a label to keep; what follows it is the secret. */
-const LABELLED_RES: RegExp[] = [
-  /(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi,
-  /((?:XSRF-TOKEN|laravel_session|password|token|api_?key)["']?\s*[:=]\s*["']?)[^\s"';,]{6,}/gi
-]
-
-/** Mask credential-looking substrings. */
-export function redactSecrets(s: string): string {
-  let out = s
-  for (const re of TOKEN_RES) out = out.replace(re, '[redacted]')
-  for (const re of LABELLED_RES) out = out.replace(re, (_m, label: string) => `${label}[redacted]`)
-  return out
-}
+/** Same redactor the session-end banner uses. Re-exported for existing callers. */
+export { redactSecrets }
 
 type Level = 'log' | 'info' | 'warn' | 'error'
 let installed: { dir: string; file: string } | null = null

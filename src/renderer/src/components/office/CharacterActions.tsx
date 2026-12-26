@@ -7,6 +7,8 @@ import { characterMenu, type CharacterMenuActions } from './characterMenu'
 import { showsSignIn } from './agentTableModel'
 import { existingSessionLabel, type OwnSession } from './ownSession'
 import type { OfficeAgent } from './officeTypes'
+import { SessionEndBar } from './SessionEndBar'
+import { paneEndKind, type SessionEnd } from '../../../../shared/sessionEnd'
 import './office.css'
 
 /**
@@ -333,6 +335,8 @@ export interface CharacterActionState {
   sessionOpen: boolean
   needsAuth: boolean
   authProvider?: string
+  /** Set when this app's terminal just ended. The chat header uses the same buttons as the card. */
+  sessionEnd?: SessionEnd | null
 }
 
 /**
@@ -357,9 +361,19 @@ export function CharacterActionBar({
   /** "Watch" for a character that is not managed here (focuses its stream). */
   onWatch: () => void
 }): React.JSX.Element {
-  const signIn = showsSignIn(state.needsAuth, state.authProvider, agent.provider, !!handlers.onSignIn)
+  const paneKind = paneEndKind(state.sessionEnd?.reason)
+  const signIn = showsSignIn(state.needsAuth, state.authProvider, agent.provider, !!handlers.onSignIn) && state.sessionEnd?.reason !== 'needs-auth'
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+      {state.sessionEnd && paneKind && (
+        <SessionEndBar
+          end={state.sessionEnd}
+          provider={agent.provider}
+          onSignIn={handlers.onSignIn}
+          onRestart={handlers.onRestart}
+          compact
+        />
+      )}
       {signIn && handlers.onSignIn && <SignInButton compact name={agent.name} onSignIn={handlers.onSignIn} />}
       <CharacterPrimaryAction
         name={agent.name}

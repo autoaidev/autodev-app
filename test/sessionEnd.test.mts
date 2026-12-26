@@ -2,7 +2,8 @@
 // and a grok sign-in only when the process actually stopped on that.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { describeSessionEnd, redactSecrets } from '../src/shared/sessionEnd.ts'
+import { describeSessionEnd, redactSecrets, paneEndKind } from '../src/shared/sessionEnd.ts'
+import { ROOT_BUSY_MESSAGE } from '../src/shared/loopExit.ts'
 import { installTempCleanup } from './tmp.mts'
 
 const SIGNED_OUT = 'Not signed in. To authenticate without a browser, run: grok login --device-code'
@@ -49,13 +50,20 @@ test('a clean exit that mentions grok login is not a sign-in failure', () => {
   assert.match(end.summary, /^exit 0 —/)
 })
 
-test('a Claude login hint and a finished grok login are not a grok sign-in', () => {
+test('a Claude login hint is Claude sign-in, not grok, and a finished grok login is not a sign-in', () => {
   const claude = describeSessionEnd(1, 'Not logged in · Please run /login')
   assert.equal(claude.needsGrokSignIn, false)
-  assert.match(claude.summary, /Not logged in/)
+  assert.equal(claude.reason, 'needs-auth')
+  assert.equal(claude.provider, 'claude')
+  assert.equal(claude.summary, 'Claude needs sign-in')
+  assert.match(claude.message, /Claude/)
+  assert.match(claude.message, /`claude`/)
+  assert.doesNotMatch(claude.message, /grok/i)
+  assert.deepEqual(claude.actions, ['sign-in'])
   // The device-code transcript still contains the logged-out line, then exits 0.
   const loggedIn = describeSessionEnd(0, 'Not signed in. To authenticate without a browser, run: grok login --device-code\nSigned in.')
   assert.equal(loggedIn.needsGrokSignIn, false)
+  assert.equal(loggedIn.reason, 'exit')
 })
 
 test('exit 0 after the CLI reauth banner still asks for sign-in', () => {
@@ -144,4 +152,63 @@ test('redactSecrets also removes the shapes the CLI redactor covers', () => {
   }
   assert.equal(redactSecrets('-----BEGIN RSA PRIVATE KEY-----'), '[redacted private key]')
   assert.match(redactSecrets('https://auth.x.ai/callback?code=abcdefghijkl&state=ok'), /state=ok/)
+})
+
+test('a private key that spans lines is removed whole, not line by line', () => {
+  const body = 'MIIEowIBAAKCAQEA0123456789abcdef'
+  const pem = [
+    'before',
+    '-----BEGIN RSA PRIVATE KEY-----',
+    body,
+    '-----END RSA PRIVATE KEY-----',
+    'after'
+  ].join('\n')
+  const out = redactSecrets(pem)
+  assert.doesNotMatch(out, new RegExp(body))
+  assert.match(out, /\[redacted private key\]/)
+  assert.match(out, /before/)
+  assert.match(out, /after/)
+  const end = describeSessionEnd(1, pem)
+  assert.doesNotMatch(end.detail, new RegExp(body))
+  assert.match(end.detail, /\[redacted private key\]/)
+  assert.match(end.detail, /after/)
+})
+
+test('every end reason has a human message and an action', () => {
+  const cases: Array<{ code: number | null; tail: string; reason: string; provider?: string | null; summary?: string; actions: string[]; grok: boolean; message?: RegExp }> = [
+    { code: 1, tail: 'Not signed in. To authenticate without a browser, run: grok login --device-code', reason: 'needs-auth', provider: 'grok', summary: 'grok needs sign-in', actions: ['sign-in'], grok: true, message: /grok login/ },
+    { code: 1, tail: 'Not logged in · Please run /login', reason: 'needs-auth', provider: 'claude', summary: 'Claude needs sign-in', actions: ['sign-in'], grok: false, message: /`claude`/ },
+    { code: 0, tail: 'Authentication required (opencode) — pausing loop until re-auth', reason: 'needs-auth', provider: 'opencode', summary: 'OpenCode needs sign-in', actions: ['sign-in'], grok: false, message: /opencode auth login/ },
+    { code: 0, tail: 'Authentication required (copilot) — pausing loop until re-auth', reason: 'needs-auth', provider: 'copilot', summary: 'GitHub Copilot needs sign-in', actions: ['sign-in'], grok: false, message: /`copilot`/ },
+    { code: 1, tail: 'Authentication required (custom-runner) — pausing loop until re-auth', reason: 'needs-auth', provider: 'other', summary: 'Needs sign-in', actions: ['sign-in'], grok: false, message: /This agent needs sign-in/ },
+    { code: 1, tail: 'Couldn\'t start "node" — AutoDev needs Node.js 22.12 or newer to run its CLI, and this Node binary was not found.', reason: 'node', provider: null, summary: 'Install Node 22.12+', actions: ['install-node', 'restart'], grok: false, message: /Node\.js 22\.12/ },
+    { code: 75, tail: 'Another autodev loop already owns this workspace (.autodev/harness.lock)', reason: 'lock', provider: null, summary: 'already running in this folder (exit 75)', actions: ['restart'], grok: false },
+    { code: 2, tail: 'boom', reason: 'crash', provider: null, summary: 'exit 2 — boom', actions: ['open-logs', 'restart'], grok: false, message: /Exit 2/ },
+    { code: 0, tail: 'all done', reason: 'exit', provider: null, summary: 'exit 0 — all done', actions: [], grok: false },
+    { code: 75, tail: 'AutoDev needs Node.js 22.12 or newer\nAlready running', reason: 'lock', provider: null, summary: 'already running in this folder (exit 75)', actions: ['restart'], grok: false },
+    { code: 0, tail: 'Please run /login if you need to later.', reason: 'exit', provider: null, actions: [], grok: false },
+    { code: 0, tail: 'opencode auth login is documented here', reason: 'exit', provider: null, actions: [], grok: false },
+    { code: 0, tail: 'AutoDev needs Node.js 22.12 or newer to run its CLI.', reason: 'exit', provider: null, actions: [], grok: false },
+    { code: 1, tail: 'opencode: please run /login', reason: 'needs-auth', provider: 'opencode', summary: 'OpenCode needs sign-in', actions: ['sign-in'], grok: false, message: /opencode auth login/ },
+    { code: 1, tail: 'copilot: please run /login', reason: 'needs-auth', provider: 'copilot', summary: 'GitHub Copilot needs sign-in', actions: ['sign-in'], grok: false, message: /`copilot`/ },
+    { code: 1, tail: 'silent refresh failed while using claude', reason: 'needs-auth', provider: 'claude', summary: 'Claude needs sign-in', actions: ['sign-in'], grok: false, message: /`claude`/ },
+    { code: 1, tail: 'You are not signed in', reason: 'needs-auth', provider: 'other', summary: 'Needs sign-in', actions: ['sign-in'], grok: false, message: /This agent needs sign-in/ }
+  ]
+  for (const c of cases) {
+    const end = describeSessionEnd(c.code, c.tail)
+    assert.equal(end.reason, c.reason, c.tail)
+    assert.equal(end.provider, c.provider ?? null, c.tail)
+    if (c.summary) assert.equal(end.summary, c.summary, c.tail)
+    assert.deepEqual(end.actions, c.actions, c.tail)
+    assert.equal(end.needsGrokSignIn, c.grok, c.tail)
+    if (c.message) assert.match(end.message, c.message, c.tail)
+    if (c.provider && c.provider !== 'grok') assert.doesNotMatch(end.message, /grok/i, c.tail)
+    if (c.reason === 'node') assert.match(end.message, /nodejs\.org\/en\/download/)
+    if (c.reason === 'lock') assert.equal(end.message, ROOT_BUSY_MESSAGE)
+    if (c.reason === 'crash') assert.match(end.message, /boom/)
+    const kind = paneEndKind(end.reason)
+    if (c.reason === 'needs-auth') assert.equal(kind, 'needs-auth')
+    else if (c.reason === 'exit') assert.equal(kind, null)
+    else assert.equal(kind, 'error')
+  }
 })

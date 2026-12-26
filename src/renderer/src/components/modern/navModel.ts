@@ -106,16 +106,22 @@ export function rowViewOf(c: {
   /** What it is working on. */
   text?: string
   role?: string
+  /** This app's terminal just ended. Wins over a plain Offline row. */
+  paneEnd?: 'needs-auth' | 'error' | null
+  /** The human sentence for that end (sidebar preview). */
+  endMessage?: string
 }): { status: string; tone: NavTone; preview: string; pin: boolean } {
-  const st = characterStatus({ online: c.online, needsYou: false, needsAuth: c.needsAuth, working: c.working, waitingFor: c.waitingFor })
-  const pin = st.key === 'sign-in' || st.key === 'needs-you'
+  const st = characterStatus({ online: c.online, needsYou: false, needsAuth: c.needsAuth, working: c.working, waitingFor: c.waitingFor, paneEnd: c.paneEnd })
+  const pin = st.key === 'sign-in' || st.key === 'needs-you' || st.key === 'error'
   const tone: NavTone = pin ? 'attention' : st.key === 'waiting' ? 'waiting' : st.key === 'working' ? 'working' : st.key === 'offline' ? 'offline' : 'idle'
-  const preview = pin && c.needsAuth
-    ? 'Needs sign-in'
-    : st.key === 'waiting'
-      ? 'Continues by itself when the provider is back'
-      : c.working && c.text
-        ? c.text
-        : c.role || ''
+  const preview = st.key === 'error'
+    ? (c.endMessage?.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' · ') || 'Something went wrong')
+    : pin && (c.needsAuth || c.paneEnd === 'needs-auth')
+      ? 'Needs sign-in'
+      : st.key === 'waiting'
+        ? 'Continues by itself when the provider is back'
+        : c.working && c.text
+          ? c.text
+          : c.role || ''
   return { status: st.label, tone, preview, pin }
 }

@@ -1256,9 +1256,10 @@ ipcMain.handle('office:operate', officeOp(async (_e: unknown, officeSlug: string
   // loop up-front (stopping after operate() returns is too late — grok has launched).
   try {
     const cwd = office.resolveOperateCwd(officeSlug, agentSlug, agentId)
-    if (cwd && manager.list().some((s) => s.path === cwd) && !manager.isOperating(cwd)) {
-      manager.stop(cwd) // kills the loop + marks stay-stopped so the supervisor won't respawn it
-    }
+    // Stop a loop that still holds harness.lock — including one this app did not
+    // spawn — and wait until it has actually exited. stop() alone only signals
+    // and returns; the new PTY would then lose the lock and exit 75.
+    if (cwd && !manager.isOperating(cwd)) await manager.releaseLockForOperate(cwd)
   } catch { /* pre-stop is best-effort — never block the operate launch */ }
   const r = await office.operate(officeSlug, agentId, agentSlug, provider ?? '', { separate: separate === true, conversationInUse, loopWouldJoin })
   // Register the operating character as a tracked Agents-tab row (Change 1) so it

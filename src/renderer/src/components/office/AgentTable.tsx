@@ -13,6 +13,8 @@ import { COLUMNS, COLUMN_LABEL, MAX_WIDTH, MIN_WIDTH, type ColumnKey } from './a
 import { useColumnWidths } from './useColumnWidths'
 import { existingSessionLabel } from './ownSession'
 import { CutTextTip } from './CutTextTip'
+import { SessionEndBar } from './SessionEndBar'
+import { paneEndKind, type SessionEnd } from '../../../../shared/sessionEnd'
 import './office.css'
 
 /**
@@ -53,6 +55,8 @@ export interface AgentRowInfo {
   pinned: boolean
   /** The tab on the user's existing session is open (agent.ownSession). */
   sessionOpen: boolean
+  /** This app's terminal just ended. Null when a live pane is up or it exited clean. */
+  sessionEnd?: SessionEnd | null
 }
 
 export interface AgentTableProps {
@@ -151,11 +155,17 @@ function moveFocus(e: React.KeyboardEvent<HTMLTableRowElement>, delta: number): 
 function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
   const a = p.agent
   const leader = isLeaderRow(a)
-  const needsYou = tickFor(a) === 'needs-you' || p.needsAuth
-  const status = characterStatus({ online: a.online, needsYou, needsAuth: p.needsAuth, working: p.working, waitingFor: p.waitingFor })
+  const paneKind = paneEndKind(p.sessionEnd?.reason)
+  const needsYou = tickFor(a) === 'needs-you' || p.needsAuth || paneKind === 'needs-auth'
+  const status = characterStatus({ online: a.online, needsYou, needsAuth: p.needsAuth, working: p.working, waitingFor: p.waitingFor, paneEnd: paneKind })
   const waiting = status.key === 'waiting'
+  const endLine = paneKind && p.sessionEnd?.message
+    ? p.sessionEnd.message.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' · ')
+    : ''
   // Second line under the pill: why it needs you, else who runs it, else idle.
-  const statusNote = waiting
+  const statusNote = endLine
+    ? endLine
+    : waiting
     ? 'continues automatically'
     : !a.online
     ? ''
@@ -168,7 +178,7 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
           : p.working
             ? ''
             : (a.status || 'idle')
-  const task = p.working ? ((p.activityText && p.activityText.trim()) || 'Working…') : ''
+  const task = p.working && !paneKind ? ((p.activityText && p.activityText.trim()) || 'Working…') : ''
   const role = a.role?.trim() || (leader ? 'Leader' : 'Teammate')
   const folder = p.folderPath && (
     <Cell label="Folder" full={p.folderPath}>
@@ -176,8 +186,8 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
       <span className="ad-at-path-short"><Path path={folderLabel(p.folderPath)} /></span>
     </Cell>
   )
-  const signIn = showsSignIn(p.needsAuth, p.authProvider, a.provider, !!p.onSignIn)
-  const cls = ['ad-at-row', leader && 'is-leader', p.selected && 'is-selected', !a.online && 'is-offline'].filter(Boolean).join(' ')
+  const signIn = showsSignIn(p.needsAuth, p.authProvider, a.provider, !!p.onSignIn) && p.sessionEnd?.reason !== 'needs-auth'
+  const cls = ['ad-at-row', leader && 'is-leader', p.selected && 'is-selected', !a.online && !paneKind && 'is-offline'].filter(Boolean).join(' ')
   return (
     <tr
       data-row=""
@@ -221,8 +231,8 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
               idKey={a.id}
               provider={a.provider}
               size={24}
-              disconnected={!a.online}
-              dim={!a.online}
+              disconnected={!a.online && !paneKind}
+              dim={!a.online && !paneKind}
               avatarUrl={a.avatarUrl}
               avatarColor={a.color}
               online={a.online}
@@ -270,7 +280,10 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, minWidth: 0 }}>
           <StatusPill variant={status.variant} label={status.label} size="sm" live={p.working} />
           {statusNote && (
-            <Cell label="Status" full={waiting ? p.waitingDetail : undefined} style={{ fontSize: 'var(--fs-tiny)', color: needsYou || waiting ? stateColor('needs-auth') : 'var(--tx-4)' }}>{statusNote}</Cell>
+            <Cell label="Status" full={paneKind ? p.sessionEnd?.message : waiting ? p.waitingDetail : undefined} style={{ fontSize: 'var(--fs-tiny)', color: paneKind === 'error' ? stateColor('crashed') : needsYou || waiting ? stateColor('needs-auth') : 'var(--tx-4)' }}>{statusNote}</Cell>
+          )}
+          {p.sessionEnd && paneKind && (
+            <SessionEndBar end={p.sessionEnd} provider={a.provider} onSignIn={p.onSignIn} onRestart={p.onRestart} compact />
           )}
         </div>
       </td>
@@ -395,7 +408,7 @@ export function AgentTable({
     const infoById = new Map(agents.map((a) => [a.id, info(a)]))
     const rank = (a: OfficeAgent): number => {
       const i = infoById.get(a.id)!
-      return characterStatus({ online: a.online, needsYou: tickFor(a) === 'needs-you' || i.needsAuth, needsAuth: i.needsAuth, working: i.working, waitingFor: i.waitingFor }).rank
+      return characterStatus({ online: a.online, needsYou: tickFor(a) === 'needs-you' || i.needsAuth, needsAuth: i.needsAuth, working: i.working, waitingFor: i.waitingFor, paneEnd: paneEndKind(i.sessionEnd?.reason) }).rank
     }
     const sorted = sortAgentRows(agents, sort, {
       name: (a) => a.name,
@@ -405,7 +418,7 @@ export function AgentTable({
     // Everything that decides how wide a column wants to be (not the task text).
     const content = agents.map((a) => {
       const i = infoById.get(a.id)!
-      return [a.name, a.role, a.isLeader, a.provider, i.modelLabel, a.online, a.status, i.needsAuth, i.waitingFor, i.working, i.running, i.elsewhere, existingSessionLabel(a.ownSession, i.sessionOpen), characterFolders.get({ officeSlug: a.officeSlug, id: a.id, slug: a.slug })?.path]
+      return [a.name, a.role, a.isLeader, a.provider, i.modelLabel, a.online, a.status, i.needsAuth, i.waitingFor, i.working, i.running, i.elsewhere, i.sessionEnd?.reason, i.sessionEnd?.message, existingSessionLabel(a.ownSession, i.sessionOpen), characterFolders.get({ officeSlug: a.officeSlug, id: a.id, slug: a.slug })?.path]
     })
     return {
       rows: sorted.map((a) => ({ a, i: infoById.get(a.id)! })),

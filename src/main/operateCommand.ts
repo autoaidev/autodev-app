@@ -1,4 +1,5 @@
 import type { DirectPtyLaunch } from '../shared/ptyLaunch'
+import { loopLaunchEnv } from './loopLaunchEnv'
 
 /**
  * operateCommand — the pure builder for an Operate pane's raw-TUI launch command.
@@ -172,22 +173,18 @@ export function buildLoopOperateLaunch(
   platform: NodeJS.Platform = process.platform
 ): { command: string; launch: DirectPtyLaunch } {
   const provider = String(opts.provider ?? '').trim() || 'grok-acp'
-  const env: Record<string, string> = { NODE_NO_WARNINGS: '1', ...(opts.extraEnv ?? {}) }
-  // Drop an inherited attached flag, then let extraEnv put it back when this
-  // folder really is attached. Connect all does the same delete-then-set.
-  // Do not inherit AUTODEV_EXIT_WITH_PARENT: on Windows the ConPTY parent is
-  // not the app, and a stray value would end the session at once.
-  // A system Node must not keep ELECTRON_RUN_AS_NODE from the app process.
-  const unset: string[] = ['AUTODEV_ATTACHED', 'AUTODEV_EXIT_WITH_PARENT']
-  if (opts.electronRunAsNode) env.ELECTRON_RUN_AS_NODE = '1'
-  else unset.push('ELECTRON_RUN_AS_NODE')
+  // Same keys AgentManager.start sets, except AUTODEV_EXIT_WITH_PARENT: the
+  // PTY's parent is not the app (on Windows it is ConPTY), so inheriting that
+  // flag ends the session at once. extraEnv still overlays leader / root / attached.
+  const built = loopLaunchEnv({ electronRunAsNode: !!opts.electronRunAsNode, exitWithParent: false })
+  const env: Record<string, string> = { ...built.env, ...(opts.extraEnv ?? {}) }
   return {
     command: buildLoopOperateCommand({ ...opts, provider }, platform),
     launch: {
       file: opts.nodeCmd,
       args: [opts.cliJs, 'start', opts.dir, '-p', provider],
       env,
-      unset
+      unset: built.unset
     }
   }
 }

@@ -518,6 +518,8 @@ export function markEnded(id: string, end?: SessionEnd): void {
     && prev.summary === end.summary
     && prev.detail === end.detail
     && prev.needsGrokSignIn === end.needsGrokSignIn
+    && prev.reason === end.reason
+    && prev.message === end.message
   if (already && (!end || same)) return
   if (!already) endedIds = new Set(endedIds).add(id)
   if (end) exitById = { ...exitById, [id]: end }

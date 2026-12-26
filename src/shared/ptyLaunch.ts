@@ -16,6 +16,21 @@ export interface DirectPtyLaunch {
   unset?: string[]
 }
 
+export type PtyTransport = 'pty' | 'pipes'
+
+/**
+ * How to run a direct launch.
+ *
+ * A packaged Windows build is a GUI-subsystem binary (AutoDev.exe). node-pty's
+ * ConPTY does not show that process's stdout when it is started as Node
+ * (`ELECTRON_RUN_AS_NODE`). Pipes do, and an ACP loop pane is a log, not a TUI.
+ * A real `node` binary stays on the PTY on every platform.
+ */
+export function ptyTransport(platform: NodeJS.Platform, launch: DirectPtyLaunch | undefined): PtyTransport {
+  if (platform === 'win32' && launch?.env && launch.env.ELECTRON_RUN_AS_NODE) return 'pipes'
+  return 'pty'
+}
+
 /** The `-p` provider on a direct loop launch, or '' when this is not one. */
 export function providerFromLaunch(launch: DirectPtyLaunch | undefined): string {
   const args = launch?.args

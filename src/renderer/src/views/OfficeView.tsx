@@ -9,7 +9,7 @@ import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel
 import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
-import type { SessionEnd } from '../../../shared/sessionEnd'
+import { paneEndKind, type SessionEnd } from '../../../shared/sessionEnd'
 import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
@@ -452,14 +452,40 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     if (agentsLoaded) setFleetKnown(true)
   }, [agents, agentsLoaded, rebuildLocal])
 
+  /**
+   * Why this app's Connect pane for the character ended, or null when a live
+   * (non-login) pane is up or none has ended. A live pane clears the overlay.
+   */
+  const endedSessionFor = useCallback((a: OfficeAgent): SessionEnd | null => {
+    const baseId = `op-${a.officeSlug}-${a.id}`
+    // A login pane is `op-<slug>-<id>-login`. It is neither the base id nor
+    // `base#…`, so it is already left out. Do not also drop ids that contain
+    // the letters "-login" — an office slug can be "login".
+    const operate = allTerms.filter((x) => x.id === baseId || x.id.startsWith(`${baseId}#`))
+    if (operate.some((x) => !endedIds.has(x.id))) return null
+    let latest: SessionEnd | null = null
+    let latestAt = -1
+    for (const x of operate) {
+      if (!endedIds.has(x.id)) continue
+      const end = exitById[x.id]
+      if (!end || paneEndKind(end.reason) == null) continue
+      const at = Number(x.id.split('#')[1] || 0)
+      if (!latest || at >= latestAt) { latest = end; latestAt = at }
+    }
+    return latest
+  }, [allTerms, endedIds, exitById])
+
   /** Merge the office character with its immediate local signal → the card's
    *  working verdict + activity line + working-since. */
   const workingFor = useCallback((a: OfficeAgent): { working: boolean; text?: string; since?: number; lastActivity?: number; needsAuth: boolean; authMessage?: string; authProvider?: string; wait?: ProviderWait } => {
+    const ended = endedSessionFor(a)
+    const paneAuth = ended?.reason === 'needs-auth'
+    const paneOverlay = paneEndKind(ended?.reason) != null
     // Run by the user's own session: main already put that session's state in the row. A
     // local entry would be the character's OLD AutoDev folder, which says nothing here.
     if (a.ownSession?.setUp) {
-      const busy = characterWorking(a)
-      return { working: busy, text: busy ? workingText(a.status) : undefined, lastActivity: a.ownSession.lastMessageAt, needsAuth: false }
+      const busy = !paneOverlay && characterWorking(a)
+      return { working: busy, text: busy ? workingText(a.status) : undefined, lastActivity: a.ownSession.lastMessageAt, needsAuth: paneAuth }
     }
     const local = localOf(a)
     // Provider outage: the local hooks (works with no office at all) or the office's
@@ -468,15 +494,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     // Sign-in needed: a folder here answers through main (which already folds in the
     // office's signal for a loop it cannot see); a character with no folder here has
     // only the office's own attention / signIn to go by.
-    const needsAuth = local?.path ? local.activity === 'needs-auth' : !!a.signIn && a.online
+    const needsAuth = paneAuth || (local?.path ? local.activity === 'needs-auth' : !!a.signIn && a.online)
     const authProvider = local?.authProvider || a.signIn?.provider
     if (wait) return { working: false, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider, wait }
-    const working = characterWorking(a, local?.activity)
+    const working = paneOverlay ? false : characterWorking(a, local?.activity)
     // Prefer the office's own live narration (status) as the "what it's doing" line;
     // else the local current task. Never fabricated — undefined falls back to "Working…".
     const text = working ? workingText(a.status, local?.text) : undefined
     return { working, text, since: local?.since, lastActivity: local?.lastActivity, needsAuth, authMessage: local?.authMessage, authProvider }
-  }, [localByKey])
+  }, [localByKey, endedSessionFor])
 
   // Office-agent ids that are working right now, for the rail's breathing segment
   // ticks. Ids are globally unique so one set serves every OfficeCard.
@@ -1375,12 +1401,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       waitingFor: work.wait?.label,
       waitingDetail: work.wait ? waitDetail(work.wait) : undefined,
       running: !!liveOpTermId(a.officeSlug, a.id),
+      sessionEnd: endedSessionFor(a),
       busy: operatingId === a.officeSlug + a.id,
       elsewhere: liveElsewhere(a),
       modelLabel: modelNameFor(a),
       pinned: isPinned(a.id)
     }
-  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned, sessionTabs])
+  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned, sessionTabs, endedSessionFor])
   // The live selected characters handed to the bulk MCP editor (filtered from the
   // selected office's roster, so a stale/cross-office id can never leak in). This
   // array's identity still churns on each office poll; the modal snapshots it at
@@ -1431,8 +1458,18 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const navOffices = useMemo(() => officeSections.flatMap((sec) => sec.offices), [officeSections])
   const navRowView = useCallback((a: OfficeAgent): NavRowView => {
     const w = workingFor(a)
-    return rowViewOf({ online: a.online, needsAuth: w.needsAuth, working: w.working, waitingFor: w.wait?.label, text: w.text, role: a.role })
-  }, [workingFor])
+    const ended = endedSessionFor(a)
+    return rowViewOf({
+      online: a.online,
+      needsAuth: w.needsAuth,
+      working: w.working,
+      waitingFor: w.wait?.label,
+      text: w.text,
+      role: a.role,
+      paneEnd: paneEndKind(ended?.reason),
+      endMessage: ended?.message
+    })
+  }, [workingFor, endedSessionFor])
   const navRows = useMemo(() => {
     const m = new Map<string, NavRowView>()
     if (!modern) return m
@@ -1756,6 +1793,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           onGrokSignIn={(agentId) => {
             const agent = office.agents.find((a) => a.id === agentId)
             if (agent) setSignInAgent(agent)
+          }}
+          onRestart={(agentId) => {
+            const agent = office.agents.find((a) => a.id === agentId) ?? selectedGroup?.agents.find((a) => a.id === agentId)
+            if (agent) void restartCharacter(agent)
           }}
           sessionExists={(t) => existingSession(agentById(t.agentId)?.ownSession)}
           noteFor={(t) => (t.ownSession ? secondCopyNote(agentById(t.agentId)?.ownSession) : null)}
@@ -2406,6 +2447,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   authProvider={work.authProvider}
                   waitingFor={work.wait?.label}
                   waitingDetail={work.wait ? waitDetail(work.wait) : undefined}
+                  sessionEnd={endedSessionFor(a)}
                   latestEvent={latestByAgent.get(a.id)}
                   // Card ↔ console-tab sync: selecting a card also switches the
                   // active console tab to this character IF one is already open.

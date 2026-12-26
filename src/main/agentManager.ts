@@ -25,6 +25,7 @@ import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknow
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
+import { loopLaunchEnv } from './loopLaunchEnv'
 import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 
 /** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
@@ -1705,22 +1706,23 @@ export class AgentManager extends EventEmitter {
     // `autodev leader-stop` on every full teardown (see stop/disposeAll), so it
     // never leaks. When the toggle is OFF (or non-grok) the var is absent → the
     // CLI's default no-leader behavior, byte-for-byte unchanged.
-    const leaderEnv = this._leaderMode(path, runner || provider) ? { AUTODEV_GROK_LEADER: '1' } : {}
-    // AUTODEV_WORKSPACE_ROOT: the effective workspace root (custom or default), so
-    // anything the loop spawns that resolves `<root>/<office-slug>` agrees with
-    // the app's resolver (workspaceRoot.ts) — same value mirrored into the CLI's
-    // ~/.autodev/config.json for terminal `autodev office`.
-    // Only when a CUSTOM root is set — default users' loop env is unchanged.
-    const custom = isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot()
-    const rootEnv: Record<string, string> = custom ? { AUTODEV_WORKSPACE_ROOT: custom } : {}
-    // A character's own (attached) folder: tell the CLI explicitly — attached mode
-    // must hold even if .autodev/settings.json is missing or unreadable (fail closed).
-    // Only on a POSITIVE match (runsAttached) — a corrupt folder map must never
-    // flip a normal workspace into attached mode — and an inherited value is dropped.
-    const spawnEnv: Record<string, string | undefined> = { ...baseEnv, ...leaderEnv, ...rootEnv }
-    delete spawnEnv.AUTODEV_ATTACHED
-    if (runsAttached(path)) spawnEnv.AUTODEV_ATTACHED = '1'
-    const child = spawn(cmd, args, { cwd: path, env: { ...spawnEnv, AUTODEV_EXIT_WITH_PARENT: '1', PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
+    // Same keys a card's Connect PTY sets (loopLaunchEnv), plus
+    // AUTODEV_EXIT_WITH_PARENT: this child is parented to the app, so closing
+    // the app must take the loop with it. The PTY path leaves that flag unset.
+    // `unset` drops an inherited attached flag and, on a system Node, a stray
+    // ELECTRON_RUN_AS_NODE. Keys the overlay sets are put back.
+    const launch = loopLaunchEnv({
+      leader: this._leaderMode(path, runner || provider),
+      customWorkspaceRoot: isDefaultWorkspaceRoot() ? null : getCustomWorkspaceRoot(),
+      attached: runsAttached(path),
+      electronRunAsNode: !!(baseEnv as Record<string, string>).ELECTRON_RUN_AS_NODE,
+      exitWithParent: true
+    })
+    const spawnEnv: Record<string, string | undefined> = { ...baseEnv, ...launch.env }
+    for (const key of launch.unset) {
+      if (!Object.prototype.hasOwnProperty.call(launch.env, key)) delete spawnEnv[key]
+    }
+    const child = spawn(cmd, args, { cwd: path, env: { ...spawnEnv, PATH: augmentPath((baseEnv as Record<string, string>).PATH ?? process.env.PATH) }, stdio: ['ignore', 'pipe', 'pipe'] })
     this._procs.set(path, child)
     this._spawnedAt.set(path, Date.now())
     const onData = (buf: Buffer) => {
@@ -1881,6 +1883,71 @@ export class AgentManager extends EventEmitter {
   private _reapLeader(path: string, opts?: { detached?: boolean }): void {
     if (!this._isGrokWorkspace(path)) return
     reapGrokLeader(path, opts)
+  }
+
+  /**
+   * Free `.autodev/harness.lock` before a card's Connect PTY starts.
+   *
+   * `stop()` only signals and returns; the CLI then waits and exits 75. This
+   * signals the loop (our child or an external `autodev start`), waits for it
+   * to leave, then SIGKILLs whatever is still holding the lock — the loop pid
+   * only, never its tree, so a warm grok leader is not reaped. Does nothing
+   * when no loop is running (no `.autodev/stopped` marker) and nothing while
+   * a move or an operate session already owns the folder. The stay-stopped
+   * marker is cleared again so the PTY's CLI is allowed to start.
+   */
+  async releaseLockForOperate(path: string): Promise<void> {
+    if (this.isMoving(path) || this._operating.has(path)) return
+    this._extPidCache.delete(path)
+    // A crash retry is not a live pid yet. Cancel it before deciding there is
+    // nothing to stop, or it can spawn `autodev start` under the new PTY and
+    // the pane exits 75. Setting the flag makes a callback that already passed
+    // its timer check bail inside start().
+    const pending = this._retryTimers.get(path)
+    if (pending) { clearTimeout(pending); this._retryTimers.delete(path); this._intentionalStop.add(path) }
+    this._crashRetries.delete(path)
+    const child = this._procs.get(path)
+    const external = this._externalPids(path, true).filter((pid) => pid !== child?.pid)
+    if (!child && external.length === 0) {
+      this._intentionalStop.delete(path)
+      return
+    }
+    this._intentionalStop.add(path)
+    this._markUserStopped(path)
+    let childStillAlive = false
+    try {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGTERM') } catch { /* ignore */ }
+        await this._waitChildExit(child, 1500)
+        if (child.exitCode === null && child.signalCode === null) {
+          // The loop pid only. killTree would take a warm grok leader with it.
+          try { child.kill('SIGKILL') } catch { /* ignore */ }
+          await this._waitChildExit(child, 1000)
+        }
+        childStillAlive = child.exitCode === null && child.signalCode === null
+      }
+      if (external.length) {
+        for (const pid of external) {
+          try { process.kill(pid, 'SIGTERM') } catch { /* ignore */ }
+        }
+        this._extStopping.set(path, Date.now())
+        const deadline = Date.now() + 1500
+        while (Date.now() < deadline) {
+          this._extPidCache.delete(path)
+          const left = this._externalPids(path, true).filter((pid) => pid !== child?.pid)
+          if (left.length === 0) break
+          await new Promise((r) => setTimeout(r, 50))
+        }
+      }
+      await this._killExternalAndWait(path)
+    } finally {
+      // The new CLI must be allowed to start even if a wait rejects.
+      // A child that has not exited yet keeps the intentional-stop flag so its
+      // late exit is not auto-restarted on top of the PTY. The exit handler
+      // clears the flag.
+      if (!childStillAlive) this._intentionalStop.delete(path)
+      this._clearUserStopped(path)
+    }
   }
 
   /**
