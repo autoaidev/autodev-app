@@ -10,6 +10,7 @@ import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
 import { paneEndKind, presentSessionEnd, type SessionEnd } from '../../../shared/sessionEnd'
+import { dismissMenus } from '../lib/menuSession'
 import { OfficeCard } from '../components/office/OfficeCard'
 import { CharacterCard } from '../components/office/CharacterCard'
 import { AgentTable, type AgentRowInfo } from '../components/office/AgentTable'
@@ -187,6 +188,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     setOfficeViewMode(m)
     try { localStorage.setItem('autodev.officeViewMode', m) } catch { /* ignore */ }
   }, [])
+  // Switching office, Team/Room, or Cards/Table/Chat must not leave a card menu
+  // floating over the new view. The menu session also listens for layer changes.
+  useEffect(() => { dismissMenus() }, [selectedSlug, officeTab, officeViewMode])
 
   // ── per-character SETTINGS editor (provider / model / name) ──
   const [settingsCharId, setSettingsCharId] = useState('')
@@ -266,6 +270,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── spawn / operate (progress + action-level errors) ──
   const [operatingId, setOperatingId] = useState('')
+  // One character's Stop is in flight. Cleared when the call ends so a failed
+  // stop can be tried again — the button must not stay on "Stopping…" forever.
+  const [stoppingId, setStoppingId] = useState('')
   const [spawningOffice, setSpawningOffice] = useState('')
   // Bumped after a spawn / remove so the "Agents will be created in …" strip re-reads
   // (folder now exists, free space changed).
@@ -1060,15 +1067,53 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     return window.api.confirmDialog(`${a.name} is working. End it now?`, 'Closing ends the session AutoDev started. The conversation is saved, and Connect carries it on.')
   }, [])
 
-  // Stop one character's app-owned Operate session (kills its PTY via the registry).
-  // No-op if this app owns no live session for it.
-  const stopCharacter = useCallback(async (a: OfficeAgent) => {
-    const id = liveOpTermId(a.officeSlug, a.id)
-    if (!id || !(await okToEnd(a, id))) return
-    termRegistry.close(id)
-    actions.toast(`Stopped ${a.name}`)
-    void officeService.refresh()
-  }, [liveOpTermId, okToEnd, actions])
+  // Stop one character: its Operate session, and a local loop that is still up
+  // (a stalled or crashed loop often has no PTY to close). The menu closes
+  // before the confirm dialog so it cannot stay on screen after Stop.
+  const stopCharacter = useCallback(async (a: OfficeAgent, loopPath?: string) => {
+    const key = a.officeSlug + a.id
+    dismissMenus()
+    setStoppingId(key)
+    try {
+      const id = liveOpTermId(a.officeSlug, a.id)
+      let stopped = false
+      let errored = false
+      if (id) {
+        if (!(await okToEnd(a, id))) return
+        termRegistry.close(id)
+        stopped = true
+      }
+      // A character run by the user's own session has no AutoDev loop here. Its
+      // old folder, if one is still tracked, must not be stopped by this button.
+      // `loopPath` is set when Stop came from a log tab: that tab is the loop,
+      // including one that is up but idle.
+      if (!a.ownSession?.setUp) {
+        const local = localOf(a)
+        const act = local?.activity
+        const path = local?.path || loopPath
+        const loopUp = !!act && act !== 'stopped' && act !== 'idle'
+        if (path && act !== 'stopped' && (loopUp || !!loopPath)) {
+          try {
+            await window.api.stopAgent(path)
+            stopped = true
+          } catch (err) {
+            errored = true
+            setActionErrRaw(err instanceof Error ? err.message : `Couldn't stop ${a.name}`)
+          }
+        }
+      }
+      if (stopped) {
+        actions.toast(`Stopped ${a.name}`)
+        void officeService.refresh()
+      } else if (!errored) {
+        // Stop can show from a failed/stuck status with nothing local to end.
+        // Say so instead of a click that does nothing.
+        actions.toast(`${a.name} has nothing running on this computer to stop`)
+      }
+    } finally {
+      setStoppingId((cur) => (cur === key ? '' : cur))
+    }
+  }, [liveOpTermId, okToEnd, actions, localOf])
 
   // Open a character's working folder (its office loop/operate cwd) in the OS file
   // manager. Main resolves the SAME scratch dir spawn/operate uses and creates it if
@@ -1408,10 +1453,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const characterHandlers = useCallback((a: OfficeAgent): CharacterHandlers => {
     const leaderOk = leaderControlsState(selectedGroup) === 'ok'
     return {
-      onOperate: () => void operate(a),
+      onOperate: () => operate(a),
       onOpenSession: () => openSessionTab(a),
       onStartSeparate: existingSession(a.ownSession) && !a.ownSession?.setUp ? () => void startSeparate(a) : undefined,
-      onStop: () => void stopCharacter(a),
+      onStop: () => stopCharacter(a),
       onRestart: () => void restartCharacter(a),
       onSettings: () => { setFocusedId(a.id); setSettingsCharId(a.id) },
       onOpenEvents: () => { setFocusedId(a.id); setEventsCharId(a.id) },
@@ -1435,6 +1480,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   )
   const rowInfo = useCallback((a: OfficeAgent): AgentRowInfo => {
     const work = workingFor(a)
+    const local = a.ownSession?.setUp ? undefined : localOf(a)
+    const ended = endedSessionFor(a)
+    const key = a.officeSlug + a.id
     return {
       sessionOpen: sessionTabs.has(a.id),
       working: work.working,
@@ -1444,13 +1492,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       waitingFor: work.wait?.label,
       waitingDetail: work.wait ? waitDetail(work.wait) : undefined,
       running: !!liveOpTermId(a.officeSlug, a.id),
-      sessionEnd: endedSessionFor(a),
-      busy: operatingId === a.officeSlug + a.id,
+      sessionEnd: ended,
+      busy: operatingId === key,
+      stopping: stoppingId === key,
+      activity: local?.activity,
+      failed: paneEndKind(ended?.reason) === 'error' || local?.activity === 'crashed',
+      stuck: local?.activity === 'stalled',
       elsewhere: liveElsewhere(a),
       modelLabel: modelNameFor(a),
       pinned: isPinned(a.id)
     }
-  }, [workingFor, liveOpTermId, operatingId, liveElsewhere, modelNameFor, isPinned, sessionTabs, endedSessionFor])
+  }, [workingFor, liveOpTermId, operatingId, stoppingId, liveElsewhere, modelNameFor, isPinned, sessionTabs, endedSessionFor, localOf])
   // The live selected characters handed to the bulk MCP editor (filtered from the
   // selected office's roster, so a stale/cross-office id can never leak in). This
   // array's identity still churns on each office poll; the modal snapshots it at
@@ -1852,6 +1904,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             const agent = office.agents.find((a) => a.id === agentId) ?? selectedGroup?.agents.find((a) => a.id === agentId)
             if (agent) void restartCharacter(agent)
           }}
+          onStopAgent={(t) => {
+            const agent = office.agents.find((a) => a.id === t.agentId) ?? selectedGroup?.agents.find((a) => a.id === t.agentId)
+            if (agent) return stopCharacter(agent, t.kind === 'log' ? t.path : undefined)
+            return closeTab(t.id)
+          }}
+          stoppingIds={stoppingId ? new Set(office.agents.filter((a) => a.officeSlug + a.id === stoppingId).map((a) => a.id)) : undefined}
           sessionExists={(t) => existingSession(agentById(t.agentId)?.ownSession)}
           noteFor={(t) => (t.ownSession ? secondCopyNote(agentById(t.agentId)?.ownSession) : null)}
           // Only the one on screen is drawn (it reads nothing while hidden).
@@ -2495,14 +2553,21 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             >
               {orderedAgents.map((a) => {
                 const work = workingFor(a)
+                const local = a.ownSession?.setUp ? undefined : localOf(a)
+                const ended = endedSessionFor(a)
+                const key = a.officeSlug + a.id
                 return (
                 <CharacterCard
                   key={a.id}
                   agent={a}
                   selected={a.id === focusedChar?.id}
                   pinned={isPinned(a.id)}
-                  busy={operatingId === a.officeSlug + a.id}
+                  busy={operatingId === key}
+                  stopping={stoppingId === key}
                   running={!!liveOpTermId(a.officeSlug, a.id)}
+                  activity={local?.activity}
+                  failed={paneEndKind(ended?.reason) === 'error' || local?.activity === 'crashed'}
+                  stuck={local?.activity === 'stalled'}
                   liveElsewhere={liveElsewhere(a)}
                   working={work.working}
                   activityText={work.text}
@@ -2512,7 +2577,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   authProvider={work.authProvider}
                   waitingFor={work.wait?.label}
                   waitingDetail={work.wait ? waitDetail(work.wait) : undefined}
-                  sessionEnd={endedSessionFor(a)}
+                  sessionEnd={ended}
                   latestEvent={latestByAgent.get(a.id)}
                   // Card ↔ console-tab sync: selecting a card also switches the
                   // active console tab to this character IF one is already open.

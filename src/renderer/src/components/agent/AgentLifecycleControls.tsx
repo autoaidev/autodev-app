@@ -50,6 +50,8 @@ export interface AgentLifecycleControlsProps {
   hideStart?: boolean
   /** Leave Restart out (the caller offers it in a menu, or it runs elsewhere). */
   hideRestart?: boolean
+  /** The caller draws its own labeled Stop (the card footer). Skip the icon. */
+  hideStop?: boolean
   /** Extra node rendered after the cluster (e.g. an "Open console" link). */
   after?: React.ReactNode
   style?: React.CSSProperties
@@ -68,6 +70,7 @@ export function AgentLifecycleControls({
   iconSize = 11,
   hideStart = false,
   hideRestart = false,
+  hideStop = false,
   after,
   style
 }: AgentLifecycleControlsProps): React.JSX.Element {
@@ -100,9 +103,11 @@ export function AgentLifecycleControls({
     return (
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, ...style }}>
         {running ? (
-          <Button size="sm" variant="secondary" onClick={guard(onStop)} disabled={busy || stopDisabled}>
-            <Icon name="stop" size={10} /> Stop
-          </Button>
+          !hideStop && (
+            <Button size="sm" variant="secondary" onClick={guard(onStop)} disabled={busy || stopDisabled}>
+              <Icon name="stop" size={10} /> Stop
+            </Button>
+          )
         ) : (
           !hideStart && (
             <Button size="sm" variant="cta" onClick={guard(onStart)} disabled={busy}>
@@ -128,14 +133,16 @@ export function AgentLifecycleControls({
   return (
     <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0, ...style }}>
       {running ? (
-        <IconButton
-          label={`Stop${who}`}
-          icon="stop"
-          size={size}
-          iconSize={iconSize}
-          disabled={busy || stopDisabled}
-          onClick={guard(onStop)}
-        />
+        !hideStop && (
+          <IconButton
+            label={`Stop${who}`}
+            icon="stop"
+            size={size}
+            iconSize={iconSize}
+            disabled={busy || stopDisabled}
+            onClick={guard(onStop)}
+          />
+        )
       ) : (
         !hideStart && (
           <IconButton

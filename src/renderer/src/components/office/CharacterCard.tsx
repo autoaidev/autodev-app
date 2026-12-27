@@ -11,6 +11,7 @@ import { OfficeAgent, tickFor } from './officeTypes'
 import { characterStatus, showsSignIn } from './agentTableModel'
 import { sinceLabel } from './ownSession'
 import { CharacterPrimaryAction, CharacterMoreMenu, SignInButton, ACTION_ICON_SIZE, ACTION_GLYPH_SIZE } from './CharacterActions'
+import { menuCloseToken } from './agentControls'
 import { SessionEndBar } from './SessionEndBar'
 import { paneEndKind, type SessionEnd } from '../../../../shared/sessionEnd'
 
@@ -46,7 +47,7 @@ export interface CharacterCardProps {
   selected: boolean
   busy: boolean
   onSelect: () => void
-  onOperate: () => void
+  onOperate: () => void | Promise<unknown>
   /**
    * True when THIS app owns a live Operate session (interactive PTY) for the
    * character — i.e. the loop this app launched and can stop. Drives which
@@ -55,6 +56,14 @@ export interface CharacterCardProps {
    * loop this app cannot stop per-character).
    */
   running?: boolean
+  /** Local activity word (working, crashed, stalled, …) when the office has it. */
+  activity?: string
+  /** Pane ended in an error, or the loop crashed. Stop stays on the card. */
+  failed?: boolean
+  /** The loop is stalled / hung. Stop stays on the card. */
+  stuck?: boolean
+  /** A stop is in flight. The button reads "Stopping…" until it finishes. */
+  stopping?: boolean
   /**
    * The character is online but THIS app has no local session for it AND same-host
    * loop discovery didn't match it as a local loop — so it is NOT managed from here
@@ -64,8 +73,8 @@ export interface CharacterCardProps {
    * here" badge, and a Watch affordance (focus → read-only stream). Ignored while
    * this app runs a local session (`running`). */
   liveElsewhere?: boolean
-  /** Stop this app's Operate session for the character (kills its PTY). */
-  onStop?: () => void
+  /** Stop this app's Operate session or local loop for the character. */
+  onStop?: () => void | Promise<unknown>
   /** Restart it — stop the live Operate session, then connect & operate again. */
   onRestart?: () => void
   /** Open the SETTINGS editor for this character (provider / model / name). */
@@ -178,6 +187,10 @@ function CharacterCardView({
   onSelect,
   onOperate,
   running,
+  activity: loopActivity,
+  failed = false,
+  stuck = false,
+  stopping = false,
   liveElsewhere = false,
   onStop,
   onRestart,
@@ -573,6 +586,11 @@ function CharacterCardView({
           cloud={!!agent.cloud}
           sessionOpen={sessionOpen}
           onOpenSession={onOpenSession}
+          activity={loopActivity}
+          failed={failed}
+          stuck={stuck}
+          statusText={agent.status}
+          stopping={stopping}
         />
         <div style={{ display: 'flex', alignItems: 'center', marginLeft: 'auto', flex: 'none' }}>
           {/* PIN — a per-viewer favourite: filled accent when pinned (lifts the card
@@ -610,6 +628,7 @@ function CharacterCardView({
             onStartSeparate={onStartSeparate}
             onRename={onRename}
             onDelete={onDelete}
+            closeToken={menuCloseToken({ running, busy, stopping, failed, stuck })}
           />
         </div>
       </div>
