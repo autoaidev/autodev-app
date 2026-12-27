@@ -870,6 +870,10 @@ ipcMain.handle('agent:start', async (_e, path: string, provider?: string) => {
   return manager.start(path, provider)
 })
 ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
+  // A Restart (keepLeader) of a grok agent whose last turn failed drops the warm
+  // leader anyway: a stuck backend fails every turn at once, and reattaching to
+  // it would make the Restart a no-op. Healthy agents keep the leader.
+  if (keepLeader === true && manager.needsFreshBackend(path)) keepLeader = false
   // A locally-operated office character (Change 1) has no loop to stop — map Stop
   // to closing its Operate PTY (owned by the renderer's term registry, keyed by
   // id). Killing the PTY fires ptys 'exit' → manager.endOperate, which drops the
