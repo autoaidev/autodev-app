@@ -188,6 +188,65 @@ This runs [`scripts/build-win.sh`](scripts/build-win.sh), which packages inside 
 official `electronuserland/builder:wine` Docker image (the host can't run the 32-bit
 `rcedit` step without `wine32`). **Requires Docker.**
 
+### macOS
+
+Linux and Windows are what `npm run dist` / `npm run dist:win` produce. A Mac build
+needs macOS (disk images use `hdiutil`). [`.github/workflows/macos-release.yml`](.github/workflows/macos-release.yml)
+is the release workflow: tag push `v*` or **Run workflow**, on `macos-latest`. It
+runs `npm ci`, `npm run bundle:cli` (the pinned `autodev-cli` from
+`devDependencies`, same step as the Linux/Windows release), `npm run build`, then
+[`scripts/build-mac.sh`](scripts/build-mac.sh) — `electron-builder --mac dmg zip
+--x64 --arm64`. Artifacts are the arm64 and x64 `.dmg` and `.zip`, their zip
+blockmaps, and `latest-mac.yml`. They are uploaded as workflow artifacts and, on a
+`v*` tag, attached to that GitHub release.
+
+`macos-13` was the last Intel-hosted runner image and has been removed, so both
+architectures are packaged on the Apple Silicon runner. Local `npm run dist:mac`
+builds the same two zips. CI also builds the disk images. The committed
+electron-builder config stays zip-only so a Linux cross-build does not call
+`hdiutil`.
+
+Code signing and notarization use repository secrets. All of them are optional:
+
+| Secret | Role |
+|--------|------|
+| `CSC_LINK` | Developer ID `.p12`, base64 or a URL electron-builder accepts |
+| `CSC_KEY_PASSWORD` | Password for that certificate |
+| `APPLE_ID` | Apple ID for notarization |
+| `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password |
+| `APPLE_TEAM_ID` | Apple Team ID |
+
+When `CSC_LINK` and `CSC_KEY_PASSWORD` are absent, the build is **unsigned** and
+sets `CSC_IDENTITY_AUTO_DISCOVERY=false`. The job summary says so. Do not set that
+variable when the certificate is present: electron-builder then ignores `CSC_LINK`
+and the app is unsigned anyway.
+
+**macOS auto-update (Squirrel.Mac, via electron-updater) only works for a signed
+app.** An unsigned `.dmg` or `.zip` must be installed by hand: open the disk image
+and drag AutoDev to Applications, or unzip and move `AutoDev.app`. Gatekeeper
+quarantines an unsigned download — right-click the app, choose Open, or run
+`xattr -dr com.apple.quarantine` on it. The app owner needs an **Apple Developer
+ID Application** certificate (and the notarization secrets above) before installed
+copies can update themselves. A signed but not notarized build can still be blocked
+by Gatekeeper.
+
+The in-app updater reads `latest-mac.yml` from the generic download feed, not from
+the GitHub release. After CI finishes, download the mac artifacts and
+stage them:
+
+```bash
+node scripts/publish.mjs --mac-artifacts ./macos-artifacts   # or dist/ when no dir is given
+```
+
+That copies the dmg, the zips, and `latest-mac.yml` into the download directory. It
+does not rebuild Linux or Windows and does not re-pin the AppImage checksum.
+It also points `AutoAIDev-desktop-latest.dmg` (Apple Silicon) and
+`AutoAIDev-desktop-latest-x64.dmg` at the newest disk images. Older mac files are
+pruned; only the newest mac version is kept.
+
+A copy that is not signed with a Developer ID does not try to install updates. When
+a newer version is out, it says so once and **Download** opens the new disk image.
+
 ### Publishing
 
 ```bash

@@ -14,7 +14,12 @@
 //   node scripts/publish.mjs --skip-build # stage + re-pin from the existing dist/
 //   node scripts/publish.mjs --skip-win   # Linux-only build (explicit; see WINDOWS note)
 //   node scripts/publish.mjs --distribute # also push to PROD + the autoaidev mirror
+//   node scripts/publish.mjs --mac-artifacts [dir]
+//       # no Linux/Windows build: stage dmg, *-mac.zip, and latest-mac.yml from
+//       # dir (the downloaded macOS CI artifacts; default dist/). Does not re-pin
+//       # the AppImage launcher.
 //   AUTODEV_DOWNLOAD_DIR=/path node scripts/publish.mjs   # override download dir
+//   AUTODEV_DIST_DIR=/path     # override dist/ (tests, or a directory of CI artifacts)
 //
 // WINDOWS: `npm run dist` builds Linux only (electron-builder defaults to the host
 // platform). The Windows target is a separate docker/wine cross-build
@@ -45,6 +50,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skipBuild = process.argv.includes('--skip-build');
 const skipWin = process.argv.includes('--skip-win');
 const runDistribute = process.argv.includes('--distribute');
+const macArtifacts = process.argv.includes('--mac-artifacts');
 
 const say = (m) => process.stdout.write(`${m}\n`);
 const die = (m) => { process.stderr.write(`\npublish: ${m}\n`); process.exit(1); };
@@ -69,6 +75,22 @@ const CANON = {
 
 const downloadDir = process.env.AUTODEV_DOWNLOAD_DIR
   || path.resolve(ROOT, '..', 'pixel-office', 'public', 'download');
+// `--mac-artifacts <dir>` names the downloaded CI artifacts. Without a dir it
+// reads AUTODEV_DIST_DIR or dist/.
+const macDirArg = (() => {
+  const i = process.argv.indexOf('--mac-artifacts');
+  const next = i >= 0 ? process.argv[i + 1] : undefined;
+  return next && !next.startsWith('--') ? next : null;
+})();
+const distDir = macDirArg
+  ? path.resolve(macDirArg)
+  : process.env.AUTODEV_DIST_DIR
+    ? path.resolve(process.env.AUTODEV_DIST_DIR)
+    : path.join(ROOT, 'dist');
+
+if (macArtifacts && runDistribute) {
+  die('--mac-artifacts only stages mac files; it cannot --distribute (that path needs the Linux AppImage)');
+}
 
 function sha256(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -78,16 +100,27 @@ function sha256(file) {
 // (AutoDev-<v>.AppImage, autodev-app_<v>_amd64.deb) differ from the canonical
 // download names, so match on suffix rather than hard-coding either spelling.
 function findDist(suffix) {
-  const dist = path.join(ROOT, 'dist');
-  if (!fs.existsSync(dist)) die(`no dist/ — run a build first (omit --skip-build)`);
-  const hits = fs.readdirSync(dist).filter((f) => f.endsWith(suffix));
+  if (!fs.existsSync(distDir)) die(`no dist/ — run a build first (omit --skip-build)`);
+  const hits = fs.readdirSync(distDir).filter((f) => f.endsWith(suffix));
   if (hits.length === 0) die(`no ${suffix} in dist/ — did the build produce one?`);
   if (hits.length > 1) die(`ambiguous ${suffix} in dist/: ${hits.join(', ')} — clean dist/ and rebuild`);
-  return path.join(dist, hits[0]);
+  return path.join(distDir, hits[0]);
+}
+
+// File names a latest*.yml feed tells clients to download (`url:` / `path:`).
+function feedFileNames(text) {
+  const names = [];
+  for (const line of text.split('\n')) {
+    const m = /^\s*(?:-\s*)?(?:url|path):\s*['"]?([^'"\s#]+)['"]?\s*$/.exec(line);
+    if (m && !/^[a-z][a-z0-9+.-]*:\/\//i.test(m[1])) names.push(m[1]);
+  }
+  return names;
 }
 
 // ── 1. Build ────────────────────────────────────────────────────────────────
-if (skipBuild) {
+if (macArtifacts) {
+  say('• --mac-artifacts: staging mac dmg, zip, and latest-mac.yml from dist/ (no Linux/Windows build)');
+} else if (skipBuild) {
   say('• skipping build (--skip-build); staging the existing dist/');
 } else {
   say('• building Linux (npm run dist)…');
@@ -109,31 +142,35 @@ if (skipBuild) {
 // Every copy is temp + rename (a client mid-download never reads a half-written
 // file), and the latest*.yml feeds go LAST, after every file they point at.
 fs.mkdirSync(downloadDir, { recursive: true });
-const appimageSrc = findDist('.AppImage');
-const debSrc = findDist('.deb');
-const appimageDst = path.join(downloadDir, CANON.appimage);
-const debDst = path.join(downloadDir, CANON.deb);
-copyAtomic(appimageSrc, appimageDst);
-copyAtomic(debSrc, debDst);
-say(`• staged ${path.basename(appimageSrc)} → ${CANON.appimage}`);
-say(`• staged ${path.basename(debSrc)} → ${CANON.deb}`);
 
-const appimageSha = sha256(appimageDst);
-const debSha = sha256(debDst);
+let appimageSha = null;
+let debSha = null;
+if (!macArtifacts) {
+  const appimageSrc = findDist('.AppImage');
+  const debSrc = findDist('.deb');
+  const appimageDst = path.join(downloadDir, CANON.appimage);
+  const debDst = path.join(downloadDir, CANON.deb);
+  copyAtomic(appimageSrc, appimageDst);
+  copyAtomic(debSrc, debDst);
+  say(`• staged ${path.basename(appimageSrc)} → ${CANON.appimage}`);
+  say(`• staged ${path.basename(debSrc)} → ${CANON.deb}`);
+  appimageSha = sha256(appimageDst);
+  debSha = sha256(debDst);
+}
 
 // Windows artifacts only exist if a `dist:win` build has run into the same dist/.
 // Copy what's there; log what's missing (a Linux-only publish is still valid).
-const dist = path.join(ROOT, 'dist');
-function copyIfExists(name, label) {
-  const src = path.join(dist, name);
-  if (!fs.existsSync(src)) { say(`• (skip) no ${label} in dist/ (${name})`); return null; }
-  const dst = path.join(downloadDir, name);
+const dist = distDir;
+function copyIfExists(fileName, label) {
+  const src = path.join(dist, fileName);
+  if (!fs.existsSync(src)) { say(`• (skip) no ${label} in dist/ (${fileName})`); return null; }
+  const dst = path.join(downloadDir, fileName);
   copyAtomic(src, dst);
-  say(`• staged ${name}`);
+  say(`• staged ${fileName}`);
   return dst;
 }
-const winSetupDst = copyIfExists(CANON.winSetup, 'Windows setup.exe');
-const winPortableDst = copyIfExists(CANON.winPortable, 'Windows portable.exe');
+const winSetupDst = macArtifacts ? null : copyIfExists(CANON.winSetup, 'Windows setup.exe');
+const winPortableDst = macArtifacts ? null : copyIfExists(CANON.winPortable, 'Windows portable.exe');
 
 // Copy every blockmap (so electron-updater can resolve deltas), then the update
 // feeds. These sit NEXT TO the artifacts they reference; their `path:`/`url:` are
@@ -142,14 +179,33 @@ const winPortableDst = copyIfExists(CANON.winPortable, 'Windows portable.exe');
 // is complete without a manual copy step (they used to be hand-staged each release).
 // The feeds are copied in a second pass: a yml must never point at a file that is
 // not there yet.
+if (!fs.existsSync(dist)) die(`no dist/ — run a build first (omit --skip-build)`);
 const distFiles = fs.readdirSync(dist);
-for (const f of distFiles) {
-  if (f.endsWith('.blockmap') || f.endsWith('-mac.zip')) {
-    copyAtomic(path.join(dist, f), path.join(downloadDir, f));
-    say(`• staged ${f}`);
-  }
+const stagedMac = [];
+if (macArtifacts) {
+  const zips = distFiles.filter((fileName) => fileName.endsWith('-mac.zip'));
+  if (zips.length === 0) die('no *-mac.zip in dist/ — build dmg + zip on macOS first (scripts/build-mac.sh)');
+  if (!distFiles.includes('latest-mac.yml')) die('no latest-mac.yml in dist/');
+  const missing = feedFileNames(fs.readFileSync(path.join(dist, 'latest-mac.yml'), 'utf8'))
+    .filter((fileName) => !distFiles.includes(fileName));
+  if (missing.length) die(`latest-mac.yml points at files that are not in dist/: ${missing.join(', ')}`);
 }
+for (const f of distFiles) {
+  const macBin = f.endsWith('-mac.zip') || f.endsWith('-mac.dmg');
+  const macBlock = f.endsWith('.blockmap') && f.includes('-mac.');
+  // Linux/Windows publish still ships every blockmap. --mac-artifacts ships only
+  // mac binaries and the blockmaps that belong to them, so a dist/ that also
+  // holds latest.yml cannot drag Linux installers into a mac-only stage.
+  if (macArtifacts ? !(macBin || macBlock) : !(f.endsWith('.blockmap') || macBin)) continue;
+  copyAtomic(path.join(dist, f), path.join(downloadDir, f));
+  say(`• staged ${f}`);
+  if (macBin) stagedMac.push(f);
+}
+// `name` is only the filter callback's parameter. The loop body must use `f`.
+// Reading `name` here threw ReferenceError on --mac-artifacts whenever dist/
+// contained a latest*.yml (the callback binding does not escape the filter).
 for (const f of distFiles.filter((name) => isFeedFile(name))) {
+  if (macArtifacts && f !== 'latest-mac.yml') continue;
   copyAtomic(path.join(dist, f), path.join(downloadDir, f));
   say(`• staged ${f} (feed, last)`);
 }
@@ -164,34 +220,65 @@ pruneDownloads(downloadDir, KEEP_RELEASES, say, { preserveMacZips: true });
 refreshAliases(downloadDir, say);
 
 // ── 3. Re-pin the launcher's sha256 (it fetches + verifies the AppImage) ──────
-const launcherPath = path.join(ROOT, 'npm', 'bin', 'autodev-app.js');
-let launcher = fs.readFileSync(launcherPath, 'utf8');
-const pinRe = /const SHA256 = '([a-f0-9]{64})';/;
-const curPin = pinRe.exec(launcher)?.[1];
-if (!curPin) die(`could not find the SHA256 pin in ${launcherPath}`);
-if (curPin === appimageSha) {
-  say(`• launcher pin already current (${appimageSha.slice(0, 12)}…)`);
-} else {
-  launcher = launcher.replace(pinRe, `const SHA256 = '${appimageSha}';`);
-  fs.writeFileSync(launcherPath, launcher);
-  say(`• re-pinned launcher sha256 ${curPin.slice(0, 12)}… → ${appimageSha.slice(0, 12)}…`);
+// --mac-artifacts has no AppImage, so it must not touch the launcher pin.
+if (!macArtifacts) {
+  const launcherPath = path.join(ROOT, 'npm', 'bin', 'autodev-app.js');
+  let launcher = fs.readFileSync(launcherPath, 'utf8');
+  const pinRe = /const SHA256 = '([a-f0-9]{64})';/;
+  const curPin = pinRe.exec(launcher)?.[1];
+  if (!curPin) die(`could not find the SHA256 pin in ${launcherPath}`);
+  if (curPin === appimageSha) {
+    say(`• launcher pin already current (${appimageSha.slice(0, 12)}…)`);
+  } else {
+    launcher = launcher.replace(pinRe, `const SHA256 = '${appimageSha}';`);
+    fs.writeFileSync(launcherPath, launcher);
+    say(`• re-pinned launcher sha256 ${curPin.slice(0, 12)}… → ${appimageSha.slice(0, 12)}…`);
+  }
 }
 
 // ── 4. Keep the launcher package version in lockstep with the app ─────────────
-const npmPkgPath = path.join(ROOT, 'npm', 'package.json');
-const npmPkg = JSON.parse(fs.readFileSync(npmPkgPath, 'utf8'));
-if (npmPkg.version !== VERSION) {
-  const was = npmPkg.version;
-  npmPkg.version = VERSION;
-  fs.writeFileSync(npmPkgPath, JSON.stringify(npmPkg, null, 2) + '\n');
-  say(`• synced npm/package.json version ${was} → ${VERSION}`);
+if (!macArtifacts) {
+  const npmPkgPath = path.join(ROOT, 'npm', 'package.json');
+  const npmPkg = JSON.parse(fs.readFileSync(npmPkgPath, 'utf8'));
+  if (npmPkg.version !== VERSION) {
+    const was = npmPkg.version;
+    npmPkg.version = VERSION;
+    fs.writeFileSync(npmPkgPath, JSON.stringify(npmPkg, null, 2) + '\n');
+    say(`• synced npm/package.json version ${was} → ${VERSION}`);
+  }
 }
 
 // ── 5. SHA256SUMS (every staged artifact) ─────────────────────────────────────
-let sums = `${appimageSha}  ${CANON.appimage}\n${debSha}  ${CANON.deb}\n`;
-if (winSetupDst) sums += `${sha256(winSetupDst)}  ${CANON.winSetup}\n`;
-if (winPortableDst) sums += `${sha256(winPortableDst)}  ${CANON.winPortable}\n`;
-fs.writeFileSync(path.join(downloadDir, 'SHA256SUMS'), sums);
+// Hash only files still on disk. pruneDownloads may drop an older mac dmg
+// (unless preserveMacZips kept it); hashing a removed path threw ENOENT and
+// left the download dir without SHA256SUMS.
+const sumEntries = [];
+const addSum = (fileName) => {
+  const filePath = path.join(downloadDir, fileName);
+  if (!fs.existsSync(filePath)) {
+    say(`• (skip) ${fileName} is not in the download dir (pruned) — not listing it in SHA256SUMS`);
+    return;
+  }
+  sumEntries.push(`${sha256(filePath)}  ${fileName}`);
+};
+if (!macArtifacts) {
+  addSum(CANON.appimage);
+  addSum(CANON.deb);
+  if (winSetupDst) addSum(CANON.winSetup);
+  if (winPortableDst) addSum(CANON.winPortable);
+}
+for (const fileName of stagedMac) addSum(fileName);
+// Merge so a Linux publish does not erase mac lines from --mac-artifacts, and
+// a mac-only stage does not erase Linux and Windows lines.
+const sumsPath = path.join(downloadDir, 'SHA256SUMS');
+const drop = new Set(sumEntries.map((line) => line.slice(64).trim()));
+const kept = fs.existsSync(sumsPath)
+  ? fs.readFileSync(sumsPath, 'utf8').split('\n').filter((line) => {
+    if (!line.trim()) return false;
+    return !drop.has(line.slice(64).trim());
+  })
+  : [];
+fs.writeFileSync(sumsPath, [...kept, ...sumEntries].join('\n') + '\n');
 say('• wrote SHA256SUMS');
 
 // ── 6. Warn if the connect card's version lags (it lives in the other repo) ───
@@ -207,17 +294,23 @@ if (fs.existsSync(cardPath)) {
 
 // ── Done: leave the irreversible steps to a human ─────────────────────────────
 say(`\n✓ staged v${VERSION}`);
-say(`    AppImage  ${appimageSha}`);
-say(`    deb       ${debSha}`);
-say(`\nNext (review, then run):`);
-say(`  (autodev-app)  npm test && git add npm dist/*.yml && git commit`);
-say(`  (npm publish)  cd npm && npm publish --access public`);
-say(`  (pixel-office) git add public/download && git commit   # if /download is tracked`);
-say(`  (prod + mirror) npm run distribute   (or re-run this with --distribute):`);
-say(`                  rsync v${VERSION} → the prod /download dir + the autoaidev`);
-say(`                  release mirror, refresh the stable download-button aliases`);
-say(`                  (${'~/refresh-latest-aliases.sh'}), prune both to keep-${KEEP_RELEASES}, then verify`);
-say(`                  prod + mirror both serve ${VERSION}. See scripts/distribute.mjs.`);
+if (macArtifacts) {
+  say(`    mac files  ${stagedMac.join(', ') || '(none)'}`);
+  say(`\nNext: unsigned mac builds do not auto-update — install the dmg by hand.`);
+  say(`  Auto-update needs a Developer ID-signed build. See README macOS section.`);
+} else {
+  say(`    AppImage  ${appimageSha}`);
+  say(`    deb       ${debSha}`);
+  say(`\nNext (review, then run):`);
+  say(`  (autodev-app)  npm test && git add npm dist/*.yml && git commit`);
+  say(`  (npm publish)  cd npm && npm publish --access public`);
+  say(`  (pixel-office) git add public/download && git commit   # if /download is tracked`);
+  say(`  (prod + mirror) npm run distribute   (or re-run this with --distribute):`);
+  say(`                  rsync v${VERSION} → the prod /download dir + the autoaidev`);
+  say(`                  release mirror, refresh the stable download-button aliases`);
+  say(`                  (${'~/refresh-latest-aliases.sh'}), prune both to keep-${KEEP_RELEASES}, then verify`);
+  say(`                  prod + mirror both serve ${VERSION}. See scripts/distribute.mjs.`);
+}
 
 // ── 7. Optionally push the staged build outward (--distribute) ────────────────
 if (runDistribute) {

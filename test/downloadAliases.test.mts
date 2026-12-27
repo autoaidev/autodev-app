@@ -50,7 +50,7 @@ test('refreshAliases never clobbers an alias whose type has no build in the dir'
   const r = refreshAliases(dir)
   assert.ok(r.skipped.includes('AutoAIDev-desktop-latest-setup.exe'))
   assert.equal(fs.statSync(path.join(dir, 'AutoAIDev-desktop-latest-setup.exe')).size, 7)
-  assert.equal(ALIAS_MAP.length, 6)
+  assert.equal(ALIAS_MAP.length, 8)
 })
 
 test('isServedDownload rejects the SPA fallback (200 text/html)', () => {
