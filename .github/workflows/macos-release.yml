@@ -1,8 +1,6 @@
 # macOS release of the desktop app (arm64 + x64).
 #
-# This file does not run until a maintainer moves it to
-# .github/workflows/macos-release.yml. GitHub rejects a pull request that adds
-# or edits files under .github/workflows/ when the token lacks the workflow scope.
+# File: .github/workflows/macos-release.yml. Runs on v* tags and Run workflow.
 #
 # macos-13 (the last Intel-hosted image) was removed, so both architectures are
 # built on macos-latest — the same `electron-builder --mac --x64 --arm64` the

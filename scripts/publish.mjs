@@ -14,9 +14,10 @@
 //   node scripts/publish.mjs --skip-build # stage + re-pin from the existing dist/
 //   node scripts/publish.mjs --skip-win   # Linux-only build (explicit; see WINDOWS note)
 //   node scripts/publish.mjs --distribute # also push to PROD + the autoaidev mirror
-//   node scripts/publish.mjs --mac-artifacts
-//       # no Linux/Windows build: stage dmg, *-mac.zip, and latest-mac.yml already
-//       # in dist/ (the macOS CI artifacts). Does not re-pin the AppImage launcher.
+//   node scripts/publish.mjs --mac-artifacts [dir]
+//       # no Linux/Windows build: stage dmg, *-mac.zip, and latest-mac.yml from
+//       # dir (the downloaded macOS CI artifacts; default dist/). Does not re-pin
+//       # the AppImage launcher.
 //   AUTODEV_DOWNLOAD_DIR=/path node scripts/publish.mjs   # override download dir
 //   AUTODEV_DIST_DIR=/path     # override dist/ (tests, or a directory of CI artifacts)
 //
@@ -74,9 +75,18 @@ const CANON = {
 
 const downloadDir = process.env.AUTODEV_DOWNLOAD_DIR
   || path.resolve(ROOT, '..', 'pixel-office', 'public', 'download');
-const distDir = process.env.AUTODEV_DIST_DIR
-  ? path.resolve(process.env.AUTODEV_DIST_DIR)
-  : path.join(ROOT, 'dist');
+// `--mac-artifacts <dir>` names the downloaded CI artifacts. Without a dir it
+// reads AUTODEV_DIST_DIR or dist/.
+const macDirArg = (() => {
+  const i = process.argv.indexOf('--mac-artifacts');
+  const next = i >= 0 ? process.argv[i + 1] : undefined;
+  return next && !next.startsWith('--') ? next : null;
+})();
+const distDir = macDirArg
+  ? path.resolve(macDirArg)
+  : process.env.AUTODEV_DIST_DIR
+    ? path.resolve(process.env.AUTODEV_DIST_DIR)
+    : path.join(ROOT, 'dist');
 
 if (macArtifacts && runDistribute) {
   die('--mac-artifacts only stages mac files; it cannot --distribute (that path needs the Linux AppImage)');

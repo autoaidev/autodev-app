@@ -29,7 +29,8 @@ function cmpSemver(a, b) {
 // latest-mac.yml still points at. A blunt semver prune of an older
 // `AutoDev-<ver>-*-mac.zip` would 404 the mac auto-update feed, and deleting
 // the matching `.dmg` would drop the manual installer for that same feed.
-// `preserveMacZips` keeps `*-mac.zip`, its blockmap, and `*-mac.dmg`.
+// `preserveMacZips` keeps `*-mac.zip`, its blockmap, and `*-mac.dmg` of the
+// newest version that has mac files (the one latest-mac.yml names).
 const MAC_ZIP_RE = /-mac\.(zip(\.blockmap)?|dmg)$/;
 
 export function pruneDownloads(dir, keep = 2, log = () => {}, opts = {}) {
@@ -43,11 +44,15 @@ export function pruneDownloads(dir, keep = 2, log = () => {}, opts = {}) {
   }
   const ordered = [...versions].sort(cmpSemver).reverse(); // newest first
   const keepSet = new Set(ordered.slice(0, keep));
+  // Mac files are kept only for the newest version that has any. CI now builds
+  // mac on every tag, so keeping every old dmg and zip would grow without bound.
+  const macVersions = files.filter((f) => MAC_ZIP_RE.test(f)).map((f) => RE.exec(f)?.[1]).filter(Boolean);
+  const newestMac = macVersions.sort(cmpSemver).at(-1) ?? null;
   let deleted = 0;
   for (const f of files) {
     const m = RE.exec(f);
     if (m && !keepSet.has(m[1])) {
-      if (preserveMacZips && MAC_ZIP_RE.test(f)) continue;
+      if (preserveMacZips && MAC_ZIP_RE.test(f) && m[1] === newestMac) continue;
       fs.rmSync(path.join(dir, f), { force: true });
       deleted++;
     }

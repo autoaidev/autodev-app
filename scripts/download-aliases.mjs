@@ -25,6 +25,9 @@ export const ALIAS_MAP = [
   ['portable.exe',     'AutoAIDev-desktop-latest-portable.exe'],
   ['arm64-mac.zip',    'AutoAIDev-desktop-latest-arm64-mac.zip'],
   ['x64-mac.zip',      'AutoAIDev-desktop-latest-x64-mac.zip'],
+  // Manual mac install (unsigned builds cannot auto-update). Apple Silicon is the default.
+  ['arm64-mac.dmg',    'AutoAIDev-desktop-latest.dmg'],
+  ['x64-mac.dmg',      'AutoAIDev-desktop-latest-x64.dmg'],
 ];
 
 // The aliases every Linux release must serve (asserted by the verifiers).

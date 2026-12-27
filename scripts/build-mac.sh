@@ -3,7 +3,7 @@
 #
 # Run on macOS after `npm ci`, `npm run bundle:cli`, and `npm run build`.
 # hdiutil (needed for dmg) is not available when cross-building on Linux, so
-# this script refuses to run anywhere else. CI calls it from ci/macos-release.yml.
+# this script refuses to run anywhere else. CI calls it from .github/workflows/macos-release.yml.
 #
 # Signing: pass CSC_LINK + CSC_KEY_PASSWORD to sign with a Developer ID
 # certificate. Do not export CSC_IDENTITY_AUTO_DISCOVERY=false in that case —

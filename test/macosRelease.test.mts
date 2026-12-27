@@ -320,9 +320,9 @@ test('write-mac-feed.mjs creates latest-mac.yml and does not replace a complete 
   }
 })
 
-test('the macOS workflow lives outside .github and wires the release contract', () => {
-  const workflow = fs.readFileSync(path.join(ROOT, 'ci', 'macos-release.yml'), 'utf8')
-  assert.equal(fs.existsSync(path.join(ROOT, '.github', 'workflows', 'macos-release.yml')), false)
+test('the macOS workflow wires the release contract', () => {
+  const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'macos-release.yml'), 'utf8')
+  assert.equal(fs.existsSync(path.join(ROOT, 'ci', 'macos-release.yml')), false)
   assert.match(workflow, /runs-on: macos-latest/)
   assert.doesNotMatch(workflow, /runs-on:\s*macos-13/)
   assert.match(workflow, /workflow_dispatch/)
@@ -355,5 +355,59 @@ test('the macOS workflow lives outside .github and wires the release contract', 
   assert.match(readme, /Squirrel\.Mac/)
   assert.match(readme, /Developer ID/)
   assert.match(readme, /installed by hand|Install the \.dmg|must be installed by hand/)
-  assert.match(readme, /ci\/macos-release\.yml/)
+  assert.match(readme, /\.github\/workflows\/macos-release\.yml/)
+})
+
+test('--mac-artifacts <dir> stages from that dir and adds the dmg aliases', () => {
+  const dist = tempDir('mac-arg-')
+  const download = tempDir('mac-arg-dl-')
+  const launcher = path.join(ROOT, 'npm', 'bin', 'autodev-app.js')
+  const launcherBefore = fs.readFileSync(launcher)
+  try {
+    writeMacDist(dist)
+    const env: NodeJS.ProcessEnv = { ...process.env, AUTODEV_DOWNLOAD_DIR: download }
+    delete env.AUTODEV_DIST_DIR
+    const result = spawnSync(process.execPath, ['scripts/publish.mjs', '--mac-artifacts', dist], { cwd: ROOT, env, encoding: 'utf8' })
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+    assert.equal(fs.readFileSync(path.join(download, 'AutoDev-9.9.9-arm64-mac.dmg'), 'utf8'), 'arm-dmg')
+    assert.equal(fs.readFileSync(path.join(download, 'AutoAIDev-desktop-latest.dmg'), 'utf8'), 'arm-dmg')
+    assert.equal(fs.readFileSync(launcher).equals(launcherBefore), true)
+  } finally {
+    rm(dist)
+    rm(download)
+  }
+})
+
+test('pruning keeps mac files of the newest mac version only', async () => {
+  const { pruneDownloads } = await import('../scripts/prune-downloads.mjs')
+  const dir = tempDir('mac-prune-')
+  try {
+    const names = [
+      'AutoDev-0.3.170-arm64-mac.zip', 'AutoDev-0.3.170-arm64-mac.dmg',
+      'AutoDev-0.3.172-arm64-mac.zip', 'AutoDev-0.3.172-arm64-mac.zip.blockmap', 'AutoDev-0.3.172-x64-mac.dmg',
+      'AutoDev-0.3.172-x86_64.AppImage', 'AutoDev-0.3.175-x86_64.AppImage', 'AutoDev-0.3.176-x86_64.AppImage'
+    ]
+    for (const name of names) fs.writeFileSync(path.join(dir, name), name)
+    pruneDownloads(dir, 2, () => {}, { preserveMacZips: true })
+    assert.deepEqual(fs.readdirSync(dir).sort(), [
+      'AutoDev-0.3.172-arm64-mac.zip', 'AutoDev-0.3.172-arm64-mac.zip.blockmap', 'AutoDev-0.3.172-x64-mac.dmg',
+      'AutoDev-0.3.175-x86_64.AppImage', 'AutoDev-0.3.176-x86_64.AppImage'
+    ])
+  } finally {
+    rm(dir)
+  }
+})
+
+test('an unsigned or ad-hoc Mac app is not treated as able to update itself', async () => {
+  const { importBundled } = await import('./_bundle.mts')
+  const mac = await importBundled('src/main/macUpdate.ts')
+  const exec = '/Applications/AutoDev.app/Contents/MacOS/AutoDev'
+  assert.equal(mac.macBundleOf(exec), '/Applications/AutoDev.app')
+  const signed = 'Executable=x\nAuthority=Developer ID Application: Example (ABCDE12345)\nAuthority=Developer ID Certification Authority\n'
+  assert.equal(mac.macCanSelfUpdate(exec, () => signed), true)
+  assert.equal(mac.macCanSelfUpdate(exec, () => 'Executable=x\nSignature=adhoc\n'), false)
+  assert.equal(mac.macCanSelfUpdate(exec, () => { throw new Error('code object is not signed at all') }), false)
+  assert.equal(mac.macDmgUrl('https://example.com/download', '1.2.3', 'arm64'), 'https://example.com/download/AutoDev-1.2.3-arm64-mac.dmg')
+  assert.equal(mac.macDmgUrl('https://example.com/download', '1.2.3', 'x64'), 'https://example.com/download/AutoDev-1.2.3-x64-mac.dmg')
+  assert.equal(mac.macDmgUrl(null, '1.2.3', 'arm64'), null)
 })

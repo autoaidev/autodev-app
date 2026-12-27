@@ -191,7 +191,7 @@ official `electronuserland/builder:wine` Docker image (the host can't run the 32
 ### macOS
 
 Linux and Windows are what `npm run dist` / `npm run dist:win` produce. A Mac build
-needs macOS (disk images use `hdiutil`). [`ci/macos-release.yml`](ci/macos-release.yml)
+needs macOS (disk images use `hdiutil`). [`.github/workflows/macos-release.yml`](.github/workflows/macos-release.yml)
 is the release workflow: tag push `v*` or **Run workflow**, on `macos-latest`. It
 runs `npm ci`, `npm run bundle:cli` (the pinned `autodev-cli` from
 `devDependencies`, same step as the Linux/Windows release), `npm run build`, then
@@ -205,10 +205,6 @@ architectures are packaged on the Apple Silicon runner. Local `npm run dist:mac`
 builds the same two zips. CI also builds the disk images. The committed
 electron-builder config stays zip-only so a Linux cross-build does not call
 `hdiutil`.
-
-**A maintainer has to move** `ci/macos-release.yml` to
-`.github/workflows/macos-release.yml` before GitHub Actions will run it. A token
-without the `workflow` scope cannot add or edit that directory.
 
 Code signing and notarization use repository secrets. All of them are optional:
 
@@ -235,15 +231,21 @@ copies can update themselves. A signed but not notarized build can still be bloc
 by Gatekeeper.
 
 The in-app updater reads `latest-mac.yml` from the generic download feed, not from
-the GitHub release. After CI finishes, download the mac artifacts into `dist/` and
+the GitHub release. After CI finishes, download the mac artifacts and
 stage them:
 
 ```bash
-node scripts/publish.mjs --mac-artifacts
+node scripts/publish.mjs --mac-artifacts ./macos-artifacts   # or dist/ when no dir is given
 ```
 
 That copies the dmg, the zips, and `latest-mac.yml` into the download directory. It
 does not rebuild Linux or Windows and does not re-pin the AppImage checksum.
+It also points `AutoAIDev-desktop-latest.dmg` (Apple Silicon) and
+`AutoAIDev-desktop-latest-x64.dmg` at the newest disk images. Older mac files are
+pruned; only the newest mac version is kept.
+
+A copy that is not signed with a Developer ID does not try to install updates. When
+a newer version is out, it says so once and **Download** opens the new disk image.
 
 ### Publishing
 

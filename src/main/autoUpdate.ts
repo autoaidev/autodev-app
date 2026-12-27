@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { runAfterFirstLoad } from './deferredStart'
 import { keepAppImageName, runningFromAppImage } from './appImage'
+import { macCanSelfUpdate, macDmgUrl } from './macUpdate'
 import { compareVersions, UpdateFlow, type Compare, type Notice, type UpdateMode, type UpdaterPort, type UpdateUi } from './updateFlow'
 
 // electron-updater is LAZY-required: its module graph (fs-extra, js-yaml, semver,
@@ -63,6 +64,9 @@ let _flow: UpdateFlow | null = null
  */
 function updateMode(mod: UpdaterModule): UpdateMode {
   if (process.platform === 'win32' && process.env['PORTABLE_EXECUTABLE_DIR']) return 'notify'
+  // Squirrel.Mac only applies an update to a Developer ID-signed app. An unsigned
+  // or ad-hoc build would fail every check, so offer the new disk image instead.
+  if (process.platform === 'darwin' && !macCanSelfUpdate(process.execPath)) return 'notify'
   const u = mod.autoUpdater as unknown
   if ([mod.DebUpdater, mod.RpmUpdater, mod.PacmanUpdater].some((C) => typeof C === 'function' && u instanceof C)) return 'restart-only'
   return 'auto'
@@ -100,6 +104,7 @@ function feedBaseUrl(): string | null {
 /** The portable exe of `version`, named as electron-builder.yml `portable.artifactName` builds it. */
 function portableUrl(version: string): string | null {
   const base = feedBaseUrl()
+  if (process.platform === 'darwin') return macDmgUrl(base, version, process.arch)
   return base ? `${base}/AutoDev-${encodeURIComponent(version)}-portable.exe` : null
 }
 
@@ -189,7 +194,9 @@ const electronUi: UpdateUi = {
       cancelId: url ? 1 : 0,
       signal,
       message: `AutoDev ${version} is available`,
-      detail: 'This is the portable version, which can’t update itself. Download the new portable version and use it in place of this file.'
+      detail: process.platform === 'darwin'
+        ? 'This Mac build isn’t signed with a Developer ID, so it can’t update itself. Download the new disk image and replace AutoDev in Applications.'
+        : 'This is the portable version, which can’t update itself. Download the new portable version and use it in place of this file.'
     }).then((r) => (url && r.response === 0 ? 'download' : 'later'))
   },
   openDownload: (version) => {
