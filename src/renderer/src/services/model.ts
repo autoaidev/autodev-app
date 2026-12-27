@@ -559,6 +559,8 @@ export function agentEqual(a: AgentState, b: AgentState): boolean {
     a.path === b.path &&
     a.name === b.name &&
     a.provider === b.provider &&
+    a.effectiveProvider === b.effectiveProvider &&
+    a.alwaysOpenSessions === b.alwaysOpenSessions &&
     a.model === b.model &&
     a.sessionName === b.sessionName &&
     a.wsUrl === b.wsUrl &&

@@ -310,5 +310,64 @@ test('readState: always-open off hides the fresh-backend item and a restart does
   assert.deepEqual(logs, [])
 })
 
+test('AgentManager.stop: a spared leader is not SIGKILLed with the loop\'s descendants', async () => {
+  const { AgentManager } = await importBundled('src/main/agentManager.ts')
+  const m = new AgentManager() as any
+  const dir = workspace('grok-acp')
+  const LEADER = 2_000_000_101, KEEPALIVE = 2_000_000_102, LEADER_CHILD = 2_000_000_103, TURN = 2_000_000_104
+  writeFileSync(join(dir, '.autodev', 'leader.json'), JSON.stringify({ pid: LEADER, keepalivePid: KEEPALIVE }))
+  const child = fakeChild()
+  m._paths = [dir]
+  m._procs.set(dir, child)
+  m.setExtraFolderUser(() => 'Ada still uses this folder')
+  const { reaped } = arm(m)
+  // The leader and keepalive are still ppid-descendants of the loop that spawned them.
+  m._descendantPids = (roots: number[]) => roots.includes(child.pid)
+    ? [LEADER, KEEPALIVE, LEADER_CHILD, TURN]
+    : roots.includes(LEADER) ? [LEADER_CHILD] : []
+  const killed: number[] = []
+  const realKill = process.kill
+  const realTimeout = globalThis.setTimeout
+  ;(process as any).kill = (pid: number) => { killed.push(pid); return true }
+  ;(globalThis as any).setTimeout = (fn: () => void) => { fn(); return { unref() {} } }
+  try { m.stop(dir) } finally {
+    ;(process as any).kill = realKill
+    ;(globalThis as any).setTimeout = realTimeout
+  }
+  assert.deepEqual(reaped, [])
+  assert.deepEqual(killed, [TURN], 'only the in-flight turn dies; the shared leader tree stays up')
+})
+
+test('AgentManager.stop: an unshared Stop still SIGKILLs the whole descendant tree', async () => {
+  const { AgentManager } = await importBundled('src/main/agentManager.ts')
+  const m = new AgentManager() as any
+  const dir = workspace('grok-acp')
+  writeFileSync(join(dir, '.autodev', 'leader.json'), JSON.stringify({ pid: 2_000_000_201 }))
+  const child = fakeChild()
+  m._paths = [dir]
+  m._procs.set(dir, child)
+  const { reaped } = arm(m)
+  m._descendantPids = (roots: number[]) => roots.includes(child.pid) ? [2_000_000_201, 2_000_000_202] : []
+  const killed: number[] = []
+  const realKill = process.kill
+  const realTimeout = globalThis.setTimeout
+  ;(process as any).kill = (pid: number) => { killed.push(pid); return true }
+  ;(globalThis as any).setTimeout = (fn: () => void) => { fn(); return { unref() {} } }
+  try { m.stop(dir) } finally {
+    ;(process as any).kill = realKill
+    ;(globalThis as any).setTimeout = realTimeout
+  }
+  assert.deepEqual(reaped, [dir])
+  assert.deepEqual(killed, [2_000_000_201, 2_000_000_202])
+})
+
+test('agentEqual sees a runner or always-open change, so the fresh-backend item follows Settings', async () => {
+  const model = await importBundled('src/renderer/src/services/model.ts')
+  const a = { path: '/w/x', name: 'x', running: true, activity: 'idle', tasks: { total: 0, remaining: 0, done: 0 }, effectiveProvider: 'grok-acp', alwaysOpenSessions: true }
+  assert.equal(model.agentEqual(a, { ...a }), true)
+  assert.equal(model.agentEqual(a, { ...a, alwaysOpenSessions: false }), false)
+  assert.equal(model.agentEqual(a, { ...a, effectiveProvider: 'claude' }), false)
+})
+
 import { installTempCleanup } from './tmp.mts'
 installTempCleanup()

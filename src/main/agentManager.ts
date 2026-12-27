@@ -2185,7 +2185,7 @@ export class AgentManager extends EventEmitter {
         // descendant, and leaving it to run to its own boundary is why Stop looked
         // like it "kept working for minutes". Capture descendants BEFORE signaling
         // (they reparent to init the instant the loop dies).
-        const dead = (!keepLeader && child.pid) ? this._descendantPids([child.pid]) : []
+        const dead = (!keepLeader && child.pid) ? this._withoutSparedLeader(path, plan.spareLeader, this._descendantPids([child.pid])) : []
         try { child.kill('SIGTERM') } catch { /* ignore */ }
         setTimeout(() => {
           try { child.kill('SIGKILL') } catch { /* ignore */ }
@@ -2229,7 +2229,7 @@ export class AgentManager extends EventEmitter {
       // Full teardown (user Stop) also reaps the loops' descendant tree so the
       // in-flight grok turn dies now instead of running to its boundary (minutes);
       // a keep-leader restart preserves the warm session (no descendant reap).
-      const dead = !keepLeader ? this._descendantPids(pids) : []
+      const dead = !keepLeader ? this._withoutSparedLeader(path, plan.spareLeader, this._descendantPids(pids)) : []
       for (const pid of pids) {
         this.emit('log', { path, line: `\n[stopping external loop pid=${pid}${keepLeader ? ' (keep-leader)' : ''}]\n` })
         try { process.kill(pid, 'SIGTERM') } catch { /* ignore */ }
@@ -2252,6 +2252,21 @@ export class AgentManager extends EventEmitter {
         for (const pid of [...pids, ...tree]) { try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ } }
       }, 4000).unref()
     }
+  }
+
+  /**
+   * Drop the folder's grok leader + keepalive trees (pids from leader.json) from
+   * a descendant reap. While the loop that spawned the leader is alive the leader
+   * is still its ppid-descendant, so a full-teardown tree kill would take down
+   * the leader a sharer is still using even though `_reapLeader` was skipped.
+   */
+  private _withoutSparedLeader(path: string, spare: boolean, pids: number[]): number[] {
+    if (!spare || pids.length === 0) return pids
+    const info = this._readJson(join(path, '.autodev', 'leader.json'))
+    const roots = [info?.pid, info?.keepalivePid].filter((p): p is number => Number.isInteger(p) && p > 1)
+    if (roots.length === 0) return pids
+    const keep = new Set([...roots, ...this._descendantPids(roots)])
+    return pids.filter((p) => !keep.has(p))
   }
 
   /** pid/ppid rows from /proc. Empty outside Linux (no /proc). */
