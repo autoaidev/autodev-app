@@ -766,7 +766,11 @@ export function useStartFlow(opts: StartFlowOptions) {
       if (res.relaunched || res.notice || isLaunchChanged(res)) setLaunchNote(LAUNCH_CHANGED_NOTE)
       if (!res.ok) {
         idem.current = nextIdempotencyKey(idem.current, true)
-        if (isLaunchChanged(res)) return
+        // The one automatic relaunch was refused too. Say so, so Retry is offered.
+        if (isLaunchChanged(res)) {
+          setFailed('The office did not start. Try again.')
+          return
+        }
         setFailed(res.message)
         setResend(res.resend)
         return
@@ -796,6 +800,7 @@ export function useStartFlow(opts: StartFlowOptions) {
       setSelectedRepo(null)
       setHostOn(false)
       setFailed('')
+      setLaunchNote('')
       live.current = {
         ...live.current,
         prompt: '',
