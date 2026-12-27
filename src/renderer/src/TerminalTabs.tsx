@@ -8,8 +8,9 @@ import { runModeLabel } from '@renderer/lib/providers'
 import { leaderFirst } from '@renderer/lib/leader'
 import { LeaderBadge } from '@renderer/ui/LeaderBadge'
 import type { DirectPtyLaunch } from '../../shared/ptyLaunch'
-import type { SessionEnd } from '../../shared/sessionEnd'
+import { paneEndKind, type SessionEnd } from '../../shared/sessionEnd'
 import { SessionEndBar } from './components/office/SessionEndBar'
+import { stopButtonState, tabShowsStop } from './components/office/agentControls'
 
 /**
  * One open pane in the office view. Three kinds:
@@ -75,6 +76,10 @@ interface TerminalTabsProps {
   /** Shown in place of a pane when no tab is active (`activeId` = ''): the selected
    *  character has none. Every terminal stays mounted behind it. */
   overlay?: React.ReactNode
+  /** Stop the agent behind this tab (the loop, or the Operate session). */
+  onStopAgent?: (t: OpenTerm) => void | Promise<unknown>
+  /** Agent ids whose stop is in flight. The tab button stays on "Stopping…". */
+  stoppingIds?: ReadonlySet<string>
 }
 
 // These panes render inside the redesign OfficeView, OUTSIDE the .legacy-app
@@ -179,8 +184,49 @@ function saveAutoScroll(on: boolean): void {
   try { localStorage.setItem(AUTOSCROLL_KEY, on ? '1' : '0') } catch { /* ignore */ }
 }
 
+/**
+ * Labeled Stop on a bottom-panel tab. The pending label is set in the click
+ * handler, and the real stop runs on the next turn, so "Stopping…" paints
+ * before a fast handler clears it. It stays until that call settles.
+ */
+function TabStopButton({ name, pending, onStop }: { name: string; pending: boolean; onStop: () => void | Promise<unknown> }): React.JSX.Element {
+  const [hold, setHold] = useState(false)
+  const stopping = pending || hold
+  const ui = stopButtonState({ pending: stopping })
+  return (
+    <button
+      type="button"
+      disabled={ui.disabled}
+      aria-busy={stopping || undefined}
+      aria-label={stopping ? `Stopping ${name}` : `Stop ${name}`}
+      title={stopping ? `Stopping ${name}` : `Stop ${name}`}
+      onClick={(e) => {
+        e.stopPropagation()
+        e.preventDefault()
+        if (stopping) return
+        setHold(true)
+        window.setTimeout(() => {
+          try {
+            const ret = onStop()
+            if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+              void (ret as Promise<unknown>).finally(() => setHold(false))
+              return
+            }
+          } catch { /* the hold drops below */ }
+          setHold(false)
+        }, 0)
+      }}
+      style={{
+        marginLeft: 2, padding: '1px 6px', lineHeight: 1.3, background: 'var(--bg3)',
+        border: '1px solid var(--border)', borderRadius: 4, color: 'var(--fg)',
+        cursor: stopping ? 'default' : 'pointer', fontSize: 11, fontWeight: 600
+      }}
+    >{ui.label}</button>
+  )
+}
+
 export default function TerminalTabs({
-  terms, activeId, endedIds, onlineAgentIds, leaderAgentIds, getLog, subscribeLog, onSelect, onClose, onExit, exitById, onGrokSignIn, onRestart, renderSession, sessionExists, noteFor, overlay
+  terms, activeId, endedIds, onlineAgentIds, leaderAgentIds, getLog, subscribeLog, onSelect, onClose, onExit, exitById, onGrokSignIn, onRestart, renderSession, sessionExists, noteFor, overlay, onStopAgent, stoppingIds
 }: TerminalTabsProps): JSX.Element {
   const active = terms.find((t) => t.id === activeId)
   const endedInfo = active ? exitById?.[active.id] : undefined
@@ -229,6 +275,13 @@ export default function TerminalTabs({
           const ended = t.kind === 'pty' && endedIds.has(t.id)
           const own = t.kind === 'session'
           const online = onlineAgentIds.has(t.agentId)
+          const failed = paneEndKind(exitById?.[t.id]?.reason) === 'error'
+          const showStop = tabShowsStop(t.kind, { ended, failed, online })
+          const shortName = t.name.split(' · ')[0]
+          // A pty with no dedicated stop still ends the session (the same as Close).
+          // A log tab's Close only hides the view, so the office passes onStopAgent
+          // to actually stop the loop.
+          const stopTab = onStopAgent ? () => onStopAgent(t) : () => onClose(t.id)
           const dot = ended ? '■' : online ? '●' : own ? '○' : '◐'
           const dotColor = ended ? 'var(--st-error-bright)' : online ? 'var(--st-running)' : own ? 'var(--muted)' : 'var(--st-needsyou)'
           return (
@@ -246,9 +299,12 @@ export default function TerminalTabs({
             >
               <span style={{ color: dotColor, fontSize: 10 }} title={own ? (online ? 'online' : 'not connected') : ended ? 'ended' : online ? 'online (MCP)' : 'connecting…'}>{dot}</span>
               {t.kind === 'log' && <span title="Tracked loop — read-only log" style={{ fontSize: 10 }}>▸</span>}
-              <span style={{ fontSize: 12, fontWeight: isActive ? 600 : 400 }}>{t.name.split(' · ')[0]}</span>
+              <span style={{ fontSize: 12, fontWeight: isActive ? 600 : 400 }}>{shortName}</span>
               {own && <span className="badge" style={{ padding: '0 7px', background: 'var(--accent-tint)', color: 'var(--accent-ink)' }} >{sessionExists?.(t) ? 'existing session' : 'read-only'}</span>}
               {leaderAgentIds?.has(t.agentId) && <LeaderBadge />}
+              {showStop && (
+                <TabStopButton name={shortName} pending={!!stoppingIds?.has(t.agentId)} onStop={stopTab} />
+              )}
               <button
                 title={own
                   ? 'Close this view (nothing is stopped)'

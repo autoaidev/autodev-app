@@ -6,6 +6,7 @@ import { isLeaderRow } from '@renderer/lib/leader'
 import { OfficeAgent, tickFor } from './officeTypes'
 import { providerLabel } from './CharacterCard'
 import { CharacterPrimaryAction, CharacterMoreMenu, SignInButton, type CharacterHandlers } from './CharacterActions'
+import { menuCloseToken } from './agentControls'
 import { characterStatus, sortAgentRows, nextSort, ariaSort, folderFull, folderLabel, showsSignIn, type AgentSort, type AgentSortKey } from './agentTableModel'
 import { characterFolders } from './characterFolderCache'
 import { AutomaticDelivery } from './AutomaticDelivery'
@@ -57,6 +58,14 @@ export interface AgentRowInfo {
   sessionOpen: boolean
   /** This app's terminal just ended. Null when a live pane is up or it exited clean. */
   sessionEnd?: SessionEnd | null
+  /** Local activity word (working, crashed, stalled, …). */
+  activity?: string
+  /** Pane or loop failed. Stop stays on the row. */
+  failed?: boolean
+  /** Loop is stalled / hung. Stop stays on the row. */
+  stuck?: boolean
+  /** A stop is in flight. The button reads "Stopping…" until it finishes. */
+  stopping?: boolean
 }
 
 export interface AgentTableProps {
@@ -350,6 +359,11 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
               cloud={!!a.cloud}
               sessionOpen={p.sessionOpen}
               onOpenSession={p.onOpenSession}
+              activity={p.activity}
+              failed={p.failed}
+              stuck={p.stuck}
+              statusText={a.status}
+              stopping={p.stopping}
             />
           </span>
           <CharacterMoreMenu
@@ -366,6 +380,7 @@ function AgentTableRowView(p: AgentTableRowProps): React.JSX.Element {
             onStartSeparate={p.onStartSeparate}
             onRename={p.onRename}
             onDelete={p.onDelete}
+            closeToken={menuCloseToken(p)}
           />
         </div>
       </td>

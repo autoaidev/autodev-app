@@ -3,6 +3,8 @@ import { Button, Icon, IconButton, MenuButton } from '@renderer/ui'
 import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
 import { useDiskUsage, DiskUsagePopover } from '@renderer/components/DiskUsageButton'
 import type { DiskUsageResult } from '@renderer/lib/workspace'
+import { dismissMenus } from '@renderer/lib/menuSession'
+import { agentNeedsStop, menuCloseToken, operateButtonState, stopButtonState } from './agentControls'
 import { characterMenu, type CharacterMenuActions } from './characterMenu'
 import { showsSignIn } from './agentTableModel'
 import { existingSessionLabel, type OwnSession } from './ownSession'
@@ -37,10 +39,20 @@ export interface CharacterPrimaryActionProps {
   elsewhere: boolean
   busy: boolean
   advanced: boolean
-  onOperate: () => void
-  onStop?: () => void
+  onOperate: () => void | Promise<unknown>
+  onStop?: () => void | Promise<unknown>
   onRestart?: () => void
   onWatch: () => void
+  /** Local activity (crashed / stalled / …) when the office view has it. */
+  activity?: string
+  /** Pane ended in an error, or the caller already decided this agent is failing. */
+  failed?: boolean
+  /** Caller already decided this agent is stuck (stalled / hung). */
+  stuck?: boolean
+  /** Office status line — failing/stuck words count when no activity is passed. */
+  statusText?: string
+  /** A stop is in flight in the parent (kept until the agent has stopped). */
+  stopping?: boolean
   /** The user's own session of this character / in its folder, if any. */
   ownSession?: OwnSession
   /** Its tab is open already. */
@@ -59,6 +71,38 @@ const stopThen = (fn?: () => void) => (e: React.MouseEvent): void => {
   fn?.()
 }
 
+type MaybeAsync = () => void | Promise<unknown>
+
+/**
+ * Paint the pending label on this frame, then run the action. The hold stays
+ * up until the returned promise settles, so Operate reads "Connecting…" and
+ * Stop reads "Stopping…" for the whole call — not only after a later poll
+ * re-renders the card. A synchronous handler still gets one paint of the
+ * pending label (the call is deferred to the next turn).
+ */
+function armPending(setHold: (v: boolean) => void, fn: MaybeAsync | undefined, before?: () => void): (e: React.MouseEvent) => void {
+  return (e) => {
+    e.stopPropagation()
+    e.preventDefault()
+    if (!fn) return
+    before?.()
+    setHold(true)
+    const run = (): void => {
+      try {
+        const ret = fn()
+        if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+          void (ret as Promise<unknown>).finally(() => setHold(false))
+          return
+        }
+      } catch { /* the hold drops below */ }
+      setHold(false)
+    }
+    // Defer past this frame so the pending label paints before a sync handler
+    // clears it, and before a heavy parent re-render gets around to `busy`.
+    window.setTimeout(run, 0)
+  }
+}
+
 export function CharacterPrimaryAction({
   name,
   connected,
@@ -74,8 +118,45 @@ export function CharacterPrimaryAction({
   sessionOpen = false,
   onOpenSession,
   cloud = false,
-  compact = false
+  compact = false,
+  activity,
+  failed = false,
+  stuck = false,
+  statusText,
+  stopping = false
 }: CharacterPrimaryActionProps): React.JSX.Element | null {
+  // Local holds paint on the click, before OfficeView's busy/stopping flags
+  // survive the memoised card. Hooks stay above every return (rules of hooks).
+  const [connectHold, setConnectHold] = useState(false)
+  const [stopHold, setStopHold] = useState(false)
+  const connecting = busy || connectHold
+  const stoppingNow = stopping || stopHold
+  const showStop = agentNeedsStop({
+    running, starting: connecting, stopping: stoppingNow, activity,
+    failed: failed || stuck, status: stuck ? 'stalled' : statusText,
+    elsewhere, cloud
+  })
+  const onOperateClick = armPending(setConnectHold, onOperate)
+  const onStopClick = armPending(setStopHold, onStop, dismissMenus)
+  const operate = operateButtonState({ connected, pending: connecting })
+  const stopUi = stopButtonState({ pending: stoppingNow })
+  // `stopping` / the local hold keep the button up until the call ends. The
+  // parent leaves `stopping` set until the agent has actually left this phase.
+  const stopButton = showStop ? (
+    <Button
+      variant="secondary"
+      size="sm"
+      onClick={onStopClick}
+      disabled={stopUi.disabled || !onStop}
+      aria-busy={stoppingNow || undefined}
+      aria-label={stoppingNow ? `Stopping ${name}` : `Stop ${name}`}
+      title={stoppingNow ? `Stopping ${name}` : `Stop ${name}`}
+      className="ad-cta"
+    >
+      <Icon name="stop" size={10} /> {stopUi.label}
+    </Button>
+  ) : null
+
   if (cloud && !running) {
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -104,19 +185,23 @@ export function CharacterPrimaryAction({
             <Icon name="eye" size={11} /> Watch
           </Button>
         )}
+        {stopButton}
       </span>
     )
   }
   if (running) {
     return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+      {stopButton}
       <AgentLifecycleControls
         running
         name={name}
         size={ACTION_ICON_SIZE}
         iconSize={ACTION_GLYPH_SIZE - 1}
-        busy={busy}
+        busy={busy || stoppingNow}
         hideStart
-        onStop={() => onStop?.()}
+        hideStop
+        onStop={() => { void onStop?.() }}
         onRestart={() => onRestart?.()}
         style={{ flexWrap: 'nowrap', gap: 6 }}
         after={
@@ -147,11 +232,13 @@ export function CharacterPrimaryAction({
           ))
         }
       />
+      </span>
     )
   }
   const existing = existingSessionLabel(ownSession, sessionOpen)
   if (existing) {
     return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
       <Button
         variant="secondary"
         size="sm"
@@ -164,6 +251,8 @@ export function CharacterPrimaryAction({
         <Icon name="eye" size={11} />
         <span>{existing}</span>
       </Button>
+      {stopButton}
+      </span>
     )
   }
   if (elsewhere) {
@@ -194,26 +283,31 @@ export function CharacterPrimaryAction({
         >
           <Icon name="eye" size={11} /> Watch
         </Button>
+        {stopButton}
       </span>
     )
   }
   // Basic hides Operate for an already-online character (operating a live terminal
-  // is an Advanced action); an offline character always gets Connect.
-  if (!advanced && connected) return null
-  const label = connected ? 'Operate' : 'Connect'
+  // is an Advanced action); an offline character always gets Connect. A failing
+  // or stuck agent still gets Stop — that control is never hidden.
+  if (!advanced && connected) return stopButton
   return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
     <Button
       variant="secondary"
       size="sm"
-      onClick={stopThen(onOperate)}
-      disabled={busy}
-      aria-label={`${label} ${name}`}
+      onClick={onOperateClick}
+      disabled={operate.disabled || stoppingNow}
+      aria-busy={connecting || undefined}
+      aria-label={`${operate.label} ${name}`}
       title={connected ? `Open a live console for ${name}` : `Start ${name} on this computer`}
       className="ad-cta ad-cta-primary"
       style={{ color: 'var(--accent)', paddingLeft: 10, paddingRight: 10 }}
     >
-      <Icon name="play" size={10} /> {busy ? 'Connecting…' : label}
+      <Icon name="play" size={10} /> {operate.label}
     </Button>
+    {stopButton}
+    </span>
   )
 }
 
@@ -223,15 +317,17 @@ export interface CharacterMoreMenuProps extends Omit<CharacterMenuActions, 'onFo
   onDiskUsage?: (opts?: { refresh?: boolean }) => Promise<DiskUsageResult | { error: string }>
   /** Resolve that folder's path so a running measurement can be stopped. */
   onResolveDir?: () => Promise<string | null>
+  /** Changes when the card's actions change (running, stopping). Closes the menu. */
+  closeToken?: string | number
 }
 
 /** Everything one character can do — OfficeView builds it once per character and
  *  hands the same object to the card and the table row. */
 export interface CharacterHandlers extends Omit<CharacterMoreMenuProps, 'agent' | 'pinned'> {
-  onOperate: () => void
+  onOperate: () => void | Promise<unknown>
   /** Show the user's existing session. */
   onOpenSession?: () => void
-  onStop?: () => void
+  onStop?: () => void | Promise<unknown>
   onRestart?: () => void
   /** Provider-aware re-auth (grok → the sign-in modal). */
   onSignIn?: () => void
@@ -266,7 +362,7 @@ function FolderSizePopover({
   return <DiskUsagePopover du={disk} anchorRef={anchorRef} title={`${name} — folder size`} onClose={onClose} />
 }
 
-export function CharacterMoreMenu({ agent, onDiskUsage, onResolveDir, ...actions }: CharacterMoreMenuProps): React.JSX.Element | null {
+export function CharacterMoreMenu({ agent, onDiskUsage, onResolveDir, closeToken, ...actions }: CharacterMoreMenuProps): React.JSX.Element | null {
   const anchorRef = useRef<HTMLElement | null>(null)
   // Bumped per "Folder size" pick so choosing it again re-measures (fresh mount).
   const [diskRun, setDiskRun] = useState(0)
@@ -289,6 +385,7 @@ export function CharacterMoreMenu({ agent, onDiskUsage, onResolveDir, ...actions
         className="ad-iconbtn"
         quiet
         minWidth={200}
+        closeToken={closeToken}
       />
       {diskRun > 0 && onDiskUsage && (
         <FolderSizePopover
@@ -337,6 +434,11 @@ export interface CharacterActionState {
   authProvider?: string
   /** Set when this app's terminal just ended. The chat header uses the same buttons as the card. */
   sessionEnd?: SessionEnd | null
+  /** Local activity word (crashed, stalled, …). */
+  activity?: string
+  failed?: boolean
+  stuck?: boolean
+  stopping?: boolean
 }
 
 /**
@@ -390,6 +492,11 @@ export function CharacterActionBar({
         cloud={!!agent.cloud}
         sessionOpen={state.sessionOpen}
         onOpenSession={handlers.onOpenSession}
+        activity={state.activity}
+        failed={state.failed}
+        stuck={state.stuck}
+        statusText={agent.status}
+        stopping={state.stopping}
         compact
       />
       {handlers.onTogglePin && (
@@ -417,6 +524,7 @@ export function CharacterActionBar({
         onStartSeparate={handlers.onStartSeparate}
         onRename={handlers.onRename}
         onDelete={handlers.onDelete}
+        closeToken={menuCloseToken(state)}
       />
     </div>
   )

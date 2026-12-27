@@ -1,8 +1,23 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu'
 import { IconButton, type IconButtonProps } from './IconButton'
-import { placeMenu, anchorOutOfView, anchorMoved, type AnchorRect } from '../lib/menuPlacement'
+import { placeMenu, anchorMoved, type AnchorRect } from '../lib/menuPlacement'
+import { isShown, LAYER_CHANGE_EVENT } from '../lib/visibility'
+import {
+  armMenu,
+  closeMenuFor,
+  dismissMenus,
+  menuAction,
+  menuBlur,
+  menuEscape,
+  menuIsOpen,
+  menuState,
+  openingClick,
+  subscribeMenu,
+  outsideMenu,
+  toggleMenu
+} from '../lib/menuSession'
 
 /**
  * FloatingMenu — a ContextMenu portalled to <body> and placed with fixed
@@ -11,17 +26,24 @@ import { placeMenu, anchorOutOfView, anchorMoved, type AnchorRect } from '../lib
  * the window, shifts left near the right edge, and scrolls when neither side has
  * room (lib/menuPlacement).
  *
- * It follows its trigger: a scroll, a window resize, the trigger resizing
- * (ResizeObserver) or a layout shift (a light 250ms check while open) re-places it.
- * It closes on an outside click, Escape, Tab, the window losing focus, or the
- * trigger scrolling out of sight. Escape / Tab / choosing an item put focus back on
- * the trigger; the first item is focused on open and the arrow keys move between
- * items.
+ * It follows its trigger on a frame loop, so a card that moves on the same turn
+ * the menu opens does not leave the menu at the old spot (or at -9999) until a
+ * later poll. It closes when the trigger unmounts, is replaced, or is no longer
+ * shown (the card re-rendered away, or the view was hidden).
+ *
+ * Outside clicks are ignored until the opening gesture has finished
+ * (`menuSession` arms on the next turn). That is what stopped the first click
+ * from opening and immediately closing: a document mousedown listener, added
+ * while React flushed the open, was seeing the rest of the same click. A window
+ * `blur` fired by focusing the first item (or by the window taking focus after
+ * a modal) is ignored while focus is still inside the document.
  *
  * Clicks, key presses and mouse-downs inside are stopped so they never reach the
  * row / card the trigger lives in (React bubbles events through portals).
  */
 export interface FloatingMenuProps {
+  /** Stable id of this menu in the one-open-menu session. */
+  menuId: string
   /** The element the menu is placed against (usually the trigger button). */
   anchorRef: React.RefObject<HTMLElement | null>
   items: ContextMenuEntry[]
@@ -37,19 +59,21 @@ export interface FloatingMenuProps {
 
 const stop = (e: React.SyntheticEvent): void => e.stopPropagation()
 
-export function FloatingMenu({ anchorRef, items, header, onClose, align = 'end', minWidth = 200, label }: FloatingMenuProps): React.JSX.Element {
+export function FloatingMenu({ menuId, anchorRef, items, header, onClose, align = 'end', minWidth = 200, label }: FloatingMenuProps): React.JSX.Element {
   const menuRef = useRef<HTMLDivElement | null>(null)
-  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null)
+  const [pos, setPos] = React.useState<{ top: number; left: number; maxHeight: number } | null>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+  // The opening click can land on an item once the menu is under the cursor.
+  // Ignore item activation until that gesture's click has been dispatched.
+  const armedRef = useRef(false)
 
-  // Measure, then place. Runs after every render (a header / item change that alters
-  // the height re-flips) and whenever the trigger moves; only a real move sets state.
   const lastAnchor = useRef<AnchorRect | null>(null)
+  const anchorNode = useRef<HTMLElement | null>(null)
   const place = useCallback((): void => {
     const a = anchorRef.current?.getBoundingClientRect()
     const el = menuRef.current
-    if (!a || !el) return
+    if (!a || !el || (a.width === 0 && a.height === 0)) return
     lastAnchor.current = { top: a.top, left: a.left, right: a.right, bottom: a.bottom }
     const p = placeMenu({
       anchor: a,
@@ -63,80 +87,100 @@ export function FloatingMenu({ anchorRef, items, header, onClose, align = 'end',
   }, [anchorRef, align])
   useLayoutEffect(() => { place() })
 
-  // Follow the trigger. Coalesced to one check per frame; closes if the trigger is
-  // gone, off-screen, or scrolled out of its own scroll box (hit-test at its centre).
+  // Follow the trigger every frame while open. Close when the card re-renders
+  // the button away (a different node), unmounts it, or hides it with the view.
   useEffect(() => {
     let raf = 0
-    const check = (afterScroll: boolean): void => {
+    let frames = 0
+    const tick = (): void => {
+      raf = requestAnimationFrame(tick)
+      frames += 1
       const anchor = anchorRef.current
       if (!anchor || !anchor.isConnected) { closeRef.current(false); return }
+      if (!anchorNode.current) anchorNode.current = anchor
+      else if (anchor !== anchorNode.current) { closeRef.current(false); return }
+      // The first frames can report "not shown" before layout. After that, a
+      // hidden view (route change, display:none card) dismisses the menu.
+      if (frames > 2 && !isShown(anchor)) { closeRef.current(false); return }
       const r = anchor.getBoundingClientRect()
-      if ((r.width === 0 && r.height === 0) || anchorOutOfView(r, window.innerWidth, window.innerHeight)) { closeRef.current(false); return }
-      if (afterScroll) {
-        const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-        if (hit && !anchor.contains(hit) && !menuRef.current?.contains(hit)) { closeRef.current(false); return }
-      }
       if (anchorMoved(lastAnchor.current, r)) place()
     }
-    let scrolled = false
-    const schedule = (afterScroll = false): void => {
-      scrolled = scrolled || afterScroll
-      if (raf) return
-      raf = requestAnimationFrame(() => { raf = 0; const s = scrolled; scrolled = false; check(s) })
-    }
-    const onScroll = (e: Event): void => {
-      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return
-      schedule(true)
-    }
-    const onResize = (): void => schedule()
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
-    if (anchorRef.current) ro?.observe(anchorRef.current)
-    const tick = setInterval(() => schedule(), 250)
-    window.addEventListener('scroll', onScroll, true)
+    raf = requestAnimationFrame(tick)
+    const onResize = (): void => place()
     window.addEventListener('resize', onResize)
     return () => {
-      if (raf) cancelAnimationFrame(raf)
-      clearInterval(tick)
-      ro?.disconnect()
-      window.removeEventListener('scroll', onScroll, true)
+      cancelAnimationFrame(raf)
       window.removeEventListener('resize', onResize)
     }
   }, [anchorRef, place])
 
-  // Focus the first item once placed (not before: focusing an off-screen element
-  // would scroll the page).
+  // Arm outside-dismiss and move focus only after the opening click is over,
+  // so that click cannot activate an item or count as an outside click.
   const placed = !!pos
   useEffect(() => {
-    if (!placed) return
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
-  }, [placed])
+    const t = window.setTimeout(() => {
+      armedRef.current = true
+      armMenu(menuId)
+      if (placed) menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
+    }, 0)
+    return () => window.clearTimeout(t)
+  }, [menuId, placed])
 
   useEffect(() => {
     const onDown = (e: MouseEvent): void => {
-      const t = e.target as Node
-      if (menuRef.current?.contains(t) || anchorRef.current?.contains(t)) return
-      closeRef.current(false)
+      const t = e.target as Node | null
+      if (t && (menuRef.current?.contains(t) || anchorRef.current?.contains(t))) return
+      outsideMenu(e.timeStamp)
     }
     const onKey = (e: KeyboardEvent): void => {
+      if (menuState().openId !== menuId) return
       if (e.key === 'Escape' || e.key === 'Tab') {
         e.preventDefault()
         e.stopPropagation()
         closeRef.current(true)
       }
     }
-    const onBlur = (): void => closeRef.current(false)
+    // A real window blur leaves document.hasFocus() false on the next turn. The
+    // blur fired by focusing a menu item (or by the window taking focus after a
+    // modal) still has focus inside the document — that one must not close us.
+    const openedAt = Date.now()
+    const onBlur = (): void => {
+      window.setTimeout(() => {
+        if (Date.now() - openedAt < 400) return
+        if (typeof document !== 'undefined' && document.hasFocus()) return
+        menuBlur()
+      }, 0)
+    }
+    const onRoute = (): void => { dismissMenus() }
     document.addEventListener('mousedown', onDown, true)
+    document.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('blur', onBlur)
+    window.addEventListener(LAYER_CHANGE_EVENT, onRoute)
     return () => {
       document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener(LAYER_CHANGE_EVENT, onRoute)
     }
-  }, [anchorRef])
+  }, [anchorRef, menuId])
 
   return createPortal(
-    <div ref={menuRef} onClick={stop} onMouseDown={stop} onKeyDown={stop} onDoubleClick={stop} style={{ position: 'fixed', zIndex: 1500, top: pos?.top ?? -9999, left: pos?.left ?? -9999, visibility: pos ? 'visible' : 'hidden' }}>
+    <div
+      ref={menuRef}
+      onClick={stop}
+      onMouseDown={stop}
+      onPointerDown={stop}
+      onKeyDown={stop}
+      onDoubleClick={stop}
+      onClickCapture={(e) => {
+        if (armedRef.current) return
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      style={{ position: 'fixed', zIndex: 1600, top: pos?.top ?? -9999, left: pos?.left ?? -9999, visibility: pos ? 'visible' : 'hidden' }}
+    >
       <ContextMenu
         items={items}
         header={header}
@@ -153,9 +197,13 @@ export function FloatingMenu({ anchorRef, items, header, onClose, align = 'end',
 
 /**
  * MenuButton — an IconButton (⋯ by default) that opens a FloatingMenu. Owns the
- * open state, `aria-haspopup` / `aria-expanded`, ArrowDown-to-open and focus
- * return. `anchorRef` (optional) receives the trigger element, e.g. to anchor a
- * follow-up popover opened from one of the items.
+ * open state via the shared menu session (only one menu open), `aria-haspopup` /
+ * `aria-expanded`, ArrowDown-to-open and focus return. Opens on pointerdown so
+ * the first click registers even when a following click is swallowed, and ignores
+ * the click of that same gesture so it cannot immediately toggle shut.
+ *
+ * `closeToken` changes when the card's lifecycle changes (running, stopping).
+ * The menu closes — a Stop that re-renders the card must not leave it on screen.
  */
 export interface MenuButtonProps extends Omit<IconButtonProps, 'onClick' | 'active'> {
   items: ContextMenuEntry[] | (() => ContextMenuEntry[])
@@ -165,20 +213,37 @@ export interface MenuButtonProps extends Omit<IconButtonProps, 'onClick' | 'acti
   anchorRef?: React.MutableRefObject<HTMLElement | null>
   /** Borderless at rest (matches neighbouring ghost icons); filled while open. */
   quiet?: boolean
+  /** When this changes, an open menu closes (the card re-rendered its actions). */
+  closeToken?: string | number
 }
 
-export function MenuButton({ items, header, align, minWidth, anchorRef, quiet = false, label, icon = 'more', onKeyDown, style, ...rest }: MenuButtonProps): React.JSX.Element {
-  const [open, setOpen] = useState(false)
+export function MenuButton({ items, header, align, minWidth, anchorRef, quiet = false, label, icon = 'more', onKeyDown, style, closeToken, ...rest }: MenuButtonProps): React.JSX.Element {
+  const menuId = useId()
+  const open = useSyncExternalStore(subscribeMenu, () => menuIsOpen(menuId), () => false)
   const btnRef = useRef<HTMLButtonElement | null>(null)
   const setRef = useCallback((el: HTMLButtonElement | null) => {
     btnRef.current = el
     if (anchorRef) anchorRef.current = el
   }, [anchorRef])
+  const gestureRef = useRef(0)
   const close = useCallback((restoreFocus: boolean) => {
-    setOpen(false)
+    if (menuIsOpen(menuId)) menuAction()
     if (restoreFocus) btnRef.current?.focus({ preventScroll: true })
-  }, [])
+  }, [menuId])
+  // Card unmount — drop a menu that was anchored to this button.
+  useEffect(() => () => { if (menuIsOpen(menuId)) closeMenuFor(menuId, 'unmount') }, [menuId])
+  // Card re-rendered its actions (Stop, connect, failure). Close the leftover.
+  const tokenRef = useRef(closeToken)
+  useEffect(() => {
+    if (Object.is(tokenRef.current, closeToken)) return
+    tokenRef.current = closeToken
+    if (menuIsOpen(menuId)) closeMenuFor(menuId, 'anchor')
+  }, [closeToken, menuId])
   const list = open ? (typeof items === 'function' ? items() : items) : []
+  const toggle = (gesture: number): void => {
+    gestureRef.current = gesture
+    toggleMenu(menuId, gesture)
+  }
   return (
     <>
       <IconButton
@@ -186,26 +251,42 @@ export function MenuButton({ items, header, align, minWidth, anchorRef, quiet = 
         label={label}
         icon={icon}
         active={open}
+        {...rest}
         aria-pressed={undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         style={quiet && !open ? { background: 'transparent', borderColor: 'transparent', ...style } : style}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return
+          e.stopPropagation()
+          gestureRef.current = e.timeStamp
+          toggle(e.timeStamp)
+        }}
         onClick={(e) => {
           e.stopPropagation()
-          setOpen((o) => !o)
+          e.preventDefault()
+          // The pointerdown of this click already toggled. A second toggle here
+          // is what made the menu flash open and shut on one click.
+          if (openingClick(gestureRef.current, e.timeStamp)) return
+          toggle(e.timeStamp)
         }}
         onKeyDown={(e) => {
           onKeyDown?.(e)
           if (e.key === 'ArrowDown' && !open) {
             e.preventDefault()
             e.stopPropagation()
-            setOpen(true)
+            toggle(e.timeStamp)
+          }
+          if (e.key === 'Escape' && open) {
+            e.preventDefault()
+            e.stopPropagation()
+            menuEscape()
+            btnRef.current?.focus({ preventScroll: true })
           }
         }}
-        {...rest}
       />
       {open && list.length > 0 && (
-        <FloatingMenu anchorRef={btnRef} items={list} header={header} align={align} minWidth={minWidth} label={label} onClose={close} />
+        <FloatingMenu menuId={menuId} anchorRef={btnRef} items={list} header={header} align={align} minWidth={minWidth} label={label} onClose={close} />
       )}
     </>
   )
