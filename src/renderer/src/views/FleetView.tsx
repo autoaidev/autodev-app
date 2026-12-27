@@ -516,7 +516,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
           style={{
             position: 'fixed',
             left: Math.min(menu.x, window.innerWidth - 240),
-            top: Math.min(menu.y, window.innerHeight - 220)
+            top: Math.min(menu.y, window.innerHeight - 250)
           }}
           items={[
               {
@@ -536,6 +536,18 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
                   setMenu(null)
                 }
               },
+              // A grok agent keeps its warm backend across Restart. This one
+              // always starts a new backend, for when that one is stuck.
+              ...(/grok/i.test(menuAgent.provider || '')
+                ? [{
+                    label: 'Restart with fresh backend',
+                    icon: 'restart' as const,
+                    onClick: () => {
+                      void actions.restart(menuAgent.path, { freshBackend: true })
+                      setMenu(null)
+                    }
+                  }]
+                : []),
               {
                 label: 'Stop loop',
                 icon: 'stop',

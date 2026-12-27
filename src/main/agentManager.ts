@@ -15,7 +15,7 @@ import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
 import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
 import { parseBootTime, parseProcStat } from './runningAgents'
-import { classifyHookActivity, liveLoopActivity, unseenLoopActivity, STALE_MS, ORPHAN_PAUSE_MAX_AGE_MS, type Activity } from './hookActivity'
+import { classifyHookActivity, lastTurnFailed, liveLoopActivity, unseenLoopActivity, STALE_MS, ORPHAN_PAUSE_MAX_AGE_MS, type Activity } from './hookActivity'
 import { providerWaitFromHooks, waitDetail, type ProviderWait } from '../shared/providerOutage'
 import { latestOutputSnapshot } from './tailRead'
 import { TodoCountsCache, type TodoCounts } from './todoCounts'
@@ -1430,20 +1430,7 @@ export class AgentManager extends EventEmitter {
       // of life — classifyHookActivity uses it to decay a quiet 'working' to idle
       // (turn ended) or, after minutes, to 'stalled' (a hang).
       const st = statSync(file)
-      // hooks-events.jsonl is append-only and grows for the life of an autonomous
-      // run; readState() reads it for every agent on the 5s poll + each watch
-      // tick. Read only the last ~64KB (the newest IDLE/WORKING event is always
-      // near the end) so the cost is constant regardless of file size.
-      const TAIL = 64 * 1024
-      const size = st.size
-      let text: string
-      if (size > TAIL) {
-        const fd = openSync(file, 'r')
-        try { const buf = Buffer.alloc(TAIL); readSync(fd, buf, 0, TAIL, size - TAIL); text = buf.toString('utf8') } finally { closeSync(fd) }
-        const nl = text.indexOf('\n'); if (nl >= 0) text = text.slice(nl + 1) // drop the partial first line
-      } else {
-        text = readFileSync(file, 'utf8')
-      }
+      const text = this._readHooksTail(file, st.size)
       const now = Date.now()
       const since = this._loopStartedAt(path)
       const wait = providerWaitFromHooks(text, now, since)
@@ -1456,6 +1443,39 @@ export class AgentManager extends EventEmitter {
       const pauseMax = since === undefined && !runsHere ? ORPHAN_PAUSE_MAX_AGE_MS : undefined
       return classifyHookActivity(text, now, st.mtimeMs, since, pauseMax)
     } catch { return null }
+  }
+
+  /**
+   * The last ~64KB of a hooks-events.jsonl, starting on a whole line.
+   * hooks-events.jsonl is append-only and grows for the life of an autonomous
+   * run; readState() reads it for every agent on the 5s poll + each watch tick.
+   * Reading only the tail (the newest events are always near the end) keeps the
+   * cost constant regardless of file size.
+   */
+  private _readHooksTail(file: string, size: number): string {
+    const TAIL = 64 * 1024
+    if (size <= TAIL) return readFileSync(file, 'utf8')
+    let text: string
+    const fd = openSync(file, 'r')
+    try { const buf = Buffer.alloc(TAIL); readSync(fd, buf, 0, TAIL, size - TAIL); text = buf.toString('utf8') } finally { closeSync(fd) }
+    const nl = text.indexOf('\n'); if (nl >= 0) text = text.slice(nl + 1) // drop the partial first line
+    return text
+  }
+
+  /**
+   * Should a Restart of `path` give it a fresh backend? True for a grok
+   * workspace whose newest finished turn failed (see lastTurnFailed). Restart
+   * normally keeps the warm grok leader so the new loop reattaches fast; when
+   * that leader is the thing that is broken, every turn fails at once and
+   * keeping it means Restart changes nothing.
+   */
+  needsFreshBackend(path: string): boolean {
+    try {
+      if (!this._isGrokWorkspace(path)) return false
+      const file = join(path, '.autodev', 'hooks-events.jsonl')
+      if (!existsSync(file)) return false
+      return lastTurnFailed(this._readHooksTail(file, statSync(file).size))
+    } catch { return false }
   }
 
   /** When the loop running in `path` started, as far as we know. */

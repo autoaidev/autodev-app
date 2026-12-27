@@ -193,3 +193,33 @@ export function unseenLoopActivity(localHook: Activity | null, officeSignIn: boo
 export function liveLoopActivity(hook: Activity | null): Activity {
   return hook ?? 'idle'
 }
+
+/**
+ * Did the newest finished turn in the hooks tail end in a FAILURE (StopFailure /
+ * stop_failure) rather than a clean Stop / SessionEnd? This is Restart's "the
+ * backend is stuck" signal: a grok agent whose warm leader/keepalive went bad
+ * fails every turn at once, and a Restart that keeps that leader just reattaches
+ * to the same broken backend. When this is true, Restart reaps the leader too.
+ *
+ * Scans newest-first and returns on the first turn boundary. Working hooks,
+ * heartbeats and polls are skipped (a failing turn still writes them). A sign-in
+ * pause or rate limit is a different problem with its own fix, so it reads as
+ * "not a failure" — a fresh backend would not help there.
+ */
+export function lastTurnFailed(tailText: string): boolean {
+  const lines = tailText.trim().split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i]
+    if (!raw) continue
+    let ev: any
+    try { ev = JSON.parse(raw) } catch { continue }
+    const name = ev.hook_event_name || ev.hook || ev.payload?.type || ev.type
+    const et = ev.event_type || ev.event
+    if (FAILURE_EVENTS.has(name) || et === 'stop_failure') return true
+    if (CLEAN_IDLE_EVENTS.has(name) || CLEAN_IDLE_ETYPES.has(et)) return false
+    if (name === 'reauth_required' || et === 'reauth_required') return false
+    if (name === 'login_restored' || et === 'login_restored') return false
+    if (name === 'rate_limit' || et === 'rate_limit' || name === 'rate_limited' || et === 'rate_limited') return false
+  }
+  return false
+}
