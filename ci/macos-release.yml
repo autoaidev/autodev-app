@@ -1,0 +1,150 @@
+# macOS release of the desktop app (arm64 + x64).
+#
+# This file does not run until a maintainer moves it to
+# .github/workflows/macos-release.yml. GitHub rejects a pull request that adds
+# or edits files under .github/workflows/ when the token lacks the workflow scope.
+#
+# macos-13 (the last Intel-hosted image) was removed, so both architectures are
+# built on macos-latest — the same `electron-builder --mac --x64 --arm64` the
+# local `dist:mac` script uses, plus dmg. One job writes a single latest-mac.yml
+# that lists both zips.
+name: macOS release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release tag to attach artifacts to (for example v0.3.177). Leave empty to only upload workflow artifacts."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: dmg + zip (arm64, x64)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Require the tag to match package.json
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          if [[ -z "${RELEASE_TAG}" ]]; then
+            echo "workflow_dispatch without a release tag — building v${version} and uploading workflow artifacts only"
+            exit 0
+          fi
+          if [[ "${RELEASE_TAG}" != "v${version}" ]]; then
+            echo "release tag ${RELEASE_TAG} does not match package.json version ${version}" >&2
+            exit 1
+          fi
+          echo "building v${version} for ${RELEASE_TAG}"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Bundle the pinned autodev-cli
+        run: |
+          set -euo pipefail
+          npm run bundle:cli
+          echo "bundled autodev-cli@$(node -p "require('./vendor/autodev-cli/package.json').version")"
+
+      - name: Build the app
+        run: npm run build
+
+      - name: Package dmg, zip, and latest-mac.yml
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # Assignment, not eval of a substitution: a failing node script must
+          # stop this step. eval "$(false)" does not, under set -e.
+          sign_env="$(node scripts/mac-signing-env.mjs --shell)"
+          eval "$sign_env"
+          bash scripts/build-mac.sh
+          {
+            echo "## macOS signing"
+            if [[ "${MAC_SIGN_STATUS}" == "signed" ]]; then
+              echo "This build is **signed** with the Developer ID certificate from \`CSC_LINK\`."
+              if [[ "${MAC_NOTARIZE_STATUS}" == "notarized" ]]; then
+                echo "Notarization credentials are set. electron-builder submits the app to Apple."
+                echo "A signed and notarized build is what macOS auto-update (Squirrel.Mac) can install."
+              else
+                echo "Notarization secrets are not set, so this build is signed but not notarized."
+                echo "Gatekeeper can still block it. Add \`APPLE_ID\`, \`APPLE_APP_SPECIFIC_PASSWORD\`, and \`APPLE_TEAM_ID\` to notarize."
+              fi
+            else
+              echo "This build is **unsigned**."
+              echo "\`CSC_LINK\` and \`CSC_KEY_PASSWORD\` are not set, so the build exported \`CSC_IDENTITY_AUTO_DISCOVERY=false\` and skipped signing."
+              echo "macOS auto-update (Squirrel.Mac) only works for signed apps. Install the \`.dmg\` or \`.zip\` manually."
+              echo "An Apple Developer ID Application certificate is required before auto-update can work."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect release files
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          shopt -s nullglob
+          for pattern in 'dist/*-arm64-mac.dmg' 'dist/*-x64-mac.dmg' 'dist/*-arm64-mac.zip' 'dist/*-x64-mac.zip'; do
+            matches=($pattern)
+            if [[ ${#matches[@]} -eq 0 ]]; then
+              echo "missing ${pattern}" >&2
+              ls -la dist >&2 || true
+              exit 1
+            fi
+          done
+          test -f dist/latest-mac.yml
+          files=(dist/*-arm64-mac.dmg dist/*-x64-mac.dmg dist/*-arm64-mac.zip dist/*-x64-mac.zip dist/*-mac.zip.blockmap dist/latest-mac.yml)
+          cp "${files[@]}" release/
+          ls -lh release >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+
+      - name: Attach to the GitHub release
+        if: github.event_name == 'push' || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release/*)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "nothing to attach" >&2
+            exit 1
+          fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "macOS arm64 and x64 builds (.dmg, .zip) and latest-mac.yml. Unsigned builds must be installed manually; auto-update needs an Apple Developer ID certificate and notarization. See the job summary for whether this build was signed."
+          fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber

@@ -169,8 +169,9 @@ function distributeMirror(files, pw) {
 
   // Prune the mirror to newest-N AutoDev-<ver>-* versions. Never touches *.vsix
   // or the AutoAIDev-desktop-latest.* aliases (they don't match AutoDev-<ver>-),
-  // and explicitly keeps any *-mac.zip so the mac feed can't 404.
-  say(`• pruning MIRROR (keep newest ${KEEP_RELEASES}, mac zips preserved)`);
+  // and explicitly keeps any *-mac.zip / *-mac.dmg so the mac feed and the
+  // manual disk image can't be pruned out from under an older mac release.
+  say(`• pruning MIRROR (keep newest ${KEEP_RELEASES}, mac zips and dmgs preserved)`);
   const remotePrune = [
     `cd ${REMOTE_RELEASES} || { echo "distribute(mirror): no releases dir ${REMOTE_RELEASES}" >&2; exit 1; }`,
     `versions=$(ls -1 2>/dev/null | sed -nE 's/^AutoDev-([0-9]+\\.[0-9]+\\.[0-9]+)-.*/\\1/p' | sort -V -u)`,
@@ -179,7 +180,7 @@ function distributeMirror(files, pw) {
     `  printf '%s\\n' "$keep" | grep -qx "$v" && continue`,
     `  for f in AutoDev-$v-*; do`,
     `    [ -e "$f" ] || continue`,
-    `    case "$f" in *-mac.zip|*-mac.zip.blockmap) echo "  (keep mac) $f"; continue;; esac`,
+    `    case "$f" in *-mac.zip|*-mac.zip.blockmap|*-mac.dmg) echo "  (keep mac) $f"; continue;; esac`,
     `    rm -f "$f" && echo "  deleted $f"`,
     `  done`,
     `done`,

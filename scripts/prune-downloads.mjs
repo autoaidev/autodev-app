@@ -24,15 +24,13 @@ function cmpSemver(a, b) {
   return 0;
 }
 
-// Mac zips ship on a different cadence than linux/win (built rarely via
-// `dist:mac`), so the newest-2 *linux/win* versions are almost never the
-// versions whose mac zip the live latest-mac.yml still points at. A blunt
-// semver prune that matched a `AutoDev-<old>-*-mac.zip` would therefore 404 the
-// mac auto-update feed. `preserveMacZips` keeps any `*-mac.zip`(+`.blockmap`)
-// regardless of version — a no-op for the current `AutoAIDev-desktop-*-mac.zip`
-// naming (which already falls outside the AutoDev- regex), but defense-in-depth
-// if a future build ever emits mac zips under the canonical AutoDev- name.
-const MAC_ZIP_RE = /-mac\.zip(\.blockmap)?$/;
+// Mac artifacts ship on a different cadence than linux/win, so the newest-2
+// linux/win versions are almost never the versions whose mac zip the live
+// latest-mac.yml still points at. A blunt semver prune of an older
+// `AutoDev-<ver>-*-mac.zip` would 404 the mac auto-update feed, and deleting
+// the matching `.dmg` would drop the manual installer for that same feed.
+// `preserveMacZips` keeps `*-mac.zip`, its blockmap, and `*-mac.dmg`.
+const MAC_ZIP_RE = /-mac\.(zip(\.blockmap)?|dmg)$/;
 
 export function pruneDownloads(dir, keep = 2, log = () => {}, opts = {}) {
   const { preserveMacZips = false } = opts;

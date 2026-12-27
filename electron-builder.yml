@@ -47,9 +47,11 @@ appImage:
 deb:
   artifactName: ${productName}-${version}-amd64.${ext}
 mac:
-  # zip only: --mac dmg needs macOS/hdiutil and FAILS when cross-building on Linux.
-  # This is an UNSIGNED experimental build (no codesign identity on this box), so
-  # Gatekeeper will quarantine it — users right-click→Open or clear the xattr.
+  # zip only in this config: --mac dmg needs macOS/hdiutil and FAILS when
+  # cross-building on Linux. scripts/build-mac.sh (CI, on macOS) passes
+  # `--mac dmg zip --x64 --arm64`, so the release has both. An unsigned zip is
+  # quarantined by Gatekeeper — right-click → Open, or clear the quarantine xattr.
+  # Auto-update (Squirrel.Mac) only applies a Developer ID-signed build.
   target:
     - zip
   category: public.app-category.developer-tools
