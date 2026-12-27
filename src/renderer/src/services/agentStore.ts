@@ -30,7 +30,7 @@
  *  useFleetCounts(): { running, needsYou, total } — the nav/shell tallies
  *  useAgentElapsed(path): number | null           — ms in the current task (null if not working)
  *  getAgents() / getAgent(path) / getElapsedMs(path) — imperative reads (event handlers)
- *  actions: start(path, provider?) · stop(path) · restart(path) · remove(path) · openFolder(path)
+ *  actions: start(path, provider?) · stop(path) · restart(path, { freshBackend? }) · remove(path) · openFolder(path)
  *
  * Pure model (AgentState, ATTENTION_STATES, helpers) lives in ./model — this file
  * owns only data-fetch, subscriptions, merge and lifecycle. No JSX, no design
@@ -429,12 +429,14 @@ export const actions = {
   stop(path: string): Promise<void> {
     return Promise.resolve(api().stopAgent(path)).then(() => void reload())
   },
-  async restart(path: string): Promise<string | void> {
+  async restart(path: string, opts?: { freshBackend?: boolean }): Promise<string | void> {
     try {
       // keepLeader: preserve an always-open grok agent's warm leader/keepalive
       // across the stop→gap→start bounce so the fresh loop re-attaches without a
       // cold reload. No-op for the toggle-OFF / non-grok path (main ignores it).
-      await api().stopAgent(path, true)
+      // Main drops the leader anyway when the agent's last turn failed;
+      // `freshBackend` drops it always ("Restart with fresh backend").
+      await api().stopAgent(path, opts?.freshBackend !== true)
     } catch {
       /* may not be running */
     }
