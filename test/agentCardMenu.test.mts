@@ -94,5 +94,20 @@ test('bottom-panel tabs: Stop on a live, failed, or loop tab; never on the user�
   assert.match(pending, />Stopping…</)
 })
 
+test('a tab whose agent is gone closes instead of stopping; a log tab says Close', () => {
+  const logGone = ui.tabs([log], log.id, { agentFor: () => undefined })
+  assert.match(logGone, />Close</)
+  assert.match(logGone, /aria-label="Close Claude CEO"/)
+  assert.doesNotMatch(logGone, /aria-label="Stop Claude CEO"/)
+  const logPending = ui.tabs([log], log.id, { agentFor: () => undefined, stoppingIds: new Set(['ceo']) })
+  assert.match(logPending, /aria-label="Closing Claude CEO"/)
+  assert.match(logPending, />Closing…</)
+  const logFound = ui.tabs([log], log.id, { agentFor: () => ({ id: 'ceo' }) })
+  assert.match(logFound, /aria-label="Stop Claude CEO"/)
+  const ptyGone = ui.tabs([pty], pty.id, { agentFor: () => undefined })
+  assert.match(ptyGone, /aria-label="Stop Claude CEO"/)
+  assert.match(ptyGone, />Stop</)
+})
+
 import { installTempCleanup } from './tmp.mts'
 installTempCleanup()

@@ -48,6 +48,11 @@ export interface AgentState {
   path: string
   name: string
   provider?: string
+  /** Runner the loop actually uses: the folder's provider, or the default runner
+   *  when it has none. Same value needsFreshBackend uses. */
+  effectiveProvider?: string
+  /** Settings always-open sessions. Off means there is no grok leader to drop. */
+  alwaysOpenSessions?: boolean
   /** The persisted per-vendor model id ('' / undefined = provider default), from
    *  the main-process readState. Surfaced in the rail so the model is visible at a
    *  glance across the fleet (resolved to a friendly label via the model catalog). */

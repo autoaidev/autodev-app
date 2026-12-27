@@ -1904,6 +1904,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             const agent = office.agents.find((a) => a.id === agentId) ?? selectedGroup?.agents.find((a) => a.id === agentId)
             if (agent) void restartCharacter(agent)
           }}
+          agentFor={(t) => office.agents.find((a) => a.id === t.agentId) ?? selectedGroup?.agents.find((a) => a.id === t.agentId)}
           onStopAgent={(t) => {
             const agent = office.agents.find((a) => a.id === t.agentId) ?? selectedGroup?.agents.find((a) => a.id === t.agentId)
             if (agent) return stopCharacter(agent, t.kind === 'log' ? t.path : undefined)
