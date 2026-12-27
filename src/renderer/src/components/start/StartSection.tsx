@@ -217,6 +217,9 @@ export function StartSection(opts: StartFlowOptions): JSX.Element {
         </button>
       )}
 
+      {flow.launchNote && (
+        <p role="status" style={{ margin: '10px 0 0', fontSize: 'var(--fs-desc)', color: 'var(--tx-2)' }}>{flow.launchNote}</p>
+      )}
       {flow.alert && (
         <div
           role={flow.alert.tone === 'error' ? 'alert' : 'status'}

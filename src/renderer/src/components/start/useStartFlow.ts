@@ -8,9 +8,11 @@ import {
   capsSentence,
   connectedProvider,
   defaultLimits,
+  LAUNCH_CHANGED_NOTE,
   hostingNote,
   hoursSentence,
   isHttpUrl,
+  isLaunchChanged,
   isPreflight,
   launchOf,
   launchStepLabel,
@@ -214,6 +216,7 @@ export function useStartFlow(opts: StartFlowOptions) {
   const [launching, setLaunching] = useState(false)
   const [launchStep, setLaunchStep] = useState('')
   const [failed, setFailed] = useState('')
+  const [launchNote, setLaunchNote] = useState('')
   const [resend, setResend] = useState(false)
   const [filesNote, setFilesNote] = useState('')
   const [repoOpen, setRepoOpen] = useState(false)
@@ -740,10 +743,11 @@ export function useStartFlow(opts: StartFlowOptions) {
     setLaunching(true)
     setFailed('')
     setResend(false)
+    setLaunchNote('')
     setLaunchStep('Creating office')
     const gen = ++genRef.current
     try {
-      const res = await window.api.startLaunch(buildLaunchBody({
+      const body = buildLaunchBody({
         idempotencyKey: idem.current,
         prompt: live.current.prompt.trim(),
         presetId: live.current.presetId,
@@ -753,10 +757,20 @@ export function useStartFlow(opts: StartFlowOptions) {
         urls,
         provider: provider.id,
         ...(host ? { host } : {})
-      }))
+      })
+      const res = await window.api.startLaunch(body)
       if (!alive.current || gen !== genRef.current) return
+      // A 409 launch_changed is retried once inside that call, with a new key.
+      // Adopt that key. Do not send again here — a second send would loop.
+      if (res.idempotencyKey) idem.current = res.idempotencyKey
+      if (res.relaunched || res.notice || isLaunchChanged(res)) setLaunchNote(LAUNCH_CHANGED_NOTE)
       if (!res.ok) {
         idem.current = nextIdempotencyKey(idem.current, true)
+        // The one automatic relaunch was refused too. Say so, so Retry is offered.
+        if (isLaunchChanged(res)) {
+          setFailed('The office did not start. Try again.')
+          return
+        }
         setFailed(res.message)
         setResend(res.resend)
         return
@@ -786,6 +800,7 @@ export function useStartFlow(opts: StartFlowOptions) {
       setSelectedRepo(null)
       setHostOn(false)
       setFailed('')
+      setLaunchNote('')
       live.current = {
         ...live.current,
         prompt: '',
@@ -935,6 +950,7 @@ export function useStartFlow(opts: StartFlowOptions) {
     removeRole,
     hoursLine,
     alert,
+    launchNote,
     runAlert,
     filesNote,
     repoLabel,

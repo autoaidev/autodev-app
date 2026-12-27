@@ -134,8 +134,25 @@ export interface StartAlert {
 }
 
 export type StartExchangeResult =
-  | { ok: true; status: number; data: unknown }
-  | { ok: false; status: number; message: string; resend: boolean; cancelled?: boolean; errors?: Record<string, string[]> }
+  | { ok: true; status: number; data: unknown; idempotencyKey?: string; relaunched?: boolean; notice?: string }
+  | {
+    ok: false
+    status: number
+    message: string
+    resend: boolean
+    cancelled?: boolean
+    errors?: Record<string, string[]>
+    /** Server error code. `launch_changed` means this key cannot resume the failed launch. */
+    code?: string
+    idempotencyKey?: string
+    relaunched?: boolean
+    notice?: string
+  }
+
+/** HTTP 409 when a failed launch is retried with a different prompt, repo, host, or uploads. */
+export const LAUNCH_CHANGED_CODE = 'launch_changed'
+/** Info line shown while that retry is sent again as a new launch. */
+export const LAUNCH_CHANGED_NOTE = 'Your changes start a new launch'
 
 /** Shown when the catalogue has not loaded yet (signed out, or the request failed). */
 export const FALLBACK_PRESETS: StartPreset[] = [
@@ -178,9 +195,29 @@ export function newIdempotencyKey(): string {
   return `k-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 12)}`
 }
 
-/** A failed launch keeps the key so Retry resumes the same launch. */
+/** A failed launch keeps the key so an identical Retry resumes the same launch. */
 export function nextIdempotencyKey(current: string, launchFailed: boolean): string {
   return launchFailed ? current : newIdempotencyKey()
+}
+
+/** A key for a new launch after `launch_changed`. Never equal to the key the server refused. */
+export function replacementIdempotencyKey(current: string): string {
+  const next = newIdempotencyKey().slice(0, 64)
+  if (next && next !== current) return next
+  return `k-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 12)}`.slice(0, 64)
+}
+
+export function isLaunchChanged(result: StartExchangeResult): boolean {
+  return result.ok === false && result.status === 409 && result.code === LAUNCH_CHANGED_CODE
+}
+
+/**
+ * One automatic relaunch per attempt. A second `launch_changed`, or a result that
+ * already relaunched, must not mint another key.
+ */
+export function launchChangedAction(result: StartExchangeResult, alreadyRetried: boolean): 'relaunch' | 'keep' {
+  if (alreadyRetried || result.relaunched) return 'keep'
+  return isLaunchChanged(result) ? 'relaunch' : 'keep'
 }
 
 export function presetById(id: string | null | undefined, list: StartPreset[] = FALLBACK_PRESETS): StartPreset | null {
@@ -513,12 +550,18 @@ export function interpretStartBody(status: number, body: unknown): StartExchange
     || (status === 0 ? 'The office could not be reached.' : `Request failed (${status}).`)
   const clean = redactUserText(raw)
   const verify = verificationCopy(clean)
+  const rawCode = typeof obj.code === 'string' ? obj.code.trim() : ''
+  const code = /^[a-z0-9_]{1,40}$/.test(rawCode) ? rawCode : ''
+  const message = code === LAUNCH_CHANGED_CODE && (!verify.text || verify.text === LAUNCH_CHANGED_CODE)
+    ? LAUNCH_CHANGED_NOTE
+    : verify.text
   return {
     ok: false,
     status,
-    message: verify.text,
+    message,
     resend: status === 403 && verify.resend,
-    errors
+    errors,
+    ...(code ? { code } : {})
   }
 }
 

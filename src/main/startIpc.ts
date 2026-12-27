@@ -5,13 +5,16 @@ import { basename } from 'node:path'
 import { BrowserWindow, clipboard, dialog } from 'electron'
 import {
   DEFAULT_ACCEPT,
+  LAUNCH_CHANGED_NOTE,
   UPLOAD_PARALLEL,
   createLimiter,
   defaultLimits,
   fileUriToPath,
+  launchChangedAction,
   mimeForName,
   planClipboard,
   rejectUpload,
+  replacementIdempotencyKey,
   safeUploadName,
   uploadOf,
   type StartExchangeResult,
@@ -401,6 +404,35 @@ export async function readElectronClipboard(): Promise<ClipSnapshot> {
   } catch { /* clipboard has nothing we can read */ }
   const hasFile = fileUris.some((uri) => fileUriToPath(uri))
   return { text, image: !!imagePng && !hasFile, imagePng: imagePng && !hasFile ? imagePng : null, imageMime, fileUris }
+}
+
+function withLaunchKey(result: StartExchangeResult, key: string, relaunched: boolean): StartExchangeResult {
+  const note = relaunched ? { notice: LAUNCH_CHANGED_NOTE } : {}
+  if (result.ok) return { ...result, idempotencyKey: key, relaunched, ...note }
+  return { ...result, idempotencyKey: key, relaunched, ...note }
+}
+
+/**
+ * POST /api/start/launch. A 409 `launch_changed` means the failed launch's prompt,
+ * repo, host, or uploads differ: mint one new key and post the same body once more
+ * (uploads are reused). A second `launch_changed` stops. Any other failure, including
+ * an identical retry, keeps the caller's key.
+ */
+export async function postStartLaunch(office: StartOffice, body: Record<string, unknown>): Promise<StartExchangeResult> {
+  const firstKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.slice(0, 64) : ''
+  const send = (key: string): Promise<StartExchangeResult> => office.startExchange({
+    method: 'POST',
+    path: '/api/start/launch',
+    json: { ...body, idempotencyKey: key },
+    idempotencyKey: key,
+    fingerprint: true,
+    timeoutMs: 120_000
+  })
+  const first = await send(firstKey)
+  if (launchChangedAction(first, false) !== 'relaunch') return withLaunchKey(first, firstKey, false)
+  const nextKey = replacementIdempotencyKey(firstKey)
+  const second = await send(nextKey)
+  return withLaunchKey(second, nextKey, true)
 }
 
 export function electronUploadEnv(): UploadEnv {
