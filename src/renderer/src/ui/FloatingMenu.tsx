@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useSyncE
 import { createPortal } from 'react-dom'
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu'
 import { IconButton, type IconButtonProps } from './IconButton'
-import { placeMenu, anchorMoved, type AnchorRect } from '../lib/menuPlacement'
+import { placeMenu, anchorMoved, anchorOutOfView, type AnchorRect } from '../lib/menuPlacement'
 import { isShown, LAYER_CHANGE_EVENT } from '../lib/visibility'
 import {
   armMenu,
@@ -13,7 +13,6 @@ import {
   menuEscape,
   menuIsOpen,
   menuState,
-  openingClick,
   subscribeMenu,
   outsideMenu,
   toggleMenu
@@ -59,6 +58,18 @@ export interface FloatingMenuProps {
 
 const stop = (e: React.SyntheticEvent): void => e.stopPropagation()
 
+/** True when a scrolling / clipping ancestor no longer shows any of the trigger.
+ *  Rect-based (not a hit-test), so an overlay above the trigger does not count. */
+function clippedAway(anchor: HTMLElement, r: DOMRect): boolean {
+  for (let el = anchor.parentElement; el && el !== document.body; el = el.parentElement) {
+    const cs = getComputedStyle(el)
+    if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue
+    const c = el.getBoundingClientRect()
+    if (r.bottom <= c.top || r.top >= c.bottom || r.right <= c.left || r.left >= c.right) return true
+  }
+  return false
+}
+
 export function FloatingMenu({ menuId, anchorRef, items, header, onClose, align = 'end', minWidth = 200, label }: FloatingMenuProps): React.JSX.Element {
   const menuRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = React.useState<{ top: number; left: number; maxHeight: number } | null>(null)
@@ -103,7 +114,12 @@ export function FloatingMenu({ menuId, anchorRef, items, header, onClose, align 
       // hidden view (route change, display:none card) dismisses the menu.
       if (frames > 2 && !isShown(anchor)) { closeRef.current(false); return }
       const r = anchor.getBoundingClientRect()
-      if (anchorMoved(lastAnchor.current, r)) place()
+      // Scrolled out of the window, or out of the card list / panel that clips it:
+      // the menu must not float on over other UI with its trigger out of sight.
+      // Only re-checked when the trigger moved (a scroll moves it), not every frame.
+      if (!anchorMoved(lastAnchor.current, r)) return
+      if (anchorOutOfView(r, window.innerWidth, window.innerHeight) || clippedAway(anchor, r)) { closeRef.current(false); return }
+      place()
     }
     raf = requestAnimationFrame(tick)
     const onResize = (): void => place()
@@ -267,15 +283,18 @@ export function MenuButton({ items, header, align, minWidth, anchorRef, quiet = 
           e.preventDefault()
           // The pointerdown of this click already toggled. A second toggle here
           // is what made the menu flash open and shut on one click.
-          if (openingClick(gestureRef.current, e.timeStamp)) return
-          toggle(e.timeStamp)
+          // A pointer click (detail > 0) whose pointerdown already toggled is
+          // consumed once, however long the press. A keyboard click (detail 0)
+          // always toggles, even right after a mouse open/close.
+          if (e.detail > 0 && gestureRef.current !== 0) { gestureRef.current = 0; return }
+          toggleMenu(menuId, e.timeStamp)
         }}
         onKeyDown={(e) => {
           onKeyDown?.(e)
           if (e.key === 'ArrowDown' && !open) {
             e.preventDefault()
             e.stopPropagation()
-            toggle(e.timeStamp)
+            toggleMenu(menuId, e.timeStamp)
           }
           if (e.key === 'Escape' && open) {
             e.preventDefault()

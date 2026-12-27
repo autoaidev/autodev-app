@@ -1077,6 +1077,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     try {
       const id = liveOpTermId(a.officeSlug, a.id)
       let stopped = false
+      let errored = false
       if (id) {
         if (!(await okToEnd(a, id))) return
         termRegistry.close(id)
@@ -1096,6 +1097,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
             await window.api.stopAgent(path)
             stopped = true
           } catch (err) {
+            errored = true
             setActionErrRaw(err instanceof Error ? err.message : `Couldn't stop ${a.name}`)
           }
         }
@@ -1103,6 +1105,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       if (stopped) {
         actions.toast(`Stopped ${a.name}`)
         void officeService.refresh()
+      } else if (!errored) {
+        // Stop can show from a failed/stuck status with nothing local to end.
+        // Say so instead of a click that does nothing.
+        actions.toast(`${a.name} has nothing running on this computer to stop`)
       }
     } finally {
       setStoppingId((cur) => (cur === key ? '' : cur))

@@ -91,7 +91,7 @@ function armPending(setHold: (v: boolean) => void, fn: MaybeAsync | undefined, b
       try {
         const ret = fn()
         if (ret && typeof (ret as Promise<unknown>).then === 'function') {
-          void (ret as Promise<unknown>).finally(() => setHold(false))
+          void (ret as Promise<unknown>).catch((err) => console.error(err)).finally(() => setHold(false))
           return
         }
       } catch { /* the hold drops below */ }
