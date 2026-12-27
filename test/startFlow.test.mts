@@ -58,6 +58,16 @@ test('start copy, host switch, repo mode, and idempotency', async () => {
   const key = flow.newIdempotencyKey()
   assert.equal(flow.nextIdempotencyKey(key, true), key)
   assert.notEqual(flow.nextIdempotencyKey(key, false), key)
+  assert.notEqual(flow.replacementIdempotencyKey(key), key)
+  assert.equal(flow.LAUNCH_CHANGED_NOTE, 'Your changes start a new launch')
+  const changed = { ok: false as const, status: 409, message: flow.LAUNCH_CHANGED_NOTE, resend: false, code: 'launch_changed' }
+  assert.equal(flow.isLaunchChanged(changed), true)
+  assert.equal(flow.launchChangedAction(changed, false), 'relaunch')
+  assert.equal(flow.launchChangedAction(changed, true), 'keep')
+  assert.equal(flow.launchChangedAction({ ...changed, relaunched: true }, false), 'keep')
+  const busy = { ok: false as const, status: 409, message: 'Another launch is still running.', resend: false }
+  assert.equal(flow.isLaunchChanged(busy), false)
+  assert.equal(flow.launchChangedAction(busy, false), 'keep')
 
   assert.equal(flow.settledUploadCount([
     { pending: true, kind: 'file', uploadId: 'pending-1' },
@@ -118,6 +128,23 @@ test('start rejects bad files, long pastes, and unverified-email errors', async 
   assert.equal(notVerify.resend, false)
   const field = flow.interpretStartBody(422, { message: 'The given data was invalid.', errors: { repo: ['This starting point makes a new repository.'] } })
   assert.equal(field.message, 'This starting point makes a new repository.')
+  const changedBody = flow.interpretStartBody(409, {
+    code: 'launch_changed',
+    error: 'launch_changed',
+    message: 'Your changes start a new launch'
+  })
+  assert.equal(changedBody.ok, false)
+  assert.equal(changedBody.status, 409)
+  assert.equal(changedBody.code, 'launch_changed')
+  assert.equal(changedBody.message, 'Your changes start a new launch')
+  const codedOnly = flow.interpretStartBody(409, { code: 'launch_changed', error: 'launch_changed' })
+  assert.equal(codedOnly.code, 'launch_changed')
+  assert.equal(codedOnly.message, 'Your changes start a new launch')
+  const stillRunning = flow.interpretStartBody(409, { error: 'Another launch is still running.', message: 'Another launch is still running.' })
+  assert.equal(stillRunning.code, undefined)
+  assert.match(stillRunning.message, /still running/)
+  const messyCode = flow.interpretStartBody(409, { code: 'Not A Code', message: 'No.' })
+  assert.equal(messyCode.code, undefined)
   const leaked = flow.interpretStartBody(422, { message: 'bad pat_office_secret_value Bearer abcdefgh' })
   assert.equal(JSON.stringify(leaked).includes('pat_office'), false)
   assert.equal(JSON.stringify(leaked).includes('Bearer abcdefgh'), false)

@@ -287,3 +287,149 @@ test('a cancelled upload id is dropped once that upload settles', async () => {
   assert.equal(second.uploads[0].cancelled, undefined)
   assert.equal(second.uploads[0].upload?.name, 'a.txt')
 })
+
+const changedBody = {
+  code: 'launch_changed',
+  error: 'launch_changed',
+  message: 'Your changes start a new launch'
+}
+
+const launchOk = {
+  launch: { id: 'launch1', status: 'running', officeSlug: 'studio', step: 'running', stepError: null }
+}
+
+function launchPayload(key: string): Record<string, unknown> {
+  return {
+    idempotencyKey: key,
+    prompt: 'A booking page with a map',
+    presetId: null,
+    plan: { templateId: 'auto', officeName: 'Studio', roles: [], reason: 'Auto', source: 'auto' },
+    repo: { mode: 'new', name: 'studio', private: true },
+    uploadIds: ['abcd1234'],
+    urls: ['https://example.com/brief'],
+    provider: 'claude',
+    model: null,
+    host: { enabled: true, plan: 'small', subdomain: 'studio' }
+  }
+}
+
+async function withLaunchServer(
+  decide: (hit: { n: number; key: string; body: Record<string, unknown> }) => { status: number; body: unknown }
+): Promise<{ hits: Array<{ key: string; body: Record<string, unknown>; path: string }>; office: any; close: () => Promise<void> }> {
+  const hits: Array<{ key: string; body: Record<string, unknown>; path: string }> = []
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk) => { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
+    req.on('end', () => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (req.method === 'GET' && url.pathname === '/api/auth/me') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data: { user: { id: 1, email: 'a@b.c' } } }))
+        return
+      }
+      const raw = Buffer.concat(chunks).toString('utf8')
+      let body: Record<string, unknown> = {}
+      try { body = raw ? JSON.parse(raw) as Record<string, unknown> : {} } catch { body = {} }
+      const key = String(req.headers['idempotency-key'] ?? '')
+      hits.push({ key, body, path: url.pathname })
+      const next = decide({ n: hits.length, key, body })
+      res.writeHead(next.status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(next.body))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  const { PixelOfficeClient } = await importBundled('src/main/pixelOffice.ts')
+  const office = new PixelOfficeClient()
+  ;(office as any).base = base
+  ;(office as any)._authed = true
+  ;(office as any)._pat = 'pat_office_test_value'
+  return {
+    hits,
+    office,
+    close: () => new Promise((resolve) => server.close(() => resolve()))
+  }
+}
+
+test('a changed retry relaunches once with a new key and reuses uploads', async () => {
+  const { postStartLaunch } = await importBundled('src/main/startIpc.ts')
+  const rig = await withLaunchServer(({ n }) => n === 1
+    ? { status: 409, body: changedBody }
+    : { status: 202, body: launchOk })
+  try {
+    const result = await postStartLaunch(rig.office, launchPayload('key-old'))
+    assert.equal(rig.hits.length, 2)
+    assert.equal(rig.hits[0].path, '/api/start/launch')
+    assert.equal(rig.hits[1].path, '/api/start/launch')
+    assert.equal(rig.hits[0].key, 'key-old')
+    assert.equal(rig.hits[0].body.idempotencyKey, 'key-old')
+    assert.notEqual(rig.hits[1].key, 'key-old')
+    assert.equal(rig.hits[1].body.idempotencyKey, rig.hits[1].key)
+    assert.deepEqual(rig.hits[1].body.uploadIds, ['abcd1234'])
+    assert.deepEqual(rig.hits[1].body.urls, ['https://example.com/brief'])
+    assert.deepEqual(rig.hits[1].body.host, { enabled: true, plan: 'small', subdomain: 'studio' })
+    assert.equal(rig.hits[1].body.prompt, 'A booking page with a map')
+    assert.equal(result.ok, true)
+    assert.equal(result.relaunched, true)
+    assert.equal(result.notice, 'Your changes start a new launch')
+    assert.equal(result.idempotencyKey, rig.hits[1].key)
+    assert.equal(JSON.stringify(result).includes('pat_office'), false)
+  } finally {
+    await rig.close()
+  }
+})
+
+test('a second launch_changed does not send a third launch', async () => {
+  const { postStartLaunch } = await importBundled('src/main/startIpc.ts')
+  const rig = await withLaunchServer(({ n }) => n < 3
+    ? { status: 409, body: changedBody }
+    : { status: 202, body: launchOk })
+  try {
+    const result = await postStartLaunch(rig.office, launchPayload('key-old'))
+    assert.equal(rig.hits.length, 2, 'a third launch would mean the retry looped')
+    assert.notEqual(rig.hits[0].key, rig.hits[1].key)
+    assert.equal(result.ok, false)
+    assert.equal(result.status, 409)
+    assert.equal(result.code, 'launch_changed')
+    assert.equal(result.relaunched, true)
+    assert.equal(result.notice, 'Your changes start a new launch')
+    assert.equal(result.message, 'Your changes start a new launch')
+    assert.equal(result.idempotencyKey, rig.hits[1].key)
+    assert.deepEqual(rig.hits[1].body.uploadIds, rig.hits[0].body.uploadIds)
+  } finally {
+    await rig.close()
+  }
+})
+
+test('an identical launch and a plain 409 keep the original key', async () => {
+  const { postStartLaunch } = await importBundled('src/main/startIpc.ts')
+  const same = await withLaunchServer(() => ({ status: 202, body: launchOk }))
+  try {
+    const resumed = await postStartLaunch(same.office, launchPayload('key-same'))
+    assert.equal(same.hits.length, 1)
+    assert.equal(same.hits[0].key, 'key-same')
+    assert.equal(resumed.ok, true)
+    assert.equal(resumed.relaunched, false)
+    assert.equal(resumed.notice, undefined)
+    assert.equal(resumed.idempotencyKey, 'key-same')
+  } finally {
+    await same.close()
+  }
+
+  const busy = await withLaunchServer(() => ({
+    status: 409,
+    body: { error: 'Another launch is still running.', message: 'Another launch is still running.' }
+  }))
+  try {
+    const blocked = await postStartLaunch(busy.office, launchPayload('key-same'))
+    assert.equal(busy.hits.length, 1)
+    assert.equal(busy.hits[0].key, 'key-same')
+    assert.equal(blocked.ok, false)
+    assert.equal(blocked.relaunched, false)
+    assert.equal(blocked.code, undefined)
+    assert.match(blocked.message, /still running/)
+    assert.equal(blocked.idempotencyKey, 'key-same')
+  } finally {
+    await busy.close()
+  }
+})

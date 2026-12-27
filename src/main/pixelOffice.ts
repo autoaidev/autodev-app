@@ -42,7 +42,7 @@ import { normalizeCloudAgentsAccount, type CloudAgentsAccount, type CloudAgentsF
 import { LookupCache, EventsDelta, HeadLru, mapPool, sweepRosters, mergeNewestWindow, nextWindowSize, fetchRoomMessages } from './officeEventsCache'
 import { CookiePersister, removeStaleTemps, type TokenSnapshot } from './tokenPersist'
 import { postMultipart } from './startHttp'
-import { electronUploadEnv, handleStartUpload, type StartExchange } from './startIpc'
+import { electronUploadEnv, handleStartUpload, postStartLaunch, type StartExchange } from './startIpc'
 import { defaultLimits, interpretStartBody, isPreflight, startPathAllowed, unwrapData, type StartExchangeResult, type UploadLimits } from '../shared/startFlow'
 
 /**
@@ -4193,18 +4193,7 @@ export function registerStartFlow(office: PixelOfficeClient): void {
     fingerprint: true,
     timeoutMs: 90_000
   }))
-  ipcMain.handle('start:launch', (_e, body: unknown) => {
-    const json = launchBody(body)
-    const key = typeof json.idempotencyKey === 'string' ? json.idempotencyKey : ''
-    return office.startExchange({
-      method: 'POST',
-      path: '/api/start/launch',
-      json,
-      idempotencyKey: key,
-      fingerprint: true,
-      timeoutMs: 120_000
-    })
-  })
+  ipcMain.handle('start:launch', (_e, body: unknown) => postStartLaunch(office, launchBody(body)))
   ipcMain.handle('start:launch-status', (_e, id: unknown) => {
     const launchId = String(id ?? '').trim()
     if (!/^[A-Za-z0-9_-]{1,40}$/.test(launchId)) return { ok: false, status: 400, message: 'That launch is not available.', resend: false }
