@@ -215,7 +215,14 @@ export function lastTurnFailed(tailText: string): boolean {
     try { ev = JSON.parse(raw) } catch { continue }
     const name = ev.hook_event_name || ev.hook || ev.payload?.type || ev.type
     const et = ev.event_type || ev.event
-    if (FAILURE_EVENTS.has(name) || et === 'stop_failure') return true
+    // A turn that failed only for want of a login (grok-acp tags its StopFailure
+    // error:'reauth_required') is a sign-in problem, not a stuck backend.
+    if (FAILURE_EVENTS.has(name) || et === 'stop_failure') return ev.error !== 'reauth_required'
+    // grok-acp ends EVERY turn with SessionEnd right after its Stop/StopFailure
+    // (autodev-cli AcpSession.runTurn): a failed turn writes StopFailure then
+    // SessionEnd{reason:'error'}. That SessionEnd is not a clean end; let the
+    // StopFailure just before it decide.
+    if ((name === 'SessionEnd' || et === 'session_end') && ev.reason === 'error') continue
     if (CLEAN_IDLE_EVENTS.has(name) || CLEAN_IDLE_ETYPES.has(et)) return false
     if (name === 'reauth_required' || et === 'reauth_required') return false
     if (name === 'login_restored' || et === 'login_restored') return false

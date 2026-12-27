@@ -24,15 +24,19 @@ import { resolveCliJs, nodeRunner } from './cli'
  * runs to completion independently, so the leader/keepalive are killed even as the
  * app exits. It is harmless for the app-stays-alive case too (it just exits after
  * reaping), so we use it uniformly.
+ *
+ * Returns a promise that resolves once the reaper exits (never rejects). Callers
+ * on the teardown path ignore it; a restart waits on it (bounded) so the new
+ * loop does not adopt the leader that is being reaped.
  */
-export function reapGrokLeader(root: string, opts?: { detached?: boolean }): void {
+export function reapGrokLeader(root: string, opts?: { detached?: boolean }): Promise<void> {
   try {
     const r = String(root ?? '').trim()
-    if (!r) return
+    if (!r) return Promise.resolve()
     const cliJs = resolveCliJs()
-    if (!cliJs) return
+    if (!cliJs) return Promise.resolve()
     const { cmd, baseEnv, error: nodeError } = nodeRunner()
-    if (nodeError || !cmd) return
+    if (nodeError || !cmd) return Promise.resolve()
     const detached = opts?.detached !== false
     const child = spawn(cmd, [cliJs, 'leader-stop', r], {
       env: baseEnv,
@@ -40,10 +44,18 @@ export function reapGrokLeader(root: string, opts?: { detached?: boolean }): voi
       detached,
       stdio: 'ignore'
     })
-    // Detach from our lifecycle; a spawn failure must never surface.
+    // Detach from our lifecycle; a spawn failure must never surface. The promise
+    // settles when the reaper is done (or failed to spawn) and never rejects, so a
+    // caller that must not race the reap (Restart → start) can wait for it.
+    const done = new Promise<void>((resolve) => {
+      child.once('exit', () => resolve())
+      child.once('error', () => resolve())
+    })
     child.on('error', () => {})
     child.unref?.()
+    return done
   } catch {
     /* best-effort — a failed reap must never block or throw in the teardown flow */
+    return Promise.resolve()
   }
 }

@@ -29,6 +29,9 @@ import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopEx
 import { loopLaunchEnv } from './loopLaunchEnv'
 import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 
+// How long start() waits for an in-flight `autodev leader-stop` (its 8s grace + slack).
+const LEADER_REAP_WAIT_MS = 12_000
+
 /** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
 type ProcScanResult = { at: number; extCandidates: ExtCandidate[]; loops: DiscoveredLoop[] }
 
@@ -1666,6 +1669,14 @@ export class AgentManager extends EventEmitter {
       await this._waitChildExit(stopping, RESTART_EXIT_WAIT_MS)
       if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
     }
+    // A full stop just reaped this workspace's grok leader (Restart with a fresh
+    // backend): let that finish first, so the new loop starts its own leader
+    // instead of adopting the one being killed. Bounded: leader-stop's grace is 8s.
+    const reaping = this._leaderReaps.get(path)
+    if (reaping) {
+      await Promise.race([reaping, new Promise<void>((r) => setTimeout(r, LEADER_REAP_WAIT_MS).unref())])
+      if (this.isMoving(path)) return { error: AgentManager.MOVING_ERR }
+    }
     // A fresh (manual / spawn-office) start clears the crash-retry budget and any
     // pending "user stopped this" marker; an auto-retry preserves the budget.
     this._intentionalStop.delete(path)
@@ -1914,8 +1925,18 @@ export class AgentManager extends EventEmitter {
    */
   private _reapLeader(path: string, opts?: { detached?: boolean }): void {
     if (!this._isGrokWorkspace(path)) return
-    reapGrokLeader(path, opts)
+    // Remember the reap so a start() right after (Restart: stop → 400ms → start)
+    // waits for it. `leader-stop` gives the old leader up to 8s to exit and then
+    // unlinks <root>/.autodev/leader.json + the socket; a loop started inside that
+    // window would adopt the dying leader, or lose its new leader's files.
+    const p = reapGrokLeader(path, opts).finally(() => {
+      if (this._leaderReaps.get(path) === p) this._leaderReaps.delete(path)
+    })
+    this._leaderReaps.set(path, p)
   }
+
+  /** In-flight `leader-stop` reaps by workspace path (see _reapLeader). */
+  private _leaderReaps = new Map<string, Promise<void>>()
 
   /**
    * Free `.autodev/harness.lock` before a card's Connect PTY starts.

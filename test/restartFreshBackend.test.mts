@@ -39,6 +39,31 @@ test('lastTurnFailed: sign-in pause / rate limit are not a backend failure', () 
   assert.equal(lastTurnFailed(lines({ hook_event_name: 'StopFailure' }, { event_type: 'rate_limit' })), false)
 })
 
+// The shape autodev-cli's AcpSession.runTurn really writes (grok-acp, leader or
+// not): every turn ends Stop/StopFailure followed by SessionEnd.
+test('lastTurnFailed: grok-acp StopFailure + SessionEnd{reason:error} → true', () => {
+  const failedTurn = lines(
+    { hook_event_name: 'UserPromptSubmit', event_type: 'user_prompt_submit', provider: 'grok-tui' },
+    { hook_event_name: 'StopFailure', event_type: 'stop_failure', provider: 'grok-tui', exit_code: 1 },
+    { hook_event_name: 'SessionEnd', event_type: 'session_end', provider: 'grok-tui', reason: 'error' }
+  )
+  assert.equal(lastTurnFailed(failedTurn), true)
+  const cleanTurn = lines(
+    { hook_event_name: 'StopFailure', event_type: 'stop_failure', exit_code: 1 },
+    { hook_event_name: 'SessionEnd', event_type: 'session_end', reason: 'error' },
+    { hook_event_name: 'Stop', event_type: 'session_end' },
+    { hook_event_name: 'SessionEnd', event_type: 'session_end', reason: 'completed' }
+  )
+  assert.equal(lastTurnFailed(cleanTurn), false)
+})
+
+test('lastTurnFailed: grok-acp signed-out StopFailure (error:reauth_required) → false', () => {
+  assert.equal(lastTurnFailed(lines(
+    { hook_event_name: 'StopFailure', event_type: 'stop_failure', exit_code: 1, error: 'reauth_required' },
+    { hook_event_name: 'SessionEnd', event_type: 'session_end', reason: 'error' }
+  )), false)
+})
+
 test('lastTurnFailed: empty, garbage, or no turn boundary → false', () => {
   assert.equal(lastTurnFailed(''), false)
   assert.equal(lastTurnFailed('not json\n{broken'), false)
@@ -96,4 +121,24 @@ test('renderer restart: keeps the leader by default, drops it for "fresh backend
   } finally {
     g.window = prevWindow
   }
+})
+
+test('AgentManager.start waits for an in-flight leader reap of the same workspace', async () => {
+  const { AgentManager } = await importBundled('src/main/agentManager.ts')
+  const m = new AgentManager() as any
+  const dir = workspace('grok-acp')
+  let release!: () => void
+  m._leaderReaps.set(dir, new Promise<void>((r) => { release = r }))
+  // isMoving is checked before and right after the wait: flip it when the reap
+  // finishes so start() stops there (no loop is spawned) and we can see it waited.
+  let moving = false
+  m.isMoving = () => moving
+  let settled = false
+  const started = m.start(dir).then((r: unknown) => { settled = true; return r })
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(settled, false, 'start() must not spawn while the old leader is being reaped')
+  moving = true
+  release()
+  const res = await started
+  assert.ok(res && typeof res.error === 'string', 'start() went on only after the reap')
 })
