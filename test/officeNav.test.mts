@@ -142,7 +142,7 @@ test('main takes a folder\'s identity only through identityPresence (never a bar
   // that every reader in main goes through it.
   const main = read('src/main/agentManager.ts')
   assert.doesNotMatch(main, /lookupPresence\(|matchPresence\(/, 'no direct weak lookup left in agentManager')
-  assert.equal((main.match(/identityPresence\(this\._officeOnline/g) ?? []).length, 4, 'readState, operate rows, discovered loops, _officePresence')
+  assert.equal((main.match(/identityPresence\(this\._officeOnline/g) ?? []).length, 5, 'readState, operate rows, discovered loops, _officePresence, shared-folder leader guard')
   assert.match(main, /folderOffice: evidence\.folderOffice,\n\s+folderAgentId: evidence\.folderAgentId/)
 })
 

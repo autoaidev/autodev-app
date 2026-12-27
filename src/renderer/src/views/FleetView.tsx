@@ -16,6 +16,7 @@ import { useAgents, getAgents, getElapsedMs, actions } from '@renderer/services/
 import { collectRestartRefusals, refusalSummary } from '@renderer/services/restartNotices'
 import { modelKeyFor } from '@renderer/lib/providers'
 import { isLeaderRow } from '@renderer/lib/leader'
+import { showFreshBackendRestart } from '@renderer/lib/freshBackendMenu'
 import { BulkModelModal } from '@renderer/modals/BulkModelModal'
 import { BulkMcpModal } from '@renderer/modals/BulkMcpModal'
 import { GrokSignInModal } from '@renderer/modals/GrokSignInModal'
@@ -536,9 +537,9 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
                   setMenu(null)
                 }
               },
-              // A grok agent keeps its warm backend across Restart. This one
-              // always starts a new backend, for when that one is stuck.
-              ...(/grok/i.test(menuAgent.provider || '')
+              // Follows the effective runner (folder provider, else the default
+              // runner) and hides when always-open is off — there is no leader to drop.
+              ...(showFreshBackendRestart(menuAgent)
                 ? [{
                     label: 'Restart with fresh backend',
                     icon: 'restart' as const,

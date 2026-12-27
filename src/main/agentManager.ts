@@ -13,7 +13,7 @@ import { operateStopSet } from './operateStop'
 import { reapGrokLeader } from './leaderStop'
 import { getAlwaysOpenSessions, getDefaultProvider } from './appSettings'
 import { resolveOperateProvider } from './runnerDefaults'
-import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath } from './workspaceRoot'
+import { listLocalOfficesAsync, getCustomWorkspaceRoot, isDefaultWorkspaceRoot, knownWorkspaceRoots, isSameOrInside, rebasePath, samePath } from './workspaceRoot'
 import { parseBootTime, parseProcStat } from './runningAgents'
 import { classifyHookActivity, lastTurnFailed, liveLoopActivity, unseenLoopActivity, STALE_MS, ORPHAN_PAUSE_MAX_AGE_MS, type Activity } from './hookActivity'
 import { providerWaitFromHooks, waitDetail, type ProviderWait } from '../shared/providerOutage'
@@ -22,12 +22,13 @@ import { TodoCountsCache, type TodoCounts } from './todoCounts'
 import { todoFileFrom } from './todoStatus'
 import { isWatchNoise } from './agentUpdateForwarder'
 import { readdir as readdirAsync } from 'fs/promises'
-import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknown, attachedOwnerOf, CORRUPT_MAP_ERROR } from './characterFolders'
+import { deleteBlockedReason, protectedFolders, runsAttached, attachedModeUnknown, attachedOwnerOf, listAttached, folderKey, CORRUPT_MAP_ERROR } from './characterFolders'
 import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
 import { loopLaunchEnv } from './loopLaunchEnv'
 import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
+import { attachedFolderReason, leaderStopPlan } from './leaderShare'
 
 // How long start() waits for an in-flight `autodev leader-stop` (its 8s grace + slack).
 const LEADER_REAP_WAIT_MS = 12_000
@@ -285,6 +286,11 @@ export interface AgentState {
   path: string
   name: string
   provider?: string
+  /** Runner the loop actually uses: the folder's provider, or the default runner
+   *  when it has none. Same value needsFreshBackend uses. */
+  effectiveProvider?: string
+  /** Settings always-open sessions. Off means there is no grok leader to drop. */
+  alwaysOpenSessions?: boolean
   /** The persisted per-vendor model id ('' / undefined = provider default), read
    *  from `.autodev/settings.json` so the fleet can show the model at a glance
    *  without a `config get` per agent. */
@@ -485,6 +491,10 @@ export class AgentManager extends EventEmitter {
    * `autodev start`.
    */
   private _operating = new Map<string, OperateMeta>()
+  /** Live sessions the main process owns (leader PTYs, the user's own session)
+   *  that are not in this registry. A reason string means that session still
+   *  uses the folder, so stop() must not reap its grok leader. */
+  private _extraFolderUser: ((folder: string) => string | null) | null = null
   private readonly _registryFile = join(app.getPath('userData'), 'agents.json')
 
   /**
@@ -1182,6 +1192,7 @@ export class AgentManager extends EventEmitter {
       path,
       name: op.name || basename(path),
       provider: op.provider,
+      ...this._runnerState(path, op.provider),
       running: true,
       external: true,
       // Operated in a terminal of this app: it is here.
@@ -1348,6 +1359,7 @@ export class AgentManager extends EventEmitter {
       path,
       name: settings.sessionName || basename(path),
       provider: settings.provider,
+      ...this._runnerState(path),
       model,
       sessionName: settings.sessionName,
       wsUrl: settings.wsUrl,
@@ -1895,6 +1907,12 @@ export class AgentManager extends EventEmitter {
     return resolveOperateProvider('', getDefaultProvider())
   }
 
+  /** Effective runner + the always-open flag, for the fleet menu and readState. */
+  private _runnerState(path: string, providerHint?: string): { effectiveProvider?: string; alwaysOpenSessions: boolean } {
+    const effective = this._effectiveProvider(path, providerHint).trim()
+    return { effectiveProvider: effective || undefined, alwaysOpenSessions: getAlwaysOpenSessions() }
+  }
+
   /**
    * Should this grok loop run in "always-open" (leader) mode? True iff the app
    * setting is ON AND the workspace is grok. Gates BOTH the `AUTODEV_GROK_LEADER`
@@ -2031,12 +2049,94 @@ export class AgentManager extends EventEmitter {
     return true
   }
 
+  /** Main-process sessions (leader PTYs, a user's own session) that share a folder. */
+  setExtraFolderUser(fn: ((folder: string) => string | null) | null): void {
+    this._extraFolderUser = fn
+  }
+
+  /** Same folder after resolve, or after realpath when one side is a symlink. */
+  private _sameFolder(a: string, b: string): boolean {
+    if (samePath(a, b)) return true
+    try { return samePath(realpathSync(a), realpathSync(b)) } catch { return false }
+  }
+
+  /**
+   * Another registry row still running in this folder. The path being stopped
+   * is not a sharer of itself, and a row already in an intentional stop is
+   * winding down — the last stop of the folder is the one that may reap.
+   */
+  private _trackedSharer(path: string): string | null {
+    for (const p of this._paths) {
+      if (p === path || this._intentionalStop.has(p)) continue
+      if (!this._sameFolder(p, path)) continue
+      const op = this._operating.get(p)
+      if (op) {
+        const name = (op.name || '').trim() || basename(p)
+        return `${name} still uses this folder`
+      }
+      if (this._procs.has(p) || this._externalPid(p) !== null) return `${basename(p)} still uses this folder`
+    }
+    return null
+  }
+
+  /** Two or more character-folder mappings of this folder, one of them running here. */
+  private _attachedSharer(path: string): string | null {
+    try {
+      const key = folderKey(path)
+      const owners = listAttached().filter((a) => folderKey(a.entry.path) === key)
+      const settings = this._readJson(join(path, '.autodev', 'settings.json'))
+      const selfId = typeof settings?.agentId === 'string' && settings.agentId.trim() ? settings.agentId.trim() : undefined
+      return attachedFolderReason(selfId, owners.map((a) => ({
+        id: a.agentId,
+        name: a.entry.name,
+        slug: a.entry.slug,
+        officeSlug: a.officeSlug
+      })), (owner) => identityPresence(this._officeOnline, {
+        evidence: { folderOffice: owner.officeSlug, folderAgentId: owner.id },
+        slug: owner.slug
+      }))
+    } catch { return null }
+  }
+
+  /**
+   * A running character other than this stop that still uses the folder.
+   * `leaderPtys: false` skips the main-process PTY callback — the operate stop
+   * path's own PTY is still registered and must not count as someone else.
+   */
+  runningCharacterSharing(path: string, opts?: { leaderPtys?: boolean }): string | null {
+    if (opts?.leaderPtys !== false) {
+      const extra = this._extraFolderUser?.(path)
+      if (extra) return extra
+    }
+    return this._trackedSharer(path) ?? this._attachedSharer(path)
+  }
+
+  /**
+   * Restart vs user Stop, including a stuck grok backend and a shared folder.
+   * `restart` is the caller's keepLeader flag (true for Restart). A stuck
+   * backend would drop the leader; a sharer keeps it and the restart stays a
+   * normal one. A user Stop still tears this loop down, but does not reap a
+   * leader someone else is using.
+   */
+  leaderStopDecision(path: string, restart: boolean, opts?: { leaderPtys?: boolean }): { keepLeader: boolean; spareLeader: boolean; leaderMode: boolean } {
+    const leaderMode = this._leaderMode(path)
+    const shared = leaderMode ? this.runningCharacterSharing(path, opts) : null
+    const freshBackend = restart && leaderMode && this.needsFreshBackend(path)
+    const plan = leaderStopPlan({ restart, freshBackend, leaderMode, shared })
+    if (plan.log) this.emit('log', { path, line: `\n[${plan.log}]\n` })
+    return { keepLeader: plan.keepLeader, spareLeader: plan.spareLeader, leaderMode }
+  }
+
   /**
    * Stop a loop. `opts.keepLeader` is set by RESTART (stop→gap→start): in
    * always-open mode it sends SIGTERM to JUST the loop process (not its tree) so
    * the detached leader/keepalive reparent to init and SURVIVE, letting the fresh
    * loop re-attach to the warm session; the leader is NOT reaped. A plain Stop (no
-   * opts) is a FULL teardown: it also reaps the leader via `autodev leader-stop`.
+   * opts) is a FULL teardown: it also reaps the leader via `autodev leader-stop`,
+   * unless another running character still uses this folder — then the loop is
+   * torn down and the leader stays, and the reason is logged. A Restart whose
+   * last turn failed drops the leader (fresh backend) unless that sharer exists,
+   * in which case the restart stays a normal one.
    */
   stop(path: string, opts?: { keepLeader?: boolean }): void {
     // Mid-move the office is already fully stopped by the move itself; a stray stop
@@ -2050,9 +2150,12 @@ export class AgentManager extends EventEmitter {
     // Always-open (leader) mode changes the KILL shape: SIGTERM the loop only, keep
     // its detached leader/keepalive alive (they reparent to init), and reap the
     // leader by pid on a full teardown. Gated so the toggle-OFF / non-grok path is
-    // byte-for-byte the previous killProcessTree behavior.
-    const leaderMode = this._leaderMode(path)
-    const keepLeader = opts?.keepLeader === true
+    // byte-for-byte the previous killProcessTree behavior. A shared folder, and a
+    // stuck-backend Restart, are decided here so a user Stop (keepLeader already
+    // false) still kills this loop's descendants while leaving a shared leader up.
+    const plan = this.leaderStopDecision(path, opts?.keepLeader === true)
+    const keepLeader = plan.keepLeader
+    const leaderMode = plan.leaderMode
     // Mark as a deliberate stop so the exit handler doesn't auto-restart it, and
     // cancel any pending retry from an earlier crash.
     this._intentionalStop.add(path)
@@ -2082,13 +2185,13 @@ export class AgentManager extends EventEmitter {
         // descendant, and leaving it to run to its own boundary is why Stop looked
         // like it "kept working for minutes". Capture descendants BEFORE signaling
         // (they reparent to init the instant the loop dies).
-        const dead = (!keepLeader && child.pid) ? this._descendantPids([child.pid]) : []
+        const dead = (!keepLeader && child.pid) ? this._withoutSparedLeader(path, plan.spareLeader, this._descendantPids([child.pid])) : []
         try { child.kill('SIGTERM') } catch { /* ignore */ }
         setTimeout(() => {
           try { child.kill('SIGKILL') } catch { /* ignore */ }
           for (const d of dead) { try { process.kill(d, 'SIGKILL') } catch { /* ignore */ } }
         }, 4000).unref()
-        if (!keepLeader) this._reapLeader(path)
+        if (!keepLeader && !plan.spareLeader) this._reapLeader(path)
         return
       }
       // Snapshot the loop's descendant pids (provider subprocesses — grok tmux,
@@ -2126,7 +2229,7 @@ export class AgentManager extends EventEmitter {
       // Full teardown (user Stop) also reaps the loops' descendant tree so the
       // in-flight grok turn dies now instead of running to its boundary (minutes);
       // a keep-leader restart preserves the warm session (no descendant reap).
-      const dead = !keepLeader ? this._descendantPids(pids) : []
+      const dead = !keepLeader ? this._withoutSparedLeader(path, plan.spareLeader, this._descendantPids(pids)) : []
       for (const pid of pids) {
         this.emit('log', { path, line: `\n[stopping external loop pid=${pid}${keepLeader ? ' (keep-leader)' : ''}]\n` })
         try { process.kill(pid, 'SIGTERM') } catch { /* ignore */ }
@@ -2136,7 +2239,7 @@ export class AgentManager extends EventEmitter {
           for (const pid of [...pids, ...dead]) { try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ } }
         }, 4000).unref()
       }
-      if (!keepLeader) this._reapLeader(path)
+      if (!keepLeader && !plan.spareLeader) this._reapLeader(path)
       return
     }
     const tree = this._descendantPids(pids)
@@ -2149,6 +2252,21 @@ export class AgentManager extends EventEmitter {
         for (const pid of [...pids, ...tree]) { try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ } }
       }, 4000).unref()
     }
+  }
+
+  /**
+   * Drop the folder's grok leader + keepalive trees (pids from leader.json) from
+   * a descendant reap. While the loop that spawned the leader is alive the leader
+   * is still its ppid-descendant, so a full-teardown tree kill would take down
+   * the leader a sharer is still using even though `_reapLeader` was skipped.
+   */
+  private _withoutSparedLeader(path: string, spare: boolean, pids: number[]): number[] {
+    if (!spare || pids.length === 0) return pids
+    const info = this._readJson(join(path, '.autodev', 'leader.json'))
+    const roots = [info?.pid, info?.keepalivePid].filter((p): p is number => Number.isInteger(p) && p > 1)
+    if (roots.length === 0) return pids
+    const keep = new Set([...roots, ...this._descendantPids(roots)])
+    return pids.filter((p) => !keep.has(p))
   }
 
   /** pid/ppid rows from /proc. Empty outside Linux (no /proc). */

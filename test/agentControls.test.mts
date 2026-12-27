@@ -6,7 +6,8 @@ import {
   menuCloseToken,
   operateButtonState,
   stopButtonState,
-  tabShowsStop
+  tabShowsStop,
+  tabStopWhenMissing
 } from '../src/renderer/src/components/office/agentControls.ts'
 
 test('Stop shows for a running, starting, failing, or stuck agent', () => {
@@ -47,6 +48,15 @@ test('Operate is disabled and reads Connecting… while the click is in flight',
 test('Stop reads Stopping… and is disabled until the agent has stopped', () => {
   assert.deepEqual(stopButtonState({ pending: true }), { label: 'Stopping…', disabled: true })
   assert.deepEqual(stopButtonState({ pending: false }), { label: 'Stop', disabled: false })
+})
+
+test('a missing agent closes the tab; a log-only tab says Close', () => {
+  assert.deepEqual(tabStopWhenMissing('log', false), { closeTab: true, verb: 'Close' })
+  assert.deepEqual(tabStopWhenMissing('pty', false), { closeTab: true, verb: 'Stop' })
+  assert.deepEqual(tabStopWhenMissing('log', true), { closeTab: false, verb: 'Stop' })
+  assert.deepEqual(tabStopWhenMissing('pty', true), { closeTab: false, verb: 'Stop' })
+  assert.deepEqual(stopButtonState({ pending: false, verb: 'Close' }), { label: 'Close', disabled: false })
+  assert.deepEqual(stopButtonState({ pending: true, verb: 'Close' }), { label: 'Closing…', disabled: true })
 })
 
 test('a tab shows Stop for a live, failed, or loop pane, never for the user’s own session', () => {

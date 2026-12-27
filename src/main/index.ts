@@ -809,6 +809,19 @@ function reapLeaderOnUserStop(id: string, keepLeader = false): void {
   leaderRoots.delete(cwd)
 }
 
+// A card Restart / Stop goes through AgentManager, which cannot see these PTYs.
+// Another live session in the same folder keeps the grok leader.
+manager.setExtraFolderUser((folder) => {
+  for (const id of leaderPtyIds) {
+    const cwd = operatePtyCwd.get(id)
+    if (cwd && ws.samePath(cwd, folder)) return 'another session still uses this folder'
+  }
+  for (const s of ownSessionPtys.values()) {
+    if (ws.samePath(s.folder, folder)) return 'another session still uses this folder'
+  }
+  return null
+})
+
 ptys.on('exit', (d) => {
   broadcast('pty:exit', d)
   ownSessionEnded(d.id)
@@ -870,21 +883,24 @@ ipcMain.handle('agent:start', async (_e, path: string, provider?: string) => {
   return manager.start(path, provider)
 })
 ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
-  // A Restart (keepLeader) of a grok agent whose last turn failed drops the warm
-  // leader anyway: a stuck backend fails every turn at once, and reattaching to
-  // it would make the Restart a no-op. Healthy agents keep the leader.
-  if (keepLeader === true && manager.needsFreshBackend(path)) keepLeader = false
   // A locally-operated office character (Change 1) has no loop to stop — map Stop
   // to closing its Operate PTY (owned by the renderer's term registry, keyed by
   // id). Killing the PTY fires ptys 'exit' → manager.endOperate, which drops the
   // row. If no PTY is tracked (edge), just drop the tracked entry.
+  // leaderPtys is off here: this stop's own PTY is still in leaderPtyIds, and
+  // counting it would look like a second session. reapLeaderOnUserStop drops
+  // that id first, then keeps the leader when another PTY remains. A tracked
+  // or attached character in the same folder is a real sharer and also keeps it.
+  // A stuck Restart (keepLeader, last turn failed) is decided inside that plan
+  // and inside AgentManager.stop for a normal loop.
   if (manager.isOperating(path)) {
+    const plan = manager.leaderStopDecision(path, keepLeader === true, { leaderPtys: false })
     let killed = false
     for (const [id, cwd] of operatePtyCwd) if (cwd === path) {
       // Capture the OS pid BEFORE kill() drops the entry, then reap grok's whole
       // child tree (essential on Windows where the PTY kill leaves it alive).
       const pid = ptys.pidOf(id)
-      reapLeaderOnUserStop(id, keepLeader === true)
+      reapLeaderOnUserStop(id, plan.keepLeader || plan.spareLeader)
       ptys.kill(id); killed = true
       killTree(pid)
     }

@@ -58,10 +58,21 @@ export function operateButtonState(input: { connected: boolean; pending: boolean
   return { label: input.connected ? 'Operate' : 'Connect', disabled: false }
 }
 
-export function stopButtonState(input: { pending: boolean }): { label: string; disabled: boolean } {
+export function stopButtonState(input: { pending: boolean; verb?: 'Stop' | 'Close' }): { label: string; disabled: boolean } {
+  const close = input.verb === 'Close'
   return input.pending
-    ? { label: 'Stopping…', disabled: true }
-    : { label: 'Stop', disabled: false }
+    ? { label: close ? 'Closing…' : 'Stopping…', disabled: true }
+    : { label: close ? 'Close' : 'Stop', disabled: false }
+}
+
+/**
+ * A bottom-panel Stop whose character is gone. The click closes the tab.
+ * A log tab only hides the view, so the label says Close. A pty tab still
+ * ends the session, so it stays Stop.
+ */
+export function tabStopWhenMissing(kind: string, agentFound: boolean): { closeTab: boolean; verb: 'Stop' | 'Close' } {
+  if (agentFound) return { closeTab: false, verb: 'Stop' }
+  return { closeTab: true, verb: kind === 'log' ? 'Close' : 'Stop' }
 }
 
 /**
