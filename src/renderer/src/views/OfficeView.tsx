@@ -1575,7 +1575,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
       let same = true
       for (const [k, v] of m) {
         const p = prev.get(k)
-        if (!p || p.status !== v.status || p.tone !== v.tone || p.preview !== v.preview || p.pin !== v.pin) { same = false; break }
+        if (!p || p.status !== v.status || p.tone !== v.tone || p.preview !== v.preview || p.pin !== v.pin || p.dot !== v.dot) { same = false; break }
       }
       if (same) return prev
     }

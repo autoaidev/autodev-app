@@ -52,7 +52,7 @@ const PIXEL_GRID = [
   '.bbbbb.',
   '..b.b..'
 ]
-function PixelMark({ size = 18 }: { size?: number }): React.JSX.Element {
+export function PixelMark({ size = 18 }: { size?: number }): React.JSX.Element {
   const cols = PIXEL_GRID[0].length
   const rows = PIXEL_GRID.length
   const cell = 2
@@ -507,9 +507,8 @@ export function AppShell({
                   aria-label={searchPlaceholder ?? 'Filter'}
                 />
               )}
-              {running != null && (
-                <RunPill running={running} onOpen={() => navigate('fleet')} />
-              )}
+              {/* No run pill here: the Modern status bar along the bottom says how
+                  many agents run, on every screen. */}
               {connectionLabel && <ConnectionPill label={connectionLabel} />}
               {right}
             </div>

@@ -47,6 +47,9 @@ export type IconName =
   | 'spinner'    // open arc — pair with the .ad-spin class for a loading spinner
   | 'monitor'    // a screen on a stand (the agent's workspace panel)
   | 'arrow-up'   // send a message
+  | 'sidebar'    // a window with a left column (show / hide the sidebar)
+  | 'plug'       // a two-pin plug (MCP servers / integrations)
+  | 'compose'    // a square with a pencil (start something new)
 
 type Kind = 'stroke' | 'fill'
 
@@ -224,6 +227,21 @@ const G: Record<IconName, Glyph> = {
   'arrow-up': {
     vb: '0 0 14 14', kind: 'stroke', sw: 1.6,
     body: <path d="M7 11.5v-9M3.2 6.2 7 2.5l3.8 3.7" />
+  },
+  // A window with a left column — shows / hides the Modern sidebar.
+  sidebar: {
+    vb: '0 0 14 14', kind: 'stroke', sw: 1.3,
+    body: <><rect x="1.5" y="2.2" width="11" height="9.6" rx="1.8" /><path d="M5.2 2.2v9.6" /></>
+  },
+  // A two-pin plug — MCP servers (the tools an agent is plugged into).
+  plug: {
+    vb: '0 0 14 14', kind: 'stroke', sw: 1.3,
+    body: <path d="M5 1.8v2.6M9 1.8v2.6M3.4 4.4h7.2v2.2a3.6 3.6 0 0 1-7.2 0zM7 10.2v2" />
+  },
+  // A square with a pencil — start something new.
+  compose: {
+    vb: '0 0 14 14', kind: 'stroke', sw: 1.3,
+    body: <><path d="M6.4 2.4H3.6a1.4 1.4 0 0 0-1.4 1.4v6.6a1.4 1.4 0 0 0 1.4 1.4h6.6a1.4 1.4 0 0 0 1.4-1.4V7.6" /><path d="M10.4 1.9a1.1 1.1 0 0 1 1.6 1.6L7.2 8.3l-2.1.5.5-2.1z" /></>
   },
   // Five-point star — pin/favourite, PINNED (solid, tinted by currentColor).
   'star-fill': {

@@ -24,6 +24,7 @@ import { useAgents } from '@renderer/services/agentStore'
 import { useTheme, type ThemePref } from '@renderer/services/theme'
 import { useSkin, SKINS } from '@renderer/services/skin'
 import { TailPath } from '@renderer/components/TailPath'
+import { onSettingsSectionRequest, takeSettingsSection } from '@renderer/services/sidebarSlot'
 import { CloudAgentsSection } from '@renderer/components/settings/CloudAgentsSection'
 import { applyPathRemap } from '@renderer/services/pathRemap'
 import {
@@ -779,6 +780,18 @@ export function SettingsView2({ visible = true }: { visible?: boolean } = {}): J
     setActive(id)
     sectionRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [])
+
+  // The Modern sidebar's "MCP servers" row opens Settings on that section. The
+  // request is kept until Settings is shown (it mounts on its first visit).
+  useEffect(() => {
+    const take = (): void => {
+      if (!visible) return
+      const id = takeSettingsSection()
+      if (id && NAV_ALL.some((n) => n.id === id)) requestAnimationFrame(() => goTo(id as SectionId))
+    }
+    take()
+    return onSettingsSectionRequest(take)
+  }, [visible, goTo])
 
   const looksValid = useCallback((v: string): boolean => {
     const s = v.trim()

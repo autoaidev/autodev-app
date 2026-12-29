@@ -110,7 +110,7 @@ export function rowViewOf(c: {
   paneEnd?: 'needs-auth' | 'error' | null
   /** The human sentence for that end (sidebar preview). */
   endMessage?: string
-}): { status: string; tone: NavTone; preview: string; pin: boolean } {
+}): { status: string; tone: NavTone; preview: string; pin: boolean; dot: DotKind } {
   const st = characterStatus({ online: c.online, needsYou: false, needsAuth: c.needsAuth, working: c.working, waitingFor: c.waitingFor, paneEnd: c.paneEnd })
   const pin = st.key === 'sign-in' || st.key === 'needs-you' || st.key === 'error'
   const tone: NavTone = pin ? 'attention' : st.key === 'waiting' ? 'waiting' : st.key === 'working' ? 'working' : st.key === 'offline' ? 'offline' : 'idle'
@@ -123,5 +123,94 @@ export function rowViewOf(c: {
         : c.working && c.text
           ? c.text
           : c.role || ''
-  return { status: st.label, tone, preview, pin }
+  const dot: DotKind = st.key === 'error' ? 'error' : pin ? 'attention' : tone
+  return { status: st.label, tone, preview, pin, dot }
+}
+
+/**
+ * The status dot beside a name in the sidebar. One colour per state the user can
+ * tell apart at a glance: running (green), idle (grey ring), needs you / sign-in
+ * (amber), error (red), waiting out a provider outage (amber ring), offline (none).
+ */
+export type DotKind = 'working' | 'idle' | 'attention' | 'error' | 'waiting' | 'offline'
+
+/** Words for a dot, for screen readers and the collapsed rail's tooltips. */
+export function dotLabel(d: DotKind): string {
+  switch (d) {
+    case 'working': return 'Working'
+    case 'idle': return 'Idle'
+    case 'attention': return 'Needs you'
+    case 'error': return 'Error'
+    case 'waiting': return 'Waiting for the provider'
+    default: return 'Offline'
+  }
+}
+
+/** The strongest dot of an office's characters (for its row in the collapsed rail). */
+export function officeDot(dots: readonly DotKind[]): DotKind {
+  const order: DotKind[] = ['error', 'attention', 'working', 'waiting', 'idle', 'offline']
+  for (const d of order) if (dots.includes(d)) return d
+  return 'offline'
+}
+
+/**
+ * The PINNED block on top of the navigator: every character the user starred, in
+ * office order then the office's own character order. The star is the same one the
+ * office cards and the character header use (services/pinnedAgents, per office).
+ * A search hides the block: the matches are listed under their offices already.
+ */
+export function buildPinned<C extends NavCharacter>(
+  offices: readonly NavOffice<C>[],
+  isPinned: (officeSlug: string, id: string) => boolean,
+  query = ''
+): { office: NavOffice<C>; agent: C }[] {
+  if (query.trim()) return []
+  const out: { office: NavOffice<C>; agent: C }[] = []
+  for (const o of offices) for (const a of o.agents) if (isPinned(o.slug, a.id)) out.push({ office: o, agent: a })
+  return out
+}
+
+/** Which sections are folded, persisted per section key (an office slug, or one of
+ *  the fixed blocks below). Unknown / corrupt storage reads as "no choice made". */
+export const OPEN_KEY = 'autodev.modern.navOpen'
+export const SEC_PINNED = '\u0000pinned'
+export const SEC_NEEDS = '\u0000needs'
+export const SEC_OFFICES = '\u0000offices'
+export const SEC_LOOSE = '\u0000loose'
+
+type Store = Pick<Storage, 'getItem' | 'setItem'> | null | undefined
+
+export function readOpenState(store: Store): Record<string, boolean> {
+  try {
+    const v = JSON.parse(store?.getItem(OPEN_KEY) || '{}') as unknown
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+    const out: Record<string, boolean> = {}
+    for (const [k, b] of Object.entries(v as Record<string, unknown>)) if (typeof b === 'boolean') out[k] = b
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** Save one section's fold choice; returns the new map (also when storage fails). */
+export function writeOpenState(store: Store, prev: Readonly<Record<string, boolean>>, key: string, open: boolean): Record<string, boolean> {
+  const next = { ...prev, [key]: open }
+  try { store?.setItem(OPEN_KEY, JSON.stringify(next)) } catch { /* kept for this session only */ }
+  return next
+}
+
+/**
+ * Arrow-key movement through the sidebar's rows (a roving focus): Up / Down step,
+ * Home / End jump, and the ends stop (no wrap — a wrap from the last office to the
+ * New agent row reads as a jump). -1 = not a navigation key.
+ */
+export function nextFocus(index: number, key: string, count: number): number {
+  if (count <= 0) return -1
+  switch (key) {
+    case 'ArrowDown': return index < 0 ? 0 : Math.min(count - 1, index + 1)
+    case 'ArrowUp': return index < 0 ? count - 1 : Math.max(0, index - 1)
+    case 'Home': return 0
+    case 'End': return count - 1
+    default: return -1
+  }
 }
