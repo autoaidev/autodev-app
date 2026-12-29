@@ -48,3 +48,10 @@ test('inline markdown stays on one line and still drops a style attribute', () =
   assert.doesNotMatch(html, /\sstyle\s*=/i)
   assert.doesNotMatch(html, /<br\s*\/?>/i)
 })
+
+test('task-list items keep their checked state without an <input>', () => {
+  const html = renderMarkdown('- [x] shipped\n- [ ] next')
+  assert.doesNotMatch(html, /<input[\s>]/i)
+  assert.match(html, /<li>\u2611 shipped<\/li>/)
+  assert.match(html, /<li>\u2610 next<\/li>/)
+})

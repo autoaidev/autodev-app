@@ -64,6 +64,9 @@ function getPurify(): PurifyLike {
  */
 
 marked.setOptions({ async: false, breaks: true, gfm: true })
+// GFM task lists render `<input type="checkbox" disabled>`, and `input` is a
+// forbidden tag, so `- [x] done` would lose its state. Render the box as text.
+marked.use({ renderer: { checkbox({ checked }) { return checked ? '\u2611 ' : '\u2610 ' } } })
 
 // ONE sanitize + link-hardening pass, shared by both renderers. DOMPurify keeps the
 // href but drops target, so re-add a safe external target on every anchor.

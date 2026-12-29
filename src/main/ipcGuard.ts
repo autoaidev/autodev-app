@@ -25,6 +25,8 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/
 const CONFIG_KEY = /^[A-Za-z][A-Za-z0-9_]{0,64}$/
 const PROVIDER_TOKEN = /^[A-Za-z0-9._-]{1,64}$/
 const PROVIDERS = new Set<string>(LAUNCHABLE_PROVIDER_IDS)
+/** A bare executable name resolved on PATH (`node`, `node.exe`). */
+const BARE_BIN = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/
 
 const LAUNCH_ENV_FLAGS = new Set(['NODE_NO_WARNINGS', 'ELECTRON_RUN_AS_NODE', 'AUTODEV_GROK_LEADER', 'AUTODEV_ATTACHED'])
 const LAUNCH_UNSET = new Set(['AUTODEV_ATTACHED', 'AUTODEV_EXIT_WITH_PARENT', 'ELECTRON_RUN_AS_NODE'])
@@ -387,7 +389,10 @@ export function validatePtySpawn(id: unknown, opts: unknown, ctx: PtyGuardContex
 function validateDirectLaunch(launch: LaunchLike, cwd: string, ctx: PtyGuardContext): boolean {
   if (!ctx.cliJs || !Array.isArray(launch.args) || launch.args.length !== 5) return false
   const file = typeof launch.file === 'string' ? launch.file : ''
-  if (!ctx.nodeBins.some((b) => typeof b === 'string' && b.trim() && sameFile(file, b, ctx.realpath))) return false
+  // nodeRunner() may pick a bare `node` (found on PATH: Windows, Homebrew, nvm) —
+  // the app itself chose that name, so an exact match is the same binary.
+  const bareSame = (b: string): boolean => b === file && BARE_BIN.test(b)
+  if (!ctx.nodeBins.some((b) => typeof b === 'string' && b.trim() && (bareSame(b) || sameFile(file, b, ctx.realpath)))) return false
   const args = launch.args
   if (!args.every((a) => typeof a === 'string')) return false
   const [cli, sub, dir, flag, provider] = args as string[]

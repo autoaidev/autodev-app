@@ -11,7 +11,7 @@ import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS,
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner, peekSystemNode } from './cli'
-import { logIpcRefusal, validateCliRun, validateOpenPath, validateOutputPath, validatePtySpawn } from './ipcGuard'
+import { canonicalPath, logIpcRefusal, validateCliRun, validateOpenPath, validateOutputPath, validatePtySpawn } from './ipcGuard'
 import { sendProductPageView } from './productAnalytics'
 import { runMcpDoctor, reapMcpDoctors } from './mcpDoctor'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
@@ -38,7 +38,7 @@ import {
   parseOpenFolderArg,
   isWindows
 } from './shellIntegration'
-import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, promises as fsp } from 'fs'
+import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, statSync, promises as fsp } from 'fs'
 import { homedir, hostname } from 'os'
 import { fetchAuthProviders } from './authProviders'
 import { cancelDesktopOAuth, runDesktopOAuth } from './oauthFlow'
@@ -258,6 +258,9 @@ if (!gotSingleInstanceLock) {
  */
 function deliverOpenFolder(p: string): void {
   if (!p) return
+  // The OS handed us this folder (Explorer "Open with AutoDev"), not the renderer:
+  // the "open as agent" flow inits it, and init/config/pty must accept it.
+  pickedDirs.add(p)
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore()
     if (!mainWindow.isVisible()) mainWindow.show()
@@ -1007,12 +1010,16 @@ ipcMain.handle('agent:mcpTools', (_e, path: string, name: string) => manager.mcp
 ipcMain.handle('mcp:detect', (_e, path: string) => manager.mcpDetect(path))
 // Will a folder's AutoDev / npx MCP entries start? The CLI's `mcp doctor` (mcpDoctor.ts).
 ipcMain.handle('mcp:doctor', (_e, dir: string, opts?: { full?: boolean; repair?: boolean; force?: boolean }) => {
+  // The doctor never runs anything from the folder (see autodev-cli mcpDoctor.ts),
+  // and the folder picker checks a running session's folder BEFORE it is attached
+  // (so it is in no root yet). Canonicalise; runMcpDoctor still needs a real dir.
   const check = validateOpenPath(dir, guardRoots(), safeRealpath)
-  if (!check.ok) {
-    logIpcRefusal('mcp:doctor', check.error)
-    return { ok: false as const, error: check.error }
+  const path = check.ok ? check.path : (typeof dir === 'string' ? canonicalPath(dir, safeRealpath) : null)
+  if (!path) {
+    logIpcRefusal('mcp:doctor', 'Refusing mcp:doctor: not an absolute folder.')
+    return { ok: false as const, error: 'No folder to check.' }
   }
-  return runMcpDoctor(check.path, { full: opts?.full === true, repair: opts?.repair === true, force: opts?.force === true }, { cliJs: resolveCliJs, runner: nodeRunner, killTree })
+  return runMcpDoctor(path, { full: opts?.full === true, repair: opts?.repair === true, force: opts?.force === true }, { cliJs: resolveCliJs, runner: nodeRunner, killTree })
 })
 ipcMain.handle('mcp:enableApp', (_e, opts: { path: string; app: string; gimpClient?: string }) =>
   manager.mcpEnableApp(opts)
@@ -1126,6 +1133,15 @@ ipcMain.handle('shell:openPath', (_e, p: string) => {
   if (!check.ok) {
     logIpcRefusal('shell:openPath', check.error)
     return check.error
+  }
+  // Workspaces hold agent-written files, and openPath on a file runs its default
+  // handler (an .exe/.bat/.desktop/.app executes). The UI opens folders and
+  // TODO.md; a file must be a plain document.
+  let isFile = false
+  try { isFile = statSync(check.path).isFile() } catch { /* missing: openPath reports it */ }
+  if (isFile && !/\.(md|markdown|txt|log|json|jsonl)$/i.test(check.path)) {
+    logIpcRefusal('shell:openPath', 'Refusing to open a file that is not a document.')
+    return 'Refusing to open a file that is not a document.'
   }
   return shell.openPath(check.path)
 })

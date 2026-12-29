@@ -150,6 +150,10 @@ function extract(appimage) {
   // Fresh directory. `--appimage-extract` writes ./squashfs-root in cwd, and a
   // fixed path would let a pre-existing AppRun survive next to a good hash.
   const parent = fs.mkdtempSync(path.join(CACHE, 'unpack-'));
+  // Mark who runs from this tree: a second launch (single-instance relay, a
+  // second terminal) must not delete the files a running app still loads
+  // (resources/autodev-cli, node-pty, the binary used as Node).
+  try { fs.writeFileSync(path.join(parent, OWNER_FILE), String(process.pid)); } catch { /* treated as stale */ }
   const root = path.join(parent, 'squashfs-root');
   const appRun = path.join(root, 'AppRun');
   const r = spawnSync(appimage, ['--appimage-extract'], {
@@ -194,13 +198,24 @@ function sandboxPlan({ argv, envFlag, restricted, suid, debUrl }) {
   return { args: [], warnings: [] };
 }
 
+const OWNER_FILE = 'owner.pid';
+
+/** True when another live launcher runs the app out of `dir`. */
+function inUseByOther(dir) {
+  let pid;
+  try { pid = Number(fs.readFileSync(path.join(dir, OWNER_FILE), 'utf8').trim()); } catch { return false; }
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return !!(err && err.code === 'EPERM'); }
+}
+
 function dropExtract() {
   let names = [];
   try { names = fs.readdirSync(CACHE); } catch { return false; }
   let removed = false;
   for (const name of names) {
-    // Legacy fixed extract, and every fresh unpack-* directory.
+    // Legacy fixed extract, and every unpack-* directory no live launcher owns.
     if (name !== 'squashfs-root' && !name.startsWith('unpack-')) continue;
+    if (name.startsWith('unpack-') && inUseByOther(path.join(CACHE, name))) continue;
     try { fs.rmSync(path.join(CACHE, name), { recursive: true, force: true }); removed = true; } catch { /* already gone */ }
   }
   return removed;
@@ -252,10 +267,14 @@ async function main() {
 
   const child = spawn(unpacked.appRun, args, { stdio: 'inherit', env: cleanEnv() });
   child.on('error', (err) => die(`could not start the app: ${err.message}`));
-  child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 0));
+  child.on('exit', (code, signal) => {
+    // This launch's tree is single-use; the next launch unpacks the verified image again.
+    try { fs.rmSync(path.dirname(unpacked.root), { recursive: true, force: true }); } catch { /* next launch cleans it */ }
+    process.exit(signal ? 1 : code ?? 0);
+  });
 }
 
-module.exports = { cleanEnv, sandboxPlan, sha256File };
+module.exports = { cleanEnv, sandboxPlan, sha256File, inUseByOther };
 
 if (require.main === module) {
   main().catch((err) => die(err && err.stack ? err.stack : String(err)));

@@ -208,6 +208,21 @@ test('pty:spawn accepts the ACP loop argv and rejects a tampered launch', () => 
   if (!blank.ok) assert.equal(blank.error, 'Refusing pty:spawn: launch is not allowed.')
 })
 
+test('pty:spawn accepts the bare `node` nodeRunner picks from PATH (Windows, Homebrew, nvm)', () => {
+  // findSystemNode() returns the candidate it probed, and the last candidate is the
+  // bare name 'node'. Every machine whose Node is not /usr/bin or /usr/local/bin
+  // gets launch.file === 'node'; the ACP loop must still start there.
+  const bare = { ...ctx, nodeBins: [process.execPath, 'node'] }
+  const built = buildLoopOperateLaunch({ nodeCmd: 'node', cliJs: '/work/cli.js', dir: '/work/proj', provider: 'grok-acp' })
+  const ok = validatePtySpawn('op-office-agent', { cwd: '/work/proj', command: built.command, launch: built.launch }, bare)
+  assert.equal(ok.ok, true, JSON.stringify(ok))
+  // A bare name the app did not choose is still refused.
+  const other = validatePtySpawn('op-office-agent', { cwd: '/work/proj', launch: { ...built.launch, file: 'sh' } }, bare)
+  assert.equal(other.ok, false)
+  const notChosen = validatePtySpawn('op-office-agent', { cwd: '/work/proj', launch: built.launch }, ctx)
+  assert.equal(notChosen.ok, false)
+})
+
 test('refusal log lines do not keep newlines', () => {
   let line = ''
   logIpcRefusal('cli:run', 'Refusing cli:run: command is not allowed.\n[ipc] forged', (l) => { line = l })

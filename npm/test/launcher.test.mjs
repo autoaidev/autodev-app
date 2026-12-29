@@ -188,3 +188,17 @@ test('non-linux/x64 is refused with a clear message, not a broken download', () 
   assert.strictEqual(PKG.os?.[0], 'linux', 'package os field must gate installs too');
   assert.strictEqual(PKG.cpu?.[0], 'x64');
 });
+
+test('a second launch keeps the unpacked tree a live launcher still runs from', () => {
+  const { inUseByOther } = createRequire(import.meta.url)(BIN);
+  const live = scratch('unpack-live-');
+  fs.writeFileSync(path.join(live, 'owner.pid'), String(process.ppid));
+  assert.strictEqual(inUseByOther(live), true, 'a live owner pid keeps its tree');
+  const own = scratch('unpack-own-');
+  fs.writeFileSync(path.join(own, 'owner.pid'), String(process.pid));
+  assert.strictEqual(inUseByOther(own), false, 'our own tree is ours to replace');
+  const stale = scratch('unpack-stale-');
+  fs.writeFileSync(path.join(stale, 'owner.pid'), '2147483646');
+  assert.strictEqual(inUseByOther(stale), false, 'a dead owner leaves a stale tree');
+  assert.strictEqual(inUseByOther(scratch('unpack-none-')), false, 'no marker = stale');
+});
