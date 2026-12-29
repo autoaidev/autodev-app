@@ -19,7 +19,7 @@ import { requestNewAgent, useSelectedAgentPath } from '@renderer/services/agentS
 import { agentHeadline } from '@renderer/services/model'
 import { NavRow } from './OfficeNavigator'
 import { nextFocus } from './navModel'
-import { accountInitials, agentDot, filterRows, rowPreview, rowStatus } from './sidebarModel'
+import { accountInitials, agentDot, filterRows, rowPreview } from './sidebarModel'
 import { isRail, onWidth, readCollapsed, toggleSide, writeCollapsed, type SideState } from './sidebarLayout'
 import './modern.css'
 
@@ -156,19 +156,34 @@ export function ModernSidebar({
     onNav(s.id)
   }
 
-  // Roving focus: ↑ / ↓ / Home / End step through every row of the sidebar.
-  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>): void => {
-    const t = e.target as HTMLElement
-    if (t.tagName === 'INPUT' && e.key !== 'ArrowDown') return
-    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-nav]')].filter((el) => el.offsetParent !== null)
-    const i = nextFocus(items.indexOf(t), e.key, items.length)
-    if (i < 0) return
-    e.preventDefault()
-    items[i]?.focus()
-  }
+  // Roving focus: ↑ / ↓ / Home / End step through every row of the sidebar. A
+  // NATIVE listener on purpose: the office rows are rendered by OfficeView through a
+  // portal, and React sends a portal's events up OfficeView's tree, not this one —
+  // a React onKeyDown here never saw a key pressed on an office or character row.
+  const asideRef = React.useRef<HTMLElement>(null)
+  React.useEffect(() => {
+    const el = asideRef.current
+    if (!el) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
+      const t = e.target as HTMLElement
+      if (t.tagName === 'INPUT' && e.key !== 'ArrowDown') return
+      if (t.closest('[role="menu"]')) return // an open menu moves its own focus
+      const items = [...el.querySelectorAll<HTMLElement>('[data-nav]')].filter((n) => n.offsetParent !== null)
+      const i = nextFocus(items.indexOf(t), e.key, items.length)
+      if (i < 0) return
+      e.preventDefault()
+      // Scroll by hand ('nearest' + the rows' scroll-margin), so the ring is not cut
+      // off at the list's edge.
+      items[i]?.focus({ preventScroll: true })
+      items[i]?.scrollIntoView({ block: 'nearest' })
+    }
+    el.addEventListener('keydown', onKey)
+    return () => el.removeEventListener('keydown', onKey)
+  }, [])
 
   return (
-    <aside className={'md-side' + (rail ? ' is-rail' : '')} aria-label="Offices, agents and navigation" onKeyDown={onKeyDown}>
+    <aside ref={asideRef} className={'md-side' + (rail ? ' is-rail' : '')} aria-label="Offices, agents and navigation">
       <div className="md-top">
         <button
           type="button"
@@ -333,7 +348,7 @@ function FallbackList({ activeNav, rail }: { activeNav: NavId; rail: boolean }):
                   onPick={open}
                   name={agentHeadline(a)}
                   dot={agentDot(a)}
-                  status={a.activity === 'working' ? rowStatus(a) : ''}
+                  status=''
                   tone={a.activity === 'working' ? 'working' : a.running ? 'idle' : 'offline'}
                   dim={!a.running}
                   preview={rowPreview(a).text}

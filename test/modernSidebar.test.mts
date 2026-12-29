@@ -185,3 +185,17 @@ test('Classic is untouched: the sidebar and the status bar render only in Modern
   const tokens = read('src/renderer/src/ui/skins/modern.css')
   assert.match(tokens, /--md-status-h:\s*28px/)
 })
+
+test('arrow keys reach the office rows: the roving handler is native, not React', () => {
+  // The office navigator is portalled in by OfficeView, and React sends a portal's
+  // events up OfficeView's tree, so a React onKeyDown on the <aside> never saw a key
+  // pressed on an office or character row (critic run: focus stayed put).
+  const src = read('src/renderer/src/components/modern/ModernSidebar.tsx')
+  assert.match(src, /addEventListener\('keydown'/)
+  assert.doesNotMatch(src, /<aside[^>]*onKeyDown=/)
+})
+
+test('Fleet ends in one bar in Modern: an idle bulk bar is hidden', () => {
+  assert.match(read('src/renderer/src/components/fleet/FleetStatusBar.tsx'), /data-idle=\{!hasSel && showing === total/)
+  assert.match(read('src/renderer/src/ui/skins/modern.css'), /:root\[data-skin='modern'\] \.fleet-bulkbar\[data-idle='true'\] \{ display: none/)
+})

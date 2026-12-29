@@ -329,9 +329,6 @@
 :root[data-skin='modern'] .dv-chat__composer {
   margin: 8px max(24px, calc((100% - 760px) / 2)) 20px;
 }
-/* On the dark own-bubble the mark takes the bubble's ink, a step quieter. */
-:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__delivery,
-:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__delivery.is-delivered { color: var(--md-bubble-own-ink); opacity: .78; }
 /* Same column as the composer, inset to its rounded corner. */
 :root[data-skin='modern'] .dv-chat__sendnote {
   margin: 4px calc(max(24px, (100% - 760px) / 2) + 20px) -4px;
@@ -424,7 +421,6 @@
 }
 
 /* a folded long message: its "Show more" reads on either bubble */
-:root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__more { color: var(--md-bubble-own-ink); }
 :root[data-skin='modern'] .dv-chat__more { font-size: 13px; }
 
 /* No hover-only affordances: the table's pin star is always there (dim until pinned). */
@@ -438,3 +434,7 @@
 /* Modern's page header already names the screen ("Sessions", "Settings", "Fleet");
    the screen's own copy of that word, right under it, said it twice. */
 :root[data-skin='modern'] .ad-dup-title { display: none !important; }
+
+/* Fleet: with nothing selected and nothing filtered out, its bulk bar has nothing to
+   say. Hidden, so the screen ends in one bar (the app's status bar), not two. */
+:root[data-skin='modern'] .fleet-bulkbar[data-idle='true'] { display: none !important; }

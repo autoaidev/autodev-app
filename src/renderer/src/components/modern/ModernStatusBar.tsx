@@ -1,6 +1,6 @@
 import React from 'react'
 import { useOfficeConnection } from '@renderer/services/officeService'
-import { useAgentElapsed, useAgents, useFleetCounts } from '@renderer/services/agentStore'
+import { useAgent, useAgentElapsed, useFleetCounts } from '@renderer/services/agentStore'
 import { useSelectedAgentPath } from '@renderer/services/agentSelection'
 import { useAppActions } from '@renderer/services/appActions'
 import { openFirstNeeds, useSidebar } from '@renderer/services/sidebarSlot'
@@ -20,9 +20,9 @@ export function ModernStatusBar({ activeNav, onNav }: { activeNav: NavId; onNav:
   const { subject: officeSubject, needs } = useSidebar()
   const { focusAttention } = useAppActions()
   const selectedPath = useSelectedAgentPath()
-  const agents = useAgents()
-  const onAgents = activeNav === 'agents'
-  const agent = onAgents && selectedPath ? agents.find((a) => a.path === selectedPath) : undefined
+  // useAgent, not useAgents().find: the bar is on every screen and should re-render
+  // when the open agent changes, not on every change anywhere in the fleet.
+  const agent = useAgent(activeNav === 'agents' ? selectedPath : undefined)
   const elapsed = useAgentElapsed(agent?.path)
 
   const subject = agent

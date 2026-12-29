@@ -2,7 +2,7 @@
  * The Modern sidebar's width mode, as pure rules (unit-tested in
  * test/modernSidebar.test.mts).
  *
- * Two modes: the full sidebar, and a 56px rail of icons. The owner's rule for the
+ * Two modes: the full sidebar, and a 56px rail of icons. The rule for the
  * layout: side panels are never stacked above or below the content — on a tall,
  * narrow (portrait) window the sidebar stays beside the content, only narrower. So
  * the width decides the mode, never the height:

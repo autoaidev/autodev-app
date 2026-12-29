@@ -127,7 +127,18 @@
   overflow-y: auto;
   padding: 0 8px 16px;
   scrollbar-gutter: stable;
+  /* A thin thumb that shows only while the list is pointed at or has focus: no
+     grey bar standing beside the names the rest of the time. */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  transition: scrollbar-color var(--dur) var(--ease);
 }
+.md-list:hover,
+.md-list:focus-within { scrollbar-color: var(--bd-field) transparent; }
+/* Room for the focus ring when a row is scrolled to the list's edge, and the ring
+   drawn inside the row, so the list's edge never cuts it. */
+.md-list [data-nav] { scroll-margin: 6px 0; }
+.md-side [data-nav]:focus-visible { outline-offset: -2px; }
 .md-side.is-rail .md-list { padding: 4px 0 16px; scrollbar-width: none; }
 .md-nav2 { display: flex; flex-direction: column; gap: 16px; }
 .md-list__empty {
@@ -417,7 +428,8 @@
   letter-spacing: .02em;
 }
 .md-account__text { min-width: 0; display: flex; flex-direction: column; gap: 0; }
-.md-account__text .ad-nav-version { font-size: 11px; }
+/* The version under the account: quiet sans, not a mono label (inline styles → !important). */
+.md-account__text .ad-nav-version { font-family: var(--font-sans) !important; font-size: 11px !important; font-weight: 400 !important; }
 .md-account__name {
   min-width: 0;
   overflow: hidden;
@@ -474,7 +486,7 @@
 .md-status__dot.is-warn { background: var(--st-needsyou); }
 
 @media (prefers-reduced-motion: reduce) {
-  .md-side, .md-sec__rows, .md-office__rows, .md-label__chev, .md-office__fold svg { transition: none; animation: none; }
+  .md-side, .md-sec__rows, .md-office__rows, .md-label__chev, .md-office__fold svg, .md-loading__bar { transition: none; animation: none; }
 }
 
 /* ── slim page header (AppShell in the Modern skin) ───────────────────────── */
@@ -565,7 +577,8 @@
   min-height: 60px;
   padding: 8px 24px;
   box-sizing: border-box;
-  border-bottom: 1px solid var(--bd-seam);
+  /* No rule under it: the office header above already draws one, and two stacked
+     rules read as two toolbars. The conversation starts on the same page. */
   background: var(--surface-stage);
 }
 .md-chead__id { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }

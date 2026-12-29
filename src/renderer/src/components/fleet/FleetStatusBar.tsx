@@ -26,6 +26,11 @@ export function FleetStatusBar({
   const hasSel = selectedCount > 0
   return (
     <div
+      className="fleet-bulkbar"
+      // Nothing selected and nothing filtered out: the bar has nothing to say. The
+      // Modern skin hides it then, so Fleet does not end in two bars (this one and
+      // the app's status bar).
+      data-idle={!hasSel && showing === total ? 'true' : undefined}
       style={{
         display: 'flex',
         alignItems: 'center',

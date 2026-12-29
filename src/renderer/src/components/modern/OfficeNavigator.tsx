@@ -144,9 +144,11 @@ export const NavRow = React.memo(function NavRow(p: NavRowProps): React.JSX.Elem
   )
 })
 
-/** The status word a compact row shows: only what is worth a glance. */
+/** The status word a compact row shows: only what asks for a glance. Working says
+ *  nothing: its green dot already does, and in the 248px sidebar the word cut the
+ *  name ("Project Man…"). The word stays in the row's accessible name. */
 const cornerWord = (tone: RowTone, dot: DotKind, status: string): string =>
-  dot === 'error' ? 'Error' : tone === 'working' || tone === 'attention' || tone === 'waiting' ? (tone === 'waiting' ? 'Waiting' : status) : ''
+  dot === 'error' ? 'Error' : tone === 'attention' ? status : tone === 'waiting' ? 'Waiting' : ''
 
 function looseTone(a: AgentState): RowTone {
   if (needsUserAttention(a)) return 'attention'
@@ -293,6 +295,17 @@ function OfficeNavigatorView({
 
   const nothing = sections.length === 0 && looseRows.length === 0
 
+  // Keep the open row in view in a long list: when it becomes the open one from
+  // elsewhere (Fleet, the status bar's "need you", the rail), when a search that
+  // found it is cleared, and once the office list has loaded. Not on every poll,
+  // so a list the user scrolled stays where they put it.
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  const selKey = inOffice ? `${selectedSlug}\u0000${focusedId}` : activeNav === 'agents' ? selectedPath ?? '' : ''
+  React.useEffect(() => {
+    if (!selKey || rail) return
+    rootRef.current?.querySelector<HTMLElement>('.md-row.is-selected')?.scrollIntoView({ block: 'nearest' })
+  }, [selKey, q, rail, state])
+
   if (rail) {
     return (
       <div className="md-nav2 is-rail" role="list" aria-label="Offices">
@@ -347,7 +360,7 @@ function OfficeNavigatorView({
   }
 
   return (
-    <div className="md-nav2">
+    <div className="md-nav2" ref={rootRef}>
       {needs.length > 0 && (
         <section className="md-sec" aria-label="Agents that need you">
           <SecLabel id={SEC_NEEDS} title="Needs you" count={needs.length} open={isOpen(SEC_NEEDS)} onToggle={toggle} tone="attention" />
