@@ -1117,7 +1117,7 @@ ipcMain.handle('dialog:confirm', async (_e, message: string, detail?: string, ca
   return r.response === 1
 })
 // "Run remotely on a cloud VM" (AUT-54): remote:* IPC over `autodev login` / `autodev remote run`.
-registerRemoteRunIpc({ appToken: () => office.savedPersonalToken() })
+registerRemoteRunIpc({ appSession: () => office.appSessionForCli() })
 ipcMain.handle('agent:message', async (_e, path: string, text: string) => {
   // A character run by the user's own session (no loop here): the task goes to
   // the office for that character — what their session sees, exactly like an

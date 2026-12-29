@@ -964,6 +964,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const connect = useCallback(async (server?: string) => {
     const r = await officeService.connect(server || base, email, password)
     if ('ssoRequired' in r && r.ssoRequired) {
+      // The password is not used for this account. Don't keep it in memory or refill it.
+      setPassword('')
       setSsoRequired(true)
       setSsoIdp(r.idpName ?? null)
       return
@@ -1693,7 +1695,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         email={email}
         password={password}
         onBase={(v) => { setBase(v); setSsoRequired(false); setSsoIdp(null) }}
-        onEmail={(v) => { setEmail(v); if (v.trim() !== email.trim()) { setSsoRequired(false); setSsoIdp(null) } }}
+        onEmail={(v) => { setEmail(v); if (v.trim() !== email.trim()) { if (ssoRequired) officeService.clearAuthError(); setSsoRequired(false); setSsoIdp(null) } }}
         onPassword={setPassword}
         onSubmit={(server) => void connect(server)}
         ssoRequired={ssoRequired}

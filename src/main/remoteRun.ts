@@ -32,9 +32,9 @@ import { resolveCliJs, nodeRunner } from './cli'
 import { augmentPath } from './spawnEnv'
 import * as appSettings from './appSettings'
 import {
-  buildPlanArgs, buildRunArgs, buildStatusArgs, buildLoginArgs, buildAppSessionLogin, remoteCliEnv, writeTaskFile, removeTaskFile,
+  buildPlanArgs, buildRunArgs, buildStatusArgs, buildLoginArgs, appSessionLogin, remoteCliEnv, writeTaskFile, removeTaskFile,
   parseFinalJson, cleanLine, isNotLoggedIn, missingConsent, describeForwarding, planBlocker,
-  CANCEL_LINE, type RemoteRunRequest, type RemoteLoginRequest, type RemotePlan, type RemoteRunResult
+  CANCEL_LINE, type AppSessionForCli, type RemoteRunRequest, type RemoteLoginRequest, type RemotePlan, type RemoteRunResult
 } from './remoteRunArgs'
 
 interface CliOut { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
@@ -42,8 +42,8 @@ interface CliOut { code: number | null; signal: NodeJS.Signals | null; stdout: s
 /** Live runs by the renderer's run key. */
 const active = new Map<string, ChildProcess>()
 
-/** The desktop app's saved personal token. Set when IPC is registered. Never logged. */
-let appTokenSource: () => string = () => ''
+/** The desktop app's own sign-in. Set when IPC is registered. The token is never logged. */
+let appSessionSource: () => AppSessionForCli = () => ({ token: '', base: '', memoryOnly: false, connected: false })
 
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/
 const PREVIEW_TASK = 'Preview the remote run plan (no task yet).'
@@ -148,10 +148,10 @@ async function login(req: RemoteLoginRequest): Promise<Awaited<ReturnType<typeof
   let built: ReturnType<typeof buildLoginArgs>
   try {
     r = cliRunner()
-    // The renderer never sends the app's token. Main reads it and the builder
-    // puts it on stdin, not argv.
+    // The renderer never sends the app's token. Main reads it, checks the URL is
+    // the office that issued it, and the builder puts it on stdin, not argv.
     built = req?.useAppToken
-      ? buildAppSessionLogin(r.cliJs, String(req.url ?? ''), appTokenSource())
+      ? appSessionLogin(r.cliJs, String(req.url ?? ''), appSessionSource())
       : buildLoginArgs(r.cliJs, req)
   } catch (e) { return { error: (e as Error).message } }
   const out = await runCli(r.cmd, built.args, { cwd: homedir(), env: r.env, stdin: built.stdin, timeoutMs: 90_000 })
@@ -287,8 +287,8 @@ export function disposeRemoteRuns(): void {
   active.clear()
 }
 
-export function registerRemoteRunIpc(opts?: { appToken?: () => string }): void {
-  if (opts?.appToken) appTokenSource = opts.appToken
+export function registerRemoteRunIpc(opts?: { appSession?: () => AppSessionForCli }): void {
+  if (opts?.appSession) appSessionSource = opts.appSession
   ipcMain.handle('remote:status', () => status())
   ipcMain.handle('remote:login', (_e, req: RemoteLoginRequest) => login(req))
   ipcMain.handle('remote:plan', (_e, req: RemoteRunRequest) => plan(req))

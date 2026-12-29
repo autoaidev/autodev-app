@@ -179,6 +179,13 @@ async function typeInto(el: HTMLInputElement, value: string): Promise<void> {
   await settle()
 }
 
+/** Which element has focus, as text: a failed strict-equal on DOM nodes would try to print the whole jsdom tree. */
+function focusName(): string {
+  const a = w.document.activeElement as HTMLElement | null
+  if (!a) return 'none'
+  return `${a.tagName.toLowerCase()}${(a as HTMLInputElement).type ? `[${(a as HTMLInputElement).type}]` : ''}:${(a.textContent ?? '').trim().slice(0, 30)}`
+}
+
 async function openEmail(host: HTMLElement): Promise<void> {
   await click(byText(host, 'Use email and password instead'), 'Use email and password instead')
 }
@@ -393,5 +400,77 @@ test("remote sign-in uses this app's saved sign-in or a pasted token", async () 
   assert.deepEqual(calls.remote[1], { url: 'https://app.pixeloffice.org', token: 'pat_abcdefghijklmnop' })
   assert.equal('useAppToken' in calls.remote[1], false)
   assert.equal('password' in calls.remote[1], false)
+})
+test('focus moves to the next step when the pressed button goes away', async () => {
+  // Start from a clean document: earlier screens must not hold focus.
+  for (const r of roots.splice(0)) r.unmount()
+  w.document.body.replaceChildren()
+  installApi(async () => ({ success: true, data: { sso: false } }))
+  let host = await renderForm()
+  await openEmail(host)
+  let cont = byText(host, 'Continue')
+  assert.ok(cont)
+  cont.focus()
+  await click(cont, 'Continue')
+  await settle()
+  assert.equal(focusName(), 'input[password]:')
+
+  installApi(async () => ({ success: true, data: { sso: true, enforced: true } }))
+  host = await renderForm()
+  await openEmail(host)
+  cont = byText(host, 'Continue')
+  assert.ok(cont)
+  cont.focus()
+  await click(cont, 'Continue')
+  await settle()
+  assert.equal(focusName(), 'button[button]:Continue with SSO')
+
+  // Enter in the email field keeps the caret there.
+  installApi(async () => ({ success: true, data: { sso: false } }))
+  host = await renderForm()
+  await openEmail(host)
+  const email = host.querySelector('input[type="email"]') as HTMLInputElement
+  email.focus()
+  await click(byText(host, 'Continue'), 'Continue')
+  await settle()
+  assert.equal(focusName(), 'input[email]:')
+})
+
+test('a 403 sso_required clears the unused password and an email edit clears its error', () => {
+  for (const rel of ['src/renderer/src/views/OfficeView.tsx', 'src/renderer/src/MakeAppView.tsx']) {
+    const src = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+    assert.match(src, /ssoRequired[\s\S]{0,200}setPassword\(''\)[\s\S]{0,40}setSsoRequired\(true\)/)
+    assert.match(src, /if \(ssoRequired\) (officeService\.clearAuthError\(\)|setErr\(''\))/)
+  }
+})
+
+test("app sign-in uses the address this app is signed in to, read-only", async () => {
+  installApi()
+  calls.remote.length = 0
+  const api = (w as unknown as { api: Api }).api
+  api.officeStatus = async () => ({ connected: true, base: 'https://office.example/' })
+  api.getSettings = async () => ({ officeBaseUrl: 'https://settings.example' })
+  api.remoteLogin = async (req: Record<string, unknown>) => {
+    calls.remote.push(req)
+    return { error: 'Stay on the form.' }
+  }
+  const host = w.document.createElement('div')
+  w.document.body.appendChild(host)
+  const root = createRoot(host)
+  root.render(React.createElement(AppActionsProvider, null,
+    React.createElement(RemoteRunModal, { open: true, onClose: () => {}, agent: { path: '/tmp/proj2', name: 'Demo' } })
+  ))
+  roots.push(root)
+  for (let i = 0; i < 20 && !byText(host, "Use this app's sign-in"); i++) await settle()
+  await settle()
+  const url = [...host.querySelectorAll('input')].find((i) => i.type !== 'password') as HTMLInputElement
+  assert.equal(url.value, 'https://office.example')
+  assert.equal(url.readOnly, true)
+  await click(byText(host, 'Sign in'), 'Sign in')
+  assert.deepEqual(calls.remote[0], { url: 'https://office.example', useAppToken: true })
+  // Paste a token keeps the editable address.
+  await click(byText(host, 'Paste a token'), 'Paste a token')
+  assert.equal(url.readOnly, false)
+  assert.equal(url.value, 'https://settings.example')
 })
 })

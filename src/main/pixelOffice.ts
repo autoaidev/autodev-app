@@ -1043,6 +1043,11 @@ export class PixelOfficeClient {
     return /^pat_[A-Za-z0-9._-]{8,}$/.test(t) ? t : ''
   }
 
+  /** The app's own sign-in for "Use this app's sign-in" in Run remotely. Main process only. */
+  appSessionForCli(): { token: string; base: string; memoryOnly: boolean; connected: boolean } {
+    return { token: this.savedPersonalToken(), base: this.base, memoryOnly: this._patMemoryOnly, connected: this._authed }
+  }
+
   /**
    * Drop a saved sign-in the server will not accept again. A personal token's
    * file goes with it. A cookie session only drops the in-memory sign-in, the

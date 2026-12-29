@@ -21,6 +21,7 @@
  */
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'fs'
 import { join, dirname, isAbsolute } from 'path'
+import { isSecureBaseUrl } from './officeSanitize'
 import { tmpdir } from 'os'
 
 export const REMOTE_PROVIDERS = ['claude', 'grok', 'opencode', 'copilot'] as const
@@ -191,6 +192,46 @@ export function buildAppSessionLogin(cliJs: string, url: string, token: string):
   const saved = String(token ?? '').trim()
   if (!saved) throw new Error('Sign in to this app first — there’s no saved sign-in to pass along.')
   return buildLoginArgs(cliJs, { url, token: saved })
+}
+
+/** What main knows about the desktop app's own sign-in. Never sent to the renderer. */
+export interface AppSessionForCli {
+  /** The saved personal token (`pat_…`), or '' for a cookie session or a signed-out app. */
+  token: string
+  /** The office that issued it. */
+  base: string
+  /** The app holds the token in memory only (no keychain). */
+  memoryOnly: boolean
+  /** The app is signed in at all (a cookie session has no token to pass). */
+  connected: boolean
+}
+
+/**
+ * "Use this app's sign-in": the app's token may only go to the office that
+ * issued it, over https (http only for localhost). The URL in the dialog is
+ * renderer input, so it is checked against the app's own server, never trusted.
+ * A token the app keeps in memory only is not handed to the CLI, which would
+ * save it to ~/.autodev in plain text.
+ */
+export function appSessionLogin(cliJs: string, requestedUrl: string, s: AppSessionForCli): { args: string[]; stdin: string } {
+  const token = String(s?.token ?? '').trim()
+  if (!token) {
+    throw new Error(s?.connected
+      ? 'This app is signed in with an email and password, which can’t be passed along. Sign in with your browser in the app, or paste a token.'
+      : 'Sign in to this app first — there’s no saved sign-in to pass along.')
+  }
+  const base = String(s.base ?? '').trim().replace(/\/+$/, '')
+  if (!isSecureBaseUrl(base)) throw new Error('This app’s sign-in is not for a secure (https) server. Paste a token instead.')
+  let want: URL
+  try { want = new URL(String(requestedUrl ?? '').trim()) } catch { throw new Error('Enter your Pixel Office URL (https://…).') }
+  const have = new URL(base)
+  if (want.origin !== have.origin) {
+    throw new Error(`This app is signed in to ${have.host}. Use that address, or paste a token for ${want.host}.`)
+  }
+  if (s.memoryOnly) {
+    throw new Error('This computer has no secure keychain, so this app keeps its sign-in in memory only. The CLI would save it to disk. Paste a token instead.')
+  }
+  return buildAppSessionLogin(cliJs, base, token)
 }
 
 /** `autodev login` argv + the stdin payload. The secret is ONLY ever in `stdin`. */

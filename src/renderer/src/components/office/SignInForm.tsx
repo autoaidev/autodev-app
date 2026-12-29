@@ -189,6 +189,7 @@ export function SignInForm({
   const [test, setTest] = React.useState<{ ok: boolean; msg: string } | null>(null)
   const emailRef = React.useRef<HTMLInputElement>(null)
   const passwordRef = React.useRef<HTMLInputElement>(null)
+  const ssoButtonRef = React.useRef<HTMLButtonElement>(null)
   // Why the last submit attempt was refused (missing/malformed field). Cleared on edit.
   const [missing, setMissing] = React.useState<string | null>(null)
   // With a browser sign-in on offer, the two expert paths start folded away.
@@ -359,6 +360,19 @@ export function SignInForm({
   const providerName = idpButtonName(forcedSso ? ssoIdpName : ssoName)
   const showPassword = phase === 'password' || (phase === 'sso' && !enforced)
   const showSsoButton = phase === 'sso'
+
+  // The button the user pressed (Continue, or Sign in with email after a 403)
+  // is disabled or removed while the answer lands, so focus falls to <body> or
+  // stays on a button that now means something else. Put it on the next step.
+  // Focus still in the email field (Enter, or typing) is left alone.
+  React.useEffect(() => {
+    if (phase === 'ask' || phase === 'checking') return
+    const active = document.activeElement as HTMLButtonElement | null
+    const onOwnSubmit = !!active && active.tagName === 'BUTTON' && active.type === 'submit' && !!emailRef.current && active.form === emailRef.current.form
+    if (active && active !== document.body && !onOwnSubmit) return
+    if (showSsoButton) ssoButtonRef.current?.focus()
+    else if (showPassword) passwordRef.current?.focus()
+  }, [phase, showPassword, showSsoButton])
 
   const submit = (): void => {
     if (loading) return
@@ -645,6 +659,7 @@ export function SignInForm({
             {showSsoButton && (
               <>
                 <button
+                  ref={ssoButtonRef}
                   type="button"
                   className="signin-social"
                   disabled={loading || browserBusy}

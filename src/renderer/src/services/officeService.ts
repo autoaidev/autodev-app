@@ -666,6 +666,11 @@ function subscribe(cb: () => void): () => void {
 /* ----------------------------------------------------------------- actions -- */
 
 /** Toggle whether the office tab is foregrounded — pauses the list poll when hidden. */
+/** Drop a sign-in error that belonged to the email the user just changed. */
+export function clearAuthError(): void {
+  if (state.authError) emit({ authError: '' })
+}
+
 export function setVisible(v: boolean): void {
   const was = visible
   visible = v

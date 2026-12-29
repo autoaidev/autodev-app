@@ -25,7 +25,7 @@ import {
   TOKEN_EXPIRED
 } from '../src/shared/ssoAuth.ts'
 import { discoverEmail, fetchSsoDiscovery } from '../src/main/ssoDiscover.ts'
-import { buildAppSessionLogin } from '../src/main/remoteRunArgs.ts'
+import { buildAppSessionLogin, appSessionLogin } from '../src/main/remoteRunArgs.ts'
 
 const OKTA = { success: true, data: { sso: true, enforced: true, idp_name: 'Okta' } }
 
@@ -593,4 +593,26 @@ describe('saved sign-in and SSO error codes', { concurrency: false }, () => {
     assert.equal(o.hits.filter((h) => h.path === '/api/auth/me').length, 1)
     assert.equal(o.hits.filter((h) => h.path === '/api/start/presets').length, 2)
   })
+})
+
+test("the app's sign-in only goes to the office that issued it", () => {
+  const token = ['pat', 'abcdefghijklmnop'].join('_')
+  const session = { token, base: 'https://office.example', memoryOnly: false, connected: true }
+  const ok = appSessionLogin('/cli.js', 'https://office.example/', session)
+  assert.deepEqual(ok.args, ['/cli.js', 'login', '--url=https://office.example', '--token-stdin', '--json'])
+  assert.equal(ok.stdin, `${token}\n`)
+  assert.equal(ok.args.join(' ').includes(token), false)
+  // The dialog's URL is renderer input: another host, or plain http, never gets the token.
+  assert.throws(() => appSessionLogin('/cli.js', 'https://evil.example', session), /signed in to office\.example/)
+  assert.throws(() => appSessionLogin('/cli.js', 'http://office.example', session), /signed in to office\.example/)
+  assert.throws(() => appSessionLogin('/cli.js', 'https://office.example.evil.example', session), /signed in to/)
+  assert.throws(() => appSessionLogin('/cli.js', 'not a url', session), /Pixel Office URL/)
+  assert.throws(() => appSessionLogin('/cli.js', 'http://office.example', { ...session, base: 'http://office.example' }), /secure/)
+  const local = appSessionLogin('/cli.js', 'http://127.0.0.1:8000', { ...session, base: 'http://127.0.0.1:8000' })
+  assert.equal(local.args[2], '--url=http://127.0.0.1:8000')
+  // A memory-only token is not handed to a CLI that writes it to disk.
+  assert.throws(() => appSessionLogin('/cli.js', 'https://office.example', { ...session, memoryOnly: true }), /memory only/)
+  // A password (cookie) session has no token to pass, and says so.
+  assert.throws(() => appSessionLogin('/cli.js', 'https://office.example', { ...session, token: '' }), /email and password/)
+  assert.throws(() => appSessionLogin('/cli.js', 'https://office.example', { ...session, token: '', connected: false }), /no saved sign-in/)
 })

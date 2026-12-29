@@ -367,7 +367,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     setBusy(false)
     if ('error' in r) {
       setErr(r.error)
-      if ('ssoRequired' in r && r.ssoRequired) { setSsoRequired(true); setSsoIdp(r.idpName ?? null) }
+      if ('ssoRequired' in r && r.ssoRequired) { setPassword(''); setSsoRequired(true); setSsoIdp(r.idpName ?? null) }
       else { setSsoRequired(false); setSsoIdp(null) }
       return
     }
@@ -727,7 +727,7 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
             email={email}
             password={password}
             onBase={(v) => { setBase(v); setSsoRequired(false); setSsoIdp(null) }}
-            onEmail={(v) => { setEmail(v); if (v.trim() !== email.trim()) { setSsoRequired(false); setSsoIdp(null) } }}
+            onEmail={(v) => { setEmail(v); if (v.trim() !== email.trim()) { if (ssoRequired) setErr(''); setSsoRequired(false); setSsoIdp(null) } }}
             onPassword={setPassword}
             onSubmit={(server) => void connect(server)}
             ssoRequired={ssoRequired}

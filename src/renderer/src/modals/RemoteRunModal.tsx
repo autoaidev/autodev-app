@@ -90,6 +90,9 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
   // ── sign-in ────────────────────────────────────────────────────────────────
   const [siUrl, setSiUrl] = React.useState(DEFAULT_BASE)
   const [siMode, setSiMode] = React.useState<'app' | 'token'>('app')
+  // The office this app is signed in to. "Use this app's sign-in" only works for
+  // that address (main checks it), so the field shows it and cannot be edited.
+  const [appBase, setAppBase] = React.useState('')
   const [siToken, setSiToken] = React.useState('')
   const [siBusy, setSiBusy] = React.useState(false)
   const [siError, setSiError] = React.useState<string | null>(null)
@@ -114,6 +117,9 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
   React.useEffect(() => {
     if (!open) return
     void checkAuth()
+    void window.api.officeStatus()
+      .then((st) => setAppBase(st?.connected && typeof st.base === 'string' ? st.base.replace(/\/+$/, '') : ''))
+      .catch(() => setAppBase(''))
     if (!familyOf(agent.provider)) {
       void window.api.getSettings().then((s) => {
         setProvider((cur) => cur || familyOf(s.defaultProvider) || 'claude')
@@ -159,11 +165,12 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
   const signIn = async (): Promise<void> => {
     setSiBusy(true)
     setSiError(null)
+    const appUrl = (appBase || siUrl).trim()
     const r = await window.api.remoteLogin(
       siMode === 'token'
         ? { url: siUrl.trim(), token: siToken.trim() }
         // The saved sign-in stays in the main process and reaches the CLI on stdin.
-        : { url: siUrl.trim(), useAppToken: true }
+        : { url: appUrl, useAppToken: true }
     ).catch((e: unknown) => ({ error: String((e as Error)?.message ?? e) }))
     setSiBusy(false)
     if ('ok' in r && r.loggedIn) {
@@ -297,7 +304,14 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
             </div>
             <label>
               <span style={label}>Pixel Office URL</span>
-              <input value={siUrl} onChange={(e) => setSiUrl(e.target.value)} spellCheck={false} style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }} />
+              <input
+                value={siMode === 'app' && appBase ? appBase : siUrl}
+                readOnly={siMode === 'app' && !!appBase}
+                aria-readonly={siMode === 'app' && !!appBase}
+                onChange={(e) => setSiUrl(e.target.value)}
+                spellCheck={false}
+                style={{ ...inputStyle, fontFamily: 'var(--font-mono)', ...(siMode === 'app' && appBase ? { color: 'var(--tx-3)' } : {}) }}
+              />
             </label>
             <SegmentedTabs
               variant="segmented"
