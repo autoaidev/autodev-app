@@ -1,0 +1,145 @@
+/**
+ * Single sign-on replies the desktop app understands.
+ *
+ * Discover: GET /api/auth/sso/discover?email=… →
+ *   { success, data: { sso, enforced?, idp_name? } }
+ *   `sso: false` means the server has the feature off. A failed or unreadable
+ *   reply is not a "no" — callers keep the email-and-password form.
+ *
+ * Password login: 403 `error_code: sso_required` means that account cannot use
+ * a password. The same Continue-with-SSO button as an enforced discover.
+ *
+ * API calls: 401 `sso_reauth` or `token_expired` means the saved sign-in must
+ * be renewed in the browser. A 5xx or a body that is not JSON is transient and
+ * must not be read as either of those codes.
+ */
+
+export const SSO_REQUIRED = 'sso_required'
+export const SSO_REAUTH = 'sso_reauth'
+export const TOKEN_EXPIRED = 'token_expired'
+
+/** Shown when a saved sign-in has to be renewed in the browser. */
+export const SSO_BROWSER_SIGN_IN = 'Session expired — sign in again in your browser.'
+
+export interface SsoDiscovery {
+  /** The server said this email's organization uses single sign-on. */
+  sso: boolean
+  /** Password sign-in is not offered for this email. */
+  enforced: boolean
+  /** Provider label for "Continue with …". Null → the button says SSO. */
+  idpName: string | null
+  /**
+   * The discover call failed, timed out, or returned a shape we don't trust.
+   * The form then shows email and password, the same as before discover existed.
+   */
+  failed: boolean
+}
+
+export const SSO_DISCOVERY_FAILED: SsoDiscovery = {
+  sso: false,
+  enforced: false,
+  idpName: null,
+  failed: true
+}
+
+/** A provider name safe to put on a button. Anything odd becomes SSO. */
+export function cleanIdpName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const s = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!s || s.length > 40 || /[<>]/.test(s)) return null
+  return s
+}
+
+export function idpButtonName(raw: unknown): string {
+  return cleanIdpName(raw) ?? 'SSO'
+}
+
+export function errorCodeOf(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null
+  const code = (body as { error_code?: unknown }).error_code
+  return typeof code === 'string' && code.length > 0 && code.length <= 64 ? code : null
+}
+
+function idpFrom(body: unknown): unknown {
+  if (!body || typeof body !== 'object') return undefined
+  const rec = body as { idp_name?: unknown; data?: unknown }
+  if (typeof rec.idp_name === 'string') return rec.idp_name
+  const data = rec.data
+  if (data && typeof data === 'object' && typeof (data as { idp_name?: unknown }).idp_name === 'string') {
+    return (data as { idp_name: string }).idp_name
+  }
+  return undefined
+}
+
+/** Parse a discover JSON body. Anything unexpected is a failure, not `sso: false`. */
+export function parseSsoDiscoverBody(body: unknown): SsoDiscovery {
+  if (!body || typeof body !== 'object') return SSO_DISCOVERY_FAILED
+  const rec = body as { success?: unknown; data?: unknown }
+  if (rec.success !== true || !rec.data || typeof rec.data !== 'object') return SSO_DISCOVERY_FAILED
+  const data = rec.data as { sso?: unknown; enforced?: unknown; idp_name?: unknown }
+  if (typeof data.sso !== 'boolean') return SSO_DISCOVERY_FAILED
+  if (!data.sso) return { sso: false, enforced: false, idpName: null, failed: false }
+  return {
+    sso: true,
+    enforced: data.enforced === true,
+    idpName: cleanIdpName(data.idp_name),
+    failed: false
+  }
+}
+
+/** Accept either a discover body or an already-normalized discovery. */
+export function asSsoDiscovery(value: unknown): SsoDiscovery {
+  if (!value || typeof value !== 'object') return SSO_DISCOVERY_FAILED
+  const v = value as Partial<SsoDiscovery> & { success?: unknown; data?: unknown }
+  if (v.success !== undefined || v.data !== undefined) return parseSsoDiscoverBody(value)
+  if (typeof v.sso !== 'boolean' || typeof v.failed !== 'boolean') return SSO_DISCOVERY_FAILED
+  if (v.failed || !v.sso) return { sso: false, enforced: false, idpName: null, failed: v.failed === true }
+  return { sso: true, enforced: v.enforced === true, idpName: cleanIdpName(v.idpName), failed: false }
+}
+
+export interface PasswordLoginFailure {
+  error: string
+  errorCode?: typeof SSO_REQUIRED
+  idpName?: string | null
+}
+
+/**
+ * A password login that did not succeed. Only a 403 `sso_required` is the SSO
+ * button. Any other status, including an unparseable body, stays a normal error.
+ */
+export function passwordLoginFailure(status: number, body: unknown, parsed: boolean): PasswordLoginFailure {
+  if (!parsed || status !== 403 || errorCodeOf(body) !== SSO_REQUIRED) {
+    const serverError = parsed && body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
+      ? (body as { error: string }).error.trim()
+      : ''
+    return { error: serverError || `Login failed (${status})` }
+  }
+  const idpName = cleanIdpName(idpFrom(body))
+  const serverError = typeof (body as { error?: unknown }).error === 'string'
+    ? (body as { error: string }).error.trim()
+    : ''
+  const who = idpButtonName(idpName)
+  return {
+    error: serverError || `This account uses ${who}. Continue with ${who}.`,
+    errorCode: SSO_REQUIRED,
+    idpName
+  }
+}
+
+/**
+ * How an API reply bears on the saved sign-in.
+ * `sso-renewal` — 401 sso_reauth / token_expired: clear the token, browser sign-in.
+ * `transient` — 5xx, or a body that is not JSON: do not clear the token.
+ * `other` — not one of those codes (a plain 401 still follows the existing path).
+ */
+export function isSsoRenewalBody(body: unknown): boolean {
+  const code = errorCodeOf(body)
+  return code === SSO_REAUTH || code === TOKEN_EXPIRED
+}
+
+export function classifyAuthReply(status: number, body: unknown, parsed: boolean): 'sso-renewal' | 'transient' | 'other' {
+  if (status >= 500 && status <= 599) return 'transient'
+  if (!parsed) return 'transient'
+  if (status === 401 && isSsoRenewalBody(body)) return 'sso-renewal'
+  return 'other'
+}

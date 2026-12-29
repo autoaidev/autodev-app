@@ -89,6 +89,7 @@ import { leaderFirst, isLeaderRow } from '../lib/leader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../../../shared/leaderGuard'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 import { mergeRoom, reconcileEchoes, roomEntries, type RoomRow } from '../components/office/roomMerge'
+import { asSsoDiscovery, SSO_REQUIRED, type SsoDiscovery } from '../../../shared/ssoAuth'
 
 /* ------------------------------------------------------------------ config -- */
 
@@ -105,7 +106,9 @@ type Api = {
   getSettings: () => Promise<{ officeBaseUrl?: string }>
   officeStatus: () => Promise<{ connected: boolean; base?: string; email?: string; notice?: string }>
   officeAutoConnect: () => Promise<boolean>
-  officeLogin: (base: string, email: string, password: string) => Promise<{ ok?: boolean; error?: string }>
+  officeLogin: (base: string, email: string, password: string) => Promise<{ ok?: boolean; error?: string; errorCode?: string; idpName?: string | null }>
+  /** Email → does this organization use single sign-on? Failure is `failed: true`, not an exception. */
+  officeSsoDiscover?: (base: string, email: string) => Promise<SsoDiscovery>
   officeOAuth?: (base: string, via?: 'google' | 'github') => Promise<{ ok?: boolean; error?: string; notice?: string }>
   officeLogout: () => Promise<unknown>
   officeAgents: (fresh?: boolean) => Promise<Array<RawOfficeAgent & { avatarSprite?: number }>>
@@ -663,6 +666,11 @@ function subscribe(cb: () => void): () => void {
 /* ----------------------------------------------------------------- actions -- */
 
 /** Toggle whether the office tab is foregrounded — pauses the list poll when hidden. */
+/** Drop a sign-in error that belonged to the email the user just changed. */
+export function clearAuthError(): void {
+  if (state.authError) emit({ authError: '' })
+}
+
 export function setVisible(v: boolean): void {
   const was = visible
   visible = v
@@ -670,16 +678,34 @@ export function setVisible(v: boolean): void {
   if (v !== was) armListPoll()
 }
 
-/** Sign in to an office. On success, connect + seed the list. */
+/**
+ * Ask the server whether `email` must use single sign-on, before the password
+ * field is shown. A missing bridge, a throw, or an unreadable reply is a
+ * failure — the form keeps email and password.
+ */
+export async function discoverSso(base: string, email: string): Promise<SsoDiscovery> {
+  try {
+    const discover = api().officeSsoDiscover
+    if (!discover) return { sso: false, enforced: false, idpName: null, failed: true }
+    return asSsoDiscovery(await discover(base, email))
+  } catch {
+    return { sso: false, enforced: false, idpName: null, failed: true }
+  }
+}
+
+/** Sign in to an office. On success, connect + seed the list.
+ *  A 403 `sso_required` comes back as `ssoRequired` so the form can offer the
+ *  same Continue-with-SSO button an enforced discover would. */
 export async function connect(
   base: string,
   email: string,
   password: string
-): Promise<{ ok: true } | { error: string }> {
+): Promise<{ ok: true } | { error: string; ssoRequired?: boolean; idpName?: string | null }> {
   emit({ loading: true, listError: '', authError: '' })
   const r = await api().officeLogin(base, email, password)
   if (r?.error) {
     emit({ loading: false, authError: r.error })
+    if (r.errorCode === SSO_REQUIRED) return { error: r.error, ssoRequired: true, idpName: r.idpName ?? null }
     return { error: r.error }
   }
   emit({ connected: true, base, email, authError: '', sessionEnded: false, sessionNotice: '' })

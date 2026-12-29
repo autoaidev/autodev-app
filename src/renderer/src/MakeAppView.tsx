@@ -106,6 +106,8 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
   const [base, setBase] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [ssoRequired, setSsoRequired] = useState(false)
+  const [ssoIdp, setSsoIdp] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -363,7 +365,14 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     setBusy(true); setErr('')
     const r = await officeService.connect(server || base, email, password)
     setBusy(false)
-    if ('error' in r) { setErr(r.error); return }
+    if ('error' in r) {
+      setErr(r.error)
+      if ('ssoRequired' in r && r.ssoRequired) { setPassword(''); setSsoRequired(true); setSsoIdp(r.idpName ?? null) }
+      else { setSsoRequired(false); setSsoIdp(null) }
+      return
+    }
+    setSsoRequired(false)
+    setSsoIdp(null)
     setPassword(''); officeSel.setConnected(true); officeSel.setUseOffice(true); setLocalOnly(false); setSignInRequested(false)
     const st = (await window.api.officeStatus()) as { base: string }
     if (st.base) setBase(st.base)
@@ -717,10 +726,12 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
             base={base}
             email={email}
             password={password}
-            onBase={setBase}
-            onEmail={setEmail}
+            onBase={(v) => { setBase(v); setSsoRequired(false); setSsoIdp(null) }}
+            onEmail={(v) => { setEmail(v); if (v.trim() !== email.trim()) { if (ssoRequired) setErr(''); setSsoRequired(false); setSsoIdp(null) } }}
             onPassword={setPassword}
             onSubmit={(server) => void connect(server)}
+            ssoRequired={ssoRequired}
+            ssoIdpName={ssoIdp}
             onBrowserConnect={(server, via) => void connectBrowser(server, via)}
             onBrowserCancel={cancelBrowser}
             browserBusy={browserBusy}
