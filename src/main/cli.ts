@@ -86,6 +86,15 @@ import { execFile, execFileSync } from 'child_process'
 let _systemNode: string | null | undefined
 let _systemNodeProbe: Promise<string | null> | null = null
 
+/**
+ * The cached system Node, without probing. `undefined` means nothing has looked
+ * yet; `null` means a probe found no Node ≥ 22.12. Callers that must not block
+ * (a PTY allow-list check on a warm cache) read this instead of `nodeRunner()`.
+ */
+export function peekSystemNode(): string | null | undefined {
+  return _systemNode
+}
+
 /** Candidate system node binaries, in preference order. */
 function nodeCandidates(): string[] {
   return [process.env['AUTODEV_NODE'], '/usr/bin/node', '/usr/local/bin/node', 'node'].filter((c): c is string => !!c)
@@ -171,6 +180,9 @@ export function nodeRunner(): CliNodeRunner {
   })
   if ('error' in choice) return { cmd: '', baseEnv: { ...process.env }, error: choice.error }
   if (choice.electron) {
+    // Requires the RunAsNode fuse. Packaging leaves that fuse ON: there is no
+    // separate Node binary, and this path is the fallback when the machine has
+    // no Node ≥ 22.12. NODE_OPTIONS and --inspect are still fused off.
     return { cmd: choice.cmd, baseEnv: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } }
   }
   return { cmd: choice.cmd, baseEnv: { ...process.env, NODE_NO_WARNINGS: '1' } }

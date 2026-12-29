@@ -2,6 +2,44 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 
 /**
+ * Tags and attributes that must never survive into agent/office markdown.
+ * The html profile still allows `<style>` and a `style` attribute; both are
+ * forbidden here, along with form controls and embedded frames. Event-handler
+ * attributes (`onerror`, …) stay stripped by DOMPurify's defaults.
+ */
+export const MARKDOWN_FORBID_TAGS = ['style', 'form', 'input', 'button', 'iframe', 'object', 'embed'] as const
+export const MARKDOWN_FORBID_ATTR = ['style'] as const
+
+type PurifyLike = { sanitize: (dirty: string, cfg?: object) => string }
+
+let _purify: PurifyLike | null = null
+
+/**
+ * The browser bundle is a DOMPurify instance (`.sanitize`). Node's ESM build
+ * is a factory that only grows `.sanitize` once it is given a window — the
+ * unit tests pass jsdom's window. The instance is cached after the first
+ * successful bind so a later call does not rebuild it.
+ */
+function getPurify(): PurifyLike {
+  if (_purify) return _purify
+  const candidate = DOMPurify as unknown as { sanitize?: unknown }
+  if (typeof candidate.sanitize === 'function') {
+    _purify = candidate as PurifyLike
+    return _purify
+  }
+  const factory = DOMPurify as unknown as (root: unknown) => PurifyLike
+  const win = (globalThis as { window?: unknown }).window
+  if (typeof factory === 'function' && win) {
+    const created = factory(win)
+    if (created && typeof created.sanitize === 'function') {
+      _purify = created
+      return _purify
+    }
+  }
+  throw new Error('DOMPurify has no window to sanitize with')
+}
+
+/**
  * The ONE markdown renderer for the whole desktop renderer — the Electron-app twin
  * of pixel-office's `resources/js/composables/useMarkdown.ts`. Every panel that
  * shows agent / assistant / A2A / system-narration prose (ChatTab, ActivityStream
@@ -30,7 +68,11 @@ marked.setOptions({ async: false, breaks: true, gfm: true })
 // ONE sanitize + link-hardening pass, shared by both renderers. DOMPurify keeps the
 // href but drops target, so re-add a safe external target on every anchor.
 function sanitize(rawHtml: string): string {
-  const clean = DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } })
+  const clean = getPurify().sanitize(rawHtml, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: [...MARKDOWN_FORBID_TAGS],
+    FORBID_ATTR: [...MARKDOWN_FORBID_ATTR]
+  })
   return clean.replace(/<a /g, '<a target="_blank" rel="noopener noreferrer nofollow" ')
 }
 

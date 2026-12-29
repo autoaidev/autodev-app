@@ -12,9 +12,11 @@
  *   "just publish the sources" produces a package that installs cleanly and then
  *   never runs. The release artifact already has that solved — so we fetch it.
  *
- * The AppImage is extracted once rather than run directly: AppImages need libfuse2,
- * which Ubuntu has not shipped by default since 22.04. Extracting sidesteps FUSE
- * entirely and makes every launch after the first one instant.
+ * The AppImage is unpacked on every launch rather than run directly: AppImages
+ * need libfuse2, which Ubuntu has not shipped by default since 22.04. The
+ * unpacked tree is a writable cache, so a previous squashfs-root is deleted
+ * first. The AppImage hash does not cover those files — a replaced AppRun next
+ * to a good image must not run.
  */
 
 const fs = require('fs');
@@ -38,8 +40,6 @@ const CACHE = path.join(
   'autodev-app',
   APP_VERSION
 );
-const ROOT = path.join(CACHE, 'squashfs-root');
-const APPRUN = path.join(ROOT, 'AppRun');
 
 const say = (m) => process.stderr.write(`${m}\n`);
 const die = (m) => { say(`\nautodev-app: ${m}`); process.exit(1); };
@@ -119,60 +119,143 @@ async function download(dest) {
   say('  checksum ok');
 }
 
-function extract(appimage) {
-  say('  unpacking…');
-  fs.chmodSync(appimage, 0o755);
-  const r = spawnSync(appimage, ['--appimage-extract'], {
-    cwd: CACHE,
-    stdio: ['ignore', 'ignore', 'pipe'],
-    env: cleanEnv(),
-  });
-  if (r.status !== 0 || !fs.existsSync(APPRUN)) {
-    die(`could not unpack the app.\n  ${String(r.stderr || '').trim().split('\n').slice(0, 3).join('\n  ')}`);
-  }
-  // The 126 MB archive is dead weight once unpacked.
-  try { fs.unlinkSync(appimage); } catch { /* not fatal */ }
+function sha256File(file) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(file));
+  return hash.digest('hex');
 }
 
 /**
- * Electron's SUID sandbox helper is not setuid inside an extracted AppImage (only
- * the .deb's postinst can chmod 4755 it). Electron then falls back to the
- * unprivileged-userns sandbox — which Ubuntu 24.04+ restricts via AppArmor. Where
- * that restriction is active, the app would abort with a Chromium "Operation not
- * permitted" crash, so drop the sandbox there rather than fail to start.
+ * Hash a cached AppImage. A mismatch deletes it and returns false — the caller
+ * must not run an extract that came from those bytes. The image is kept after a
+ * match so the next launch can check it again.
  */
-function sandboxArgs() {
-  let restricted = false;
+function imageMatches(appimage) {
+  let got;
   try {
-    restricted = fs.readFileSync('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() === '1';
-  } catch { /* file absent → no restriction */ }
-  if (!restricted) return [];
-  let suid = false;
-  try { suid = (fs.statSync(path.join(ROOT, 'chrome-sandbox')).mode & 0o4000) !== 0; } catch { /* ignore */ }
-  if (suid) return [];
-  say('  note: this kernel restricts unprivileged user namespaces — starting with --no-sandbox.');
-  say('        For the sandboxed build, install the .deb instead: ' + `${BASE}/AutoDev-${APP_VERSION}-amd64.deb`);
-  return ['--no-sandbox'];
+    got = sha256File(appimage);
+  } catch (err) {
+    say(`autodev-app: could not read ${appimage} (${err.message})`);
+    return false;
+  }
+  if (got === SHA256) return true;
+  say(`autodev-app: cached AppImage checksum mismatch — refusing to run it.\n  expected ${SHA256}\n  got      ${got}`);
+  try { fs.unlinkSync(appimage); } catch { /* a later download overwrites */ }
+  return false;
+}
+
+function extract(appimage) {
+  say('  unpacking…');
+  fs.chmodSync(appimage, 0o755);
+  // Fresh directory. `--appimage-extract` writes ./squashfs-root in cwd, and a
+  // fixed path would let a pre-existing AppRun survive next to a good hash.
+  const parent = fs.mkdtempSync(path.join(CACHE, 'unpack-'));
+  const root = path.join(parent, 'squashfs-root');
+  const appRun = path.join(root, 'AppRun');
+  const r = spawnSync(appimage, ['--appimage-extract'], {
+    cwd: parent,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: cleanEnv(),
+  });
+  if (r.status !== 0 || !fs.existsSync(appRun)) {
+    try { fs.rmSync(parent, { recursive: true, force: true }); } catch { /* already gone */ }
+    die(`could not unpack the app.\n  ${String(r.stderr || '').trim().split('\n').slice(0, 3).join('\n  ')}`);
+  }
+  // Keep the AppImage. The next launch hashes it and unpacks again.
+  return { root, appRun };
+}
+
+/**
+ * `--no-sandbox` is never added on its own. Pass it on the command line, or set
+ * AUTODEV_APP_NO_SANDBOX=1|true|yes. Either way the launcher warns. A kernel that
+ * blocks unprivileged user namespaces only gets a hint — the sandbox stays on.
+ *
+ * Pure: tests pass the kernel/suid facts in. `main` is what reads /proc.
+ */
+function sandboxPlan({ argv, envFlag, restricted, suid, debUrl }) {
+  const fromArgv = Array.isArray(argv) && argv.includes('--no-sandbox');
+  const fromEnv = /^(1|true|yes)$/i.test(String(envFlag ?? '').trim());
+  if (fromArgv || fromEnv) {
+    return {
+      args: ['--no-sandbox'],
+      warnings: ['warning: starting with --no-sandbox because it was requested. The renderer is less isolated.'],
+    };
+  }
+  if (restricted && !suid) {
+    return {
+      args: [],
+      warnings: [
+        'note: this kernel restricts unprivileged user namespaces, so the app may fail to start.',
+        '      The sandbox stays on. Re-run with --no-sandbox (or AUTODEV_APP_NO_SANDBOX=1) to turn it off,',
+        `      or install the sandboxed .deb: ${debUrl}`,
+      ],
+    };
+  }
+  return { args: [], warnings: [] };
+}
+
+function dropExtract() {
+  let names = [];
+  try { names = fs.readdirSync(CACHE); } catch { return false; }
+  let removed = false;
+  for (const name of names) {
+    // Legacy fixed extract, and every fresh unpack-* directory.
+    if (name !== 'squashfs-root' && !name.startsWith('unpack-')) continue;
+    try { fs.rmSync(path.join(CACHE, name), { recursive: true, force: true }); removed = true; } catch { /* already gone */ }
+  }
+  return removed;
 }
 
 async function main() {
   checkPlatform();
+  fs.mkdirSync(CACHE, { recursive: true });
+  const appimage = path.join(CACHE, ASSET);
 
-  if (!fs.existsSync(APPRUN)) {
-    fs.mkdirSync(CACHE, { recursive: true });
-    const appimage = path.join(CACHE, ASSET);
-    if (!fs.existsSync(appimage)) await download(appimage);
-    extract(appimage);
-    say(`  installed to ${ROOT}`);
+  let verified = fs.existsSync(appimage) && imageMatches(appimage);
+  if (!verified) {
+    // An extract with no matching archive cannot be checked. Do not run it.
+    if (dropExtract()) say('autodev-app: removing a cached extract that has no verified AppImage.');
+    await download(appimage);
+    verified = fs.existsSync(appimage) && imageMatches(appimage);
+    if (!verified) die('checksum mismatch — refusing to run this file.');
   }
 
-  const args = process.argv.slice(2).concat(sandboxArgs());
-  const child = spawn(APPRUN, args, { stdio: 'inherit', env: cleanEnv() });
+  // Always unpack from the image we just verified. Reusing squashfs-root/AppRun
+  // skipped this, so a replaced AppRun ran beside a hash-matching AppImage.
+  say('autodev-app: unpacking the verified AppImage (a cached extract is not reused).');
+  dropExtract();
+  const unpacked = extract(appimage);
+  say(`  installed to ${unpacked.root}`);
+
+  // Check again immediately before spawn. Never start an unverified extract.
+  if (!fs.existsSync(appimage) || !imageMatches(appimage)) {
+    dropExtract();
+    die('refusing to run an AppImage that failed verification.');
+  }
+
+  let restricted = false;
+  try {
+    restricted = fs.readFileSync('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').trim() === '1';
+  } catch { /* file absent → no restriction */ }
+  let suid = false;
+  try { suid = (fs.statSync(path.join(unpacked.root, 'chrome-sandbox')).mode & 0o4000) !== 0; } catch { /* ignore */ }
+  const userArgs = process.argv.slice(2);
+  const plan = sandboxPlan({
+    argv: userArgs,
+    envFlag: process.env.AUTODEV_APP_NO_SANDBOX,
+    restricted,
+    suid,
+    debUrl: `${BASE}/AutoDev-${APP_VERSION}-amd64.deb`,
+  });
+  for (const w of plan.warnings) say(w.startsWith(' ') ? w : `  ${w}`);
+  const args = userArgs.concat(plan.args.filter((a) => !userArgs.includes(a)));
+
+  const child = spawn(unpacked.appRun, args, { stdio: 'inherit', env: cleanEnv() });
   child.on('error', (err) => die(`could not start the app: ${err.message}`));
   child.on('exit', (code, signal) => process.exit(signal ? 1 : code ?? 0));
 }
 
-module.exports = { cleanEnv };
+module.exports = { cleanEnv, sandboxPlan, sha256File };
 
 if (require.main === module) {
   main().catch((err) => die(err && err.stack ? err.stack : String(err)));

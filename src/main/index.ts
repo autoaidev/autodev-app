@@ -10,7 +10,9 @@ import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, registerStartFlow, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
-import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner } from './cli'
+import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner, peekSystemNode } from './cli'
+import { logIpcRefusal, validateCliRun, validateOpenPath, validateOutputPath, validatePtySpawn } from './ipcGuard'
+import { sendProductPageView } from './productAnalytics'
 import { runMcpDoctor, reapMcpDoctors } from './mcpDoctor'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
@@ -98,6 +100,49 @@ function logsDir(): string {
 installFileLog(logsDir())
 
 const manager = new AgentManager()
+// Directories the user confirmed in a native folder dialog this session, and
+// exact output paths confirmed in a save dialog. A renderer cannot forge these.
+const pickedDirs = new Set<string>()
+const grantedOutputs = new Set<string>()
+
+function safeRealpath(p: string): string | null {
+  try { return realpathSync(p) } catch { return null }
+}
+
+/** Workspace roots, registered agents, attached folders, and app-owned dirs. */
+function guardRoots(): string[] {
+  const roots: string[] = []
+  const push = (p: unknown): void => {
+    if (typeof p === 'string' && p.trim()) roots.push(p)
+  }
+  try { for (const r of ws.allConfiguredRoots()) push(r) } catch { /* settings unread */ }
+  try { for (const p of manager.paths()) push(p) } catch { /* registry unread */ }
+  try { for (const a of cf.listAttached()) push(a.entry?.path) } catch { /* map unread */ }
+  for (const d of pickedDirs) push(d)
+  try { push(app.getPath('userData')) } catch { /* app not ready */ }
+  try { push(logsDir()) } catch { /* logs path */ }
+  try { push(app.getPath('crashDumps')) } catch { /* platform has no crash dir */ }
+  if (process.resourcesPath) push(process.resourcesPath)
+  try { push(join(homedir(), '.autodev')) } catch { /* home */ }
+  return roots
+}
+
+/**
+ * Node binaries this app itself would use to spawn the bundled CLI.
+ * A direct `launch.file` is checked against this list. Probing `node -v` only
+ * happens for that path, and only when nothing has probed yet — a plain
+ * terminal must not block the main thread on a cold cache.
+ */
+function ptyNodeBins(launchFile: unknown): string[] {
+  const file = typeof launchFile === 'string' ? launchFile.trim() : ''
+  if (file && peekSystemNode() === undefined) {
+    try { nodeRunner() } catch { /* probe is best-effort */ }
+  }
+  const bins = [process.execPath]
+  const sys = peekSystemNode()
+  if (typeof sys === 'string' && sys && sys !== process.execPath) bins.push(sys)
+  return bins
+}
 const sessions = new SessionManager()
 // Characters run by the user's own session (attached folder): whether that session is
 // running comes from this computer, and the office is told while it is.
@@ -961,13 +1006,25 @@ ipcMain.handle('agent:mcpTools', (_e, path: string, name: string) => manager.mcp
 // .mcp.json the way writeMcp would.
 ipcMain.handle('mcp:detect', (_e, path: string) => manager.mcpDetect(path))
 // Will a folder's AutoDev / npx MCP entries start? The CLI's `mcp doctor` (mcpDoctor.ts).
-ipcMain.handle('mcp:doctor', (_e, dir: string, opts?: { full?: boolean; repair?: boolean; force?: boolean }) =>
-  runMcpDoctor(String(dir ?? ''), { full: opts?.full === true, repair: opts?.repair === true, force: opts?.force === true }, { cliJs: resolveCliJs, runner: nodeRunner, killTree })
-)
+ipcMain.handle('mcp:doctor', (_e, dir: string, opts?: { full?: boolean; repair?: boolean; force?: boolean }) => {
+  const check = validateOpenPath(dir, guardRoots(), safeRealpath)
+  if (!check.ok) {
+    logIpcRefusal('mcp:doctor', check.error)
+    return { ok: false as const, error: check.error }
+  }
+  return runMcpDoctor(check.path, { full: opts?.full === true, repair: opts?.repair === true, force: opts?.force === true }, { cliJs: resolveCliJs, runner: nodeRunner, killTree })
+})
 ipcMain.handle('mcp:enableApp', (_e, opts: { path: string; app: string; gimpClient?: string }) =>
   manager.mcpEnableApp(opts)
 )
-ipcMain.handle('cli:run', (_e, args: string[], cwd?: string) => manager.runCli(args, cwd))
+ipcMain.handle('cli:run', (_e, args: string[], cwd?: string) => {
+  const check = validateCliRun(args, cwd, guardRoots(), safeRealpath)
+  if (!check.ok) {
+    logIpcRefusal('cli:run', check.error)
+    return { stdout: '', stderr: check.error, code: 1 }
+  }
+  return manager.runCli(check.args, check.cwd)
+})
 // An agent's TODO.md checklist, read in-process (async, memoised on mtime) — replaces
 // the Agents view spawning `autodev status <path> --all` every 4 s per running agent.
 ipcMain.handle('agent:todoItems', (_e, path: string) => readTodoStatus(String(path ?? ''), cf.runsAttached(String(path ?? ''))))
@@ -1033,7 +1090,13 @@ ipcMain.handle('mcp:list', (_e, path: string) => manager.mcpList(path))
 ipcMain.handle('mcp:apply', (_e, opts: { path: string; op: 'add' | 'remove' | 'enable' | 'disable'; name: string; server?: McpJsonEntry }) =>
   manager.mcpApply(opts)
 )
-ipcMain.handle('agent:exportTrace', (_e, path: string, output: string) => manager.exportTrace(path, output))
+ipcMain.handle('agent:exportTrace', (_e, path: string, output: string) => {
+  const src = validateOpenPath(path, guardRoots(), safeRealpath)
+  if (!src.ok) { logIpcRefusal('agent:exportTrace', src.error); return { error: src.error } }
+  const out = validateOutputPath(output, guardRoots(), [...grantedOutputs], safeRealpath)
+  if (!out.ok) { logIpcRefusal('agent:exportTrace', out.error); return { error: out.error } }
+  return manager.exportTrace(src.path, out.path)
+})
 ipcMain.handle('cli:check', () => { const p = resolveCliJs(); return { found: !!p, path: p } })
 // Electron 43+ opens every dialog without a `defaultPath` in Downloads and no longer
 // reopens where the user last was, so remember that folder ourselves.
@@ -1043,11 +1106,14 @@ ipcMain.handle('dialog:pickFolder', async () => {
   const r = await dialog.showOpenDialog(mainWindow!, { defaultPath: pickerStart(), properties: ['openDirectory', 'createDirectory'] })
   if (r.canceled || !r.filePaths[0]) return null
   lastPickedDir = dirname(r.filePaths[0])
+  pickedDirs.add(r.filePaths[0])
   return r.filePaths[0]
 })
 ipcMain.handle('dialog:saveFile', async (_e, defaultName: string) => {
   const r = await dialog.showSaveDialog(mainWindow!, { defaultPath: defaultName, filters: [{ name: 'ZIP', extensions: ['zip'] }] })
-  return r.canceled ? null : r.filePath
+  if (r.canceled || !r.filePath) return null
+  grantedOutputs.add(r.filePath)
+  return r.filePath
 })
 ipcMain.handle('dialog:pickFile', async (_e, filters?: { name: string; extensions: string[] }[]) => {
   const r = await dialog.showOpenDialog(mainWindow!, { defaultPath: pickerStart(), properties: ['openFile'], filters })
@@ -1055,7 +1121,14 @@ ipcMain.handle('dialog:pickFile', async (_e, filters?: { name: string; extension
   lastPickedDir = dirname(r.filePaths[0])
   return r.filePaths[0]
 })
-ipcMain.handle('shell:openPath', (_e, p: string) => shell.openPath(p))
+ipcMain.handle('shell:openPath', (_e, p: string) => {
+  const check = validateOpenPath(p, guardRoots(), safeRealpath)
+  if (!check.ok) {
+    logIpcRefusal('shell:openPath', check.error)
+    return check.error
+  }
+  return shell.openPath(check.path)
+})
 // Settings → Storage & logs: where the app's diagnostic log lives, and open it.
 ipcMain.handle('app:logsInfo', () => {
   const info = fileLogInfo()
@@ -1098,8 +1171,29 @@ ipcMain.handle('sessions:close', (_e, file: string) => { sessions.close(file); r
 ipcMain.handle('pty:spawn', (_e, id: string, opts: { cwd: string; command?: string; cols?: number; rows?: number; keepShell?: boolean; launch?: DirectPtyLaunch; gen?: number }) => {
   // An Operate PTY's cwd is remembered so its exit de-registers the tracked office
   // character (Change 1). Operate ids are `op-<officeSlug>-<agentId>[#gen]`.
-  const r = operatePtys.spawn(id, opts)
-  if (!('error' in r)) rememberLeaderPty(id, opts)
+  // Validate before spawn: a rejected command must never reach a shell. pty:write
+  // stays open — keystrokes into a terminal the user already started.
+  const launchFile = opts && typeof opts === 'object' ? opts.launch?.file : undefined
+  const check = validatePtySpawn(id, opts, {
+    roots: guardRoots(),
+    nodeBins: ptyNodeBins(launchFile),
+    cliJs: resolveCliJs(),
+    realpath: safeRealpath
+  })
+  if (!check.ok) {
+    logIpcRefusal('pty:spawn', check.error)
+    return { error: check.error }
+  }
+  // Spawn in the canonical directory. The original string can be
+  // `<root>/symlink/..`, which path.resolve calls `<root>` while chdir follows
+  // the link out of the root. A whitespace launch.file is not a binary — drop
+  // it so the spawner's truthy check cannot exec that string.
+  const launch = opts.launch
+  const safeOpts = launch && typeof launch.file === 'string' && launch.file.trim()
+    ? { ...opts, cwd: check.cwd, launch: { ...launch, file: launch.file.trim() } }
+    : { ...opts, cwd: check.cwd, launch: undefined }
+  const r = operatePtys.spawn(id, safeOpts)
+  if (!('error' in r)) rememberLeaderPty(id, safeOpts)
   return r
 })
 ipcMain.handle('pty:write', (_e, id: string, data: string) => { ptys.write(id, data); return true })
@@ -2212,6 +2306,10 @@ app.whenReady().then(() => {
   // generated catalog, or waits for the deferred refresh below when there is none).
   modelCatalog.holdUntilGateOpens()
   createWindow()
+  // The renderer used to load gtag and send page_view on every load, with no
+  // consent switch. The same hit now goes out from here. There is no
+  // product-analytics opt-out; provider telemetry flags are unrelated.
+  void sendProductPageView({ userDataDir: app.getPath('userData'), optOut: false })
   createTray()
   // Deferred startup work, keyed off the window's first did-finish-load so none of it
   // competes with the first paint: warm the system-node probe (async `node -v`, so
