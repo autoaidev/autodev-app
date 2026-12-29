@@ -40,9 +40,10 @@
   --pad-panel: 20px 24px;
 
   /* Modern-only tokens (read by components/modern/modern.css). */
-  --md-side-w: 292px;
-  --md-bubble-r: 20px;
-  --md-row-r: 14px;
+  --md-side-w: 272px;
+  --md-status-h: 28px;
+  --md-bubble-r: 16px;
+  --md-row-r: 8px;
 }
 
 /* ── 2. dark (default) ────────────────────────────────────────────────────── */
@@ -138,8 +139,9 @@
 
   /* chat (Modern-only tokens) */
   --md-bubble: #1f1f21;
-  --md-bubble-own: #ececee;
-  --md-bubble-own-ink: #131314;
+  --md-bubble-own: #232326;
+  --md-bubble-own-ink: #f4f4f5;
+  --md-float-shadow: 0 8px 28px rgba(0, 0, 0, .38);
   --md-row-sel: #1b1b1d;
 }
 
@@ -237,8 +239,9 @@
   --scrim: rgba(24, 24, 27, .32);
 
   --md-bubble: #f1f1f3;
-  --md-bubble-own: #18181b;
-  --md-bubble-own-ink: #fafafa;
+  --md-bubble-own: #f0f0f2;
+  --md-bubble-own-ink: #18181b;
+  --md-float-shadow: 0 6px 22px rgba(24, 24, 27, .08);
   --md-row-sel: #ececee;
 }
 
@@ -263,10 +266,11 @@
 /* ---- agent chat (ChatTab): soft bubbles, no avatars, a pill composer ---- */
 :root[data-skin='modern'] .dv-chat { background: var(--surface-stage); }
 :root[data-skin='modern'] .dv-chat__feed {
-  padding: 22px max(24px, calc((100% - 860px) / 2));
-  gap: 10px;
+  padding: 32px max(24px, calc((100% - 760px) / 2));
+  gap: 16px;
 }
-:root[data-skin='modern'] .dv-chat__row { max-width: 78%; }
+:root[data-skin='modern'] .dv-chat__row { max-width: 100%; }
+:root[data-skin='modern'] .dv-chat__row.is-own { max-width: 82%; }
 :root[data-skin='modern'] .dv-chat__avatar { display: none; }
 :root[data-skin='modern'] .dv-chat__bubble,
 :root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__bubble {
@@ -275,6 +279,8 @@
   padding: 11px 16px;
 }
 :root[data-skin='modern'] .dv-chat__bubble { background: var(--md-bubble); }
+/* The agent's words sit on the page, like a document; only the user's are boxed. */
+:root[data-skin='modern'] .dv-chat__row:not(.is-own) .dv-chat__bubble { background: transparent; padding: 4px 0; }
 :root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__bubble { background: var(--md-bubble-own); }
 :root[data-skin='modern'] .dv-chat__text,
 :root[data-skin='modern'] .dv-chat__bubble .dv-md {
@@ -312,22 +318,23 @@
 :root[data-skin='modern'] .dv-chat__composer,
 :root[data-skin='modern'] .ad-composer {
   align-items: center !important;
-  border-radius: 999px !important;
-  background: var(--surface-stage) !important;
+  border-radius: 16px !important;
+  background: var(--surface-card) !important;
   border: 1px solid var(--bd-1) !important;
+  box-shadow: var(--md-float-shadow) !important;
   padding: 7px 8px 7px 10px !important;
   min-height: 52px;
   box-sizing: border-box;
 }
 :root[data-skin='modern'] .dv-chat__composer {
-  margin: 10px max(24px, calc((100% - 860px) / 2)) 18px;
+  margin: 8px max(24px, calc((100% - 760px) / 2)) 20px;
 }
 /* On the dark own-bubble the mark takes the bubble's ink, a step quieter. */
 :root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__delivery,
 :root[data-skin='modern'] .dv-chat__row.is-own .dv-chat__delivery.is-delivered { color: var(--md-bubble-own-ink); opacity: .78; }
 /* Same column as the composer, inset to its rounded corner. */
 :root[data-skin='modern'] .dv-chat__sendnote {
-  margin: 4px calc(max(24px, (100% - 860px) / 2) + 20px) -4px;
+  margin: 4px calc(max(24px, (100% - 760px) / 2) + 20px) -4px;
 }
 :root[data-skin='modern'] .dv-chat__composer:focus-within,
 :root[data-skin='modern'] .ad-composer:focus-within { border-color: var(--bd-field) !important; }
@@ -367,7 +374,7 @@
 /* ---- agent detail: the composer of the Activity tab lines up with the chat ---- */
 :root[data-skin='modern'] .ad-composer-dock {
   border-top: none !important;
-  padding: 10px max(24px, calc((100% - 860px) / 2)) 18px !important;
+  padding: 8px max(24px, calc((100% - 760px) / 2)) 20px !important;
 }
 :root[data-skin='modern'] .ad-detail-tabs { border-bottom-color: var(--bd-seam) !important; padding: 0 22px !important; }
 

@@ -13,6 +13,7 @@ import {
   agentHeadline,
   attentionSummary,
   isAttention,
+  needsUserAttention,
   rowMeta,
   stateLabelForAgent,
   stripTaskHash
@@ -63,4 +64,19 @@ export function accountInitials(email: string): string {
   if (parts.length === 0) return ''
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
   return (parts[0][0] + parts[1][0]).toUpperCase()
+}
+
+/**
+ * The status dot of a local agent's row — the same six states as an office
+ * character's (navModel.DotKind): needs you (a sign-in, a rate limit) is amber, a
+ * crash or a stall is red while the loop lives (an exited crash reads Stopped, like
+ * its label, so it has no dot), a provider outage waits by itself, a running loop is
+ * green while it works and grey while it waits for a task.
+ */
+export function agentDot(a: AgentState): 'working' | 'idle' | 'attention' | 'error' | 'waiting' | 'offline' {
+  if (needsUserAttention(a)) return 'attention'
+  if ((a.activity === 'crashed' || a.activity === 'stalled') && a.running) return 'error'
+  if (a.activity === 'provider-wait') return 'waiting'
+  if (a.activity === 'working') return 'working'
+  return a.running ? 'idle' : 'offline'
 }

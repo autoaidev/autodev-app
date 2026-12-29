@@ -6,6 +6,7 @@ import { AdvancedModeProvider } from '@renderer/services/advancedMode'
 import { ThemeProvider } from '@renderer/services/theme'
 import { SkinProvider, useSkin } from '@renderer/services/skin'
 import { ModernSidebar } from '@renderer/components/modern/ModernSidebar'
+import { ModernStatusBar } from '@renderer/components/modern/ModernStatusBar'
 import { layersFor } from '@renderer/components/modern/shellModel'
 import { AgentsView } from '@renderer/views/AgentsView'
 import { OfficeView } from '@renderer/views/OfficeView'
@@ -259,7 +260,9 @@ function AppBody(): JSX.Element {
         display: 'flex',
         flexDirection: modern ? 'row' : 'column',
         minHeight: 0,
-        background: 'var(--bg-0)'
+        background: 'var(--bg-0)',
+        // Modern: room for the fixed status bar along the bottom.
+        ...(modern ? { boxSizing: 'border-box' as const, paddingBottom: 'var(--md-status-h)' } : null)
       }}
     >
       {/* Modern skin only: the agent list + navigation column. Always the first
@@ -330,6 +333,8 @@ function AppBody(): JSX.Element {
 
       </div>
 
+      {/* Modern only: the thin status bar. After the layers, so it never shifts them. */}
+      {modern && <ModernStatusBar activeNav={nav} onNav={go} />}
       {toast && <Toast key={toast.id} toast={toast} ctl={toastCtl.current!} takeFocus={toastFocusRef.current} returnRef={toastReturnRef} />}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
       <HelpPanel open={helpOpen} onClose={() => setHelpOpen(false)} />
@@ -413,7 +418,8 @@ function Toast({ toast, ctl, takeFocus, returnRef }: { toast: ToastState; ctl: T
       onBlur={() => ctl.hold('focus', false)}
       style={{
         position: 'fixed',
-        bottom: 24,
+        // Above the Modern status bar (0 in Classic).
+        bottom: 'calc(24px + var(--md-status-h, 0px))',
         left: '50%',
         maxWidth: 'min(560px, 92vw)',
         display: 'flex',

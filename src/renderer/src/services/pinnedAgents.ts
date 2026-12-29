@@ -54,8 +54,31 @@ function persist(officeKey: string, set: Set<string>): void {
   }
 }
 
+// Every office's listeners: the Modern sidebar's PINNED block reads all offices.
+let version = 0
+const anyListeners = new Set<() => void>()
+
 function emit(officeKey: string): void {
+  version++
   listeners.get(officeKey)?.forEach((cb) => cb())
+  anyListeners.forEach((cb) => cb())
+}
+
+/** Whether a character is pinned in an office (any office; no subscription). */
+export function isPinnedIn(officeKey: string, agentId: string): boolean {
+  return !!officeKey && load(officeKey).has(agentId)
+}
+
+const subscribeAny = (cb: () => void): (() => void) => {
+  anyListeners.add(cb)
+  return () => {
+    anyListeners.delete(cb)
+  }
+}
+
+/** A number that changes whenever any office's pins change (pair with isPinnedIn). */
+export function usePinsVersion(): number {
+  return useSyncExternalStore(subscribeAny, () => version)
 }
 
 function subscribe(officeKey: string, cb: () => void): () => void {
