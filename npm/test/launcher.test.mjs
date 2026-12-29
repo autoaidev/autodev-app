@@ -132,8 +132,73 @@ test('ELECTRON_RUN_AS_NODE is stripped from the child environment', () => {
   );
 });
 
+test('sha256File matches the known sha256 of abc', () => {
+  const { sha256File } = createRequire(import.meta.url)(BIN);
+  const dir = scratch('autodev-sha-');
+  const file = path.join(dir, 'abc.txt');
+  fs.writeFileSync(file, 'abc');
+  assert.strictEqual(sha256File(file), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+});
+
+test('a cached AppImage with the wrong sha256 is not executed', async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-length': '4' });
+    res.end('nope');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const cache = scratch('autodev-launcher-');
+  const marker = path.join(cache, 'ran');
+  try {
+    const dir = path.join(cache, 'autodev-app', PKG.version);
+    const root = path.join(dir, 'squashfs-root');
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(dir, `AutoDev-${PKG.version}-x86_64.AppImage`), 'tampered');
+    fs.writeFileSync(path.join(root, 'AppRun'), `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+    const r = await run({ AUTODEV_APP_DOWNLOAD_BASE: base, XDG_CACHE_HOME: cache });
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /checksum mismatch/i);
+    assert.ok(!fs.existsSync(marker), 'a cached extract must not run when its AppImage fails verification');
+  } finally {
+    server.close();
+    fs.rmSync(cache, { recursive: true, force: true });
+  }
+});
+
+test('a cached extract is unpacked again instead of reused', () => {
+  assert.match(SRC, /a cached extract is not reused/);
+  assert.match(SRC, /mkdtempSync\(path\.join\(CACHE, 'unpack-'\)\)/);
+  assert.doesNotMatch(SRC, /if \(!fs\.existsSync\(APPRUN\)\)/);
+});
+
+test('sandboxPlan adds --no-sandbox only when the caller asks, and warns', () => {
+  const { sandboxPlan } = createRequire(import.meta.url)(BIN);
+  const quiet = sandboxPlan({ argv: [], envFlag: '', restricted: true, suid: false, debUrl: 'https://example.test/a.deb' });
+  assert.deepStrictEqual(quiet.args, []);
+  assert.match(quiet.warnings.join('\n'), /sandbox stays on/i);
+  const asked = sandboxPlan({ argv: ['--no-sandbox'], restricted: true, suid: false, debUrl: 'x' });
+  assert.deepStrictEqual(asked.args, ['--no-sandbox']);
+  assert.match(asked.warnings.join('\n'), /warning/i);
+  const fromEnv = sandboxPlan({ argv: [], envFlag: '1', restricted: false, suid: true, debUrl: 'x' });
+  assert.deepStrictEqual(fromEnv.args, ['--no-sandbox']);
+});
+
 test('non-linux/x64 is refused with a clear message, not a broken download', () => {
   assert.match(SRC, /process\.platform !== 'linux' \|\| process\.arch !== 'x64'/);
   assert.strictEqual(PKG.os?.[0], 'linux', 'package os field must gate installs too');
   assert.strictEqual(PKG.cpu?.[0], 'x64');
+});
+
+test('a second launch keeps the unpacked tree a live launcher still runs from', () => {
+  const { inUseByOther } = createRequire(import.meta.url)(BIN);
+  const live = scratch('unpack-live-');
+  fs.writeFileSync(path.join(live, 'owner.pid'), String(process.ppid));
+  assert.strictEqual(inUseByOther(live), true, 'a live owner pid keeps its tree');
+  const own = scratch('unpack-own-');
+  fs.writeFileSync(path.join(own, 'owner.pid'), String(process.pid));
+  assert.strictEqual(inUseByOther(own), false, 'our own tree is ours to replace');
+  const stale = scratch('unpack-stale-');
+  fs.writeFileSync(path.join(stale, 'owner.pid'), '2147483646');
+  assert.strictEqual(inUseByOther(stale), false, 'a dead owner leaves a stale tree');
+  assert.strictEqual(inUseByOther(scratch('unpack-none-')), false, 'no marker = stale');
 });

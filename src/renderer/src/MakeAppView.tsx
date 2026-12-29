@@ -561,6 +561,13 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     // MCP sync from Pixel Office by default (Settings, default ON) — seeded per
     // workspace so the CLI reads `mcpUpdateEnabled` and honors office MCP-update.
     const seedMcpSync = seedSettings.mcpSyncByDefault !== false
+    // A typed team folder is confirmed once in main, so each agent's sub-folder
+    // under it does not open its own dialog. A known root returns without one.
+    const confirmed = await window.api.confirmFolder(folder)
+    if ('error' in confirmed) {
+      setSpawning(false); setSpawnTone('error'); setSpawnMsg(confirmed.error)
+      return
+    }
     let ok = 0
     let started = 0
     let bound = 0
@@ -576,7 +583,12 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
       const args = ['init', path, '--provider', e.provider]
       if (e.name.trim()) args.push('--session-name', e.name.trim())
       const r = await window.api.runCli(args)
-      if (r.code !== 0) { fails.push(`${e.name}: ${r.stderr?.trim() || `init failed (exit ${r.code})`}`); continue }
+      if (r.code !== 0) {
+        fails.push(`${e.name}: ${r.stderr?.trim() || `init failed (exit ${r.code})`}`)
+        // One cancel applies to the folder the user typed — don't ask again per agent.
+        if ((r.stderr || '').includes('Folder was not confirmed')) break
+        continue
+      }
       if (e.model.trim()) await window.api.runCli(['config', 'set', modelKeyFor(e.provider), e.model.trim(), path])
       // Enable the file browser per-workspace via the settings key (the init-flow
       // way the Create dialog uses) so each spawned agent gets the Files tab.
@@ -956,9 +968,15 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                     : 'Folder for the team (each agent gets its own sub-folder)'}
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <input className="makeapp-input" value={folder} onChange={(e) => { setFolder(e.target.value); setWired(false) }} placeholder="/path/to/folder" style={{ ...inp, margin: 0, flex: 1 }} disabled={spawning} />
+                  <input className="makeapp-input" value={folder} onChange={(e) => { setFolder(e.target.value); setWired(false); if (spawnTone === 'error') { setSpawnMsg(''); setSpawnTone('ok') } }} placeholder="/path/to/folder" style={{ ...inp, margin: 0, flex: 1 }} disabled={spawning} />
                   <Button variant="secondary" onClick={pickFolder} disabled={spawning}>Browse</Button>
                 </div>
+                {spawnTone === 'error' && spawnMsg && (
+                  <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 'var(--fs-desc)', marginTop: 6, lineHeight: 1.45 }}>
+                    {localizeHint(spawnMsg)}
+                    {isWorkspaceFolderError(spawnMsg) && <> <ChangeFolderLink onNavigate={() => app.navigate('settings')} strong /></>}
+                  </div>
+                )}
                 {/* Where this lands + free space there, BEFORE anything is created. */}
                 {(intoOfficeTarget || folderSpace || (officeTarget && folder.trim() && !intoOfficeTarget)) && (
                   <div style={{ marginTop: 6, fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)', lineHeight: 1.5 }}>
@@ -1078,11 +1096,11 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                     {addingSidebar ? 'Adding…' : <><Icon name="plus" size={12} /> Add to sidebar as one agent (drives all {edits.length})</>}
                   </Button>
                 )}
-                {spawnMsg && (
+                {spawnMsg && spawnTone !== 'error' && (
                   <div
-                    role={spawnTone === 'error' ? 'alert' : 'status'}
+                    role="status"
                     style={{
-                      color: spawnTone === 'error' ? 'var(--st-error-bright)' : spawnTone === 'partial' ? 'var(--st-needsyou)' : 'var(--st-running)',
+                      color: spawnTone === 'partial' ? 'var(--st-needsyou)' : 'var(--st-running)',
                       fontSize: 'var(--fs-desc)',
                       marginTop: 8,
                       lineHeight: 1.5
@@ -1151,11 +1169,11 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
                     placeholder="/path/to/existing/project" style={{ ...inp, margin: 0, flex: 1 }} disabled={addingExisting} />
                   <Button variant="secondary" onClick={pickExisting} disabled={addingExisting}>Browse</Button>
                 </div>
+                {existingErr && <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 'var(--fs-desc)', marginTop: 6, lineHeight: 1.45 }}>{existingErr}</div>}
                 <label style={{ ...labelStyle, marginTop: 10 }}>Provider</label>
                 <select className="makeapp-input" value={existingProvider} onChange={(e) => setExistingProvider(e.target.value)} style={{ ...inp, marginBottom: 0 }} disabled={addingExisting}>
                   {PROVIDER_GROUPS.map((g) => <optgroup key={g.vendor} label={g.vendor}>{g.options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</optgroup>)}
                 </select>
-                {existingErr && <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 'var(--fs-desc)', marginTop: 8 }}>{existingErr}</div>}
                 <Button variant="primary" block style={{ marginTop: 10 }} disabled={addingExisting || !existingFolder.trim() || cliMissing} onClick={addExisting}>
                   {addingExisting ? 'Adding…' : <><Icon name="plus" size={12} /> Add folder as one agent</>}
                 </Button>

@@ -439,6 +439,8 @@ const api = {
   exportTrace: (path: string, output: string): Promise<{ ok: true; output: string; note?: string } | { error: string }> => ipcRenderer.invoke('agent:exportTrace', path, output),
   cliCheck: () => ipcRenderer.invoke('cli:check'),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
+  /** Native "use this folder" confirm in main for a typed path. Nothing is granted on Cancel. */
+  confirmFolder: (path: string): Promise<{ ok: true; path: string } | { error: string }> => ipcRenderer.invoke('dialog:confirmFolder', path),
   saveFile: (defaultName: string) => ipcRenderer.invoke('dialog:saveFile', defaultName),
   pickFile: (filters?: { name: string; extensions: string[] }[]) => ipcRenderer.invoke('dialog:pickFile', filters),
   openPath: (p: string) => ipcRenderer.invoke('shell:openPath', p),

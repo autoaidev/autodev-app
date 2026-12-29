@@ -281,6 +281,12 @@ export function AddCharacterModal({
         setStatus('Could not resolve this office to add a character.')
         return
       }
+      // A folder that is not already AutoDev's is confirmed in main before the
+      // office mints the character, so Cancel leaves nothing behind.
+      if (folder.kind === 'folder') {
+        const confirmed = await window.api.confirmFolder(folder.path)
+        if ('error' in confirmed) { setStatus(confirmed.error); return }
+      }
       const created = (await window.api.officeCreateCharacter(off.id, nm, {
         avatarIndex, color, emoji,
         // Chosen folder is checked before the office mints this character.

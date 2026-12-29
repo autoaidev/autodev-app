@@ -62,6 +62,23 @@ mac:
 # prebuild WITHOUT the exec bit; without +x it can't open a PTY and the app's
 # terminal breaks on macOS. Runs only for the darwin target (guarded in the hook).
 afterPack: scripts/afterPack.js
+# Electron fuses. electron-builder flips these after afterPack and before signing,
+# and embeds the asar integrity hash the validation fuse checks (a raw flipFuses
+# in afterPack would turn validation on without that hash and the app would not start).
+#
+# runAsNode stays ON. The bundled CLI is plain JS at resources/autodev-cli/bin/autodev.js;
+# there is no separate Node binary. cli.ts prefers a system Node ≥ 22.12 and otherwise
+# runs that file with this executable plus ELECTRON_RUN_AS_NODE=1 (Electron's Node,
+# which has node:sqlite and unflagged require(esm)). Turning the fuse off breaks the
+# CLI and ACP loops on machines without a new enough Node. NODE_OPTIONS and
+# --inspect stay disabled.
+electronFuses:
+  runAsNode: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  enableCookieEncryption: true
 win:
   target:
     - nsis

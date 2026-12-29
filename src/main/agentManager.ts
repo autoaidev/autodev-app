@@ -2,9 +2,9 @@ import { spawn, execFile, ChildProcess } from 'child_process'
 import { execFileTimed } from './cliExec'
 import { augmentPath } from './spawnEnv'
 import { EventEmitter } from 'events'
-import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, statSync, openSync, readSync, closeSync, watch, FSWatcher, readdirSync, readlinkSync, realpathSync, rmSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, statSync, openSync, readSync, closeSync, watch, FSWatcher, readdirSync, readlinkSync, realpathSync, rmSync } from 'fs'
 import { join, basename, dirname, resolve, sep, delimiter as pathDelimiter } from 'path'
-import { homedir, userInfo } from 'os'
+import { homedir, tmpdir, userInfo } from 'os'
 import { app } from 'electron'
 import { resolveCliJs, nodeRunner } from './cli'
 import { collectSecrets, runSecretMcpAdd, scrubSecrets, serverCarriesSecrets } from './mcpSecretApply'
@@ -29,6 +29,7 @@ import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopEx
 import { loopLaunchEnv } from './loopLaunchEnv'
 import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 import { attachedFolderReason, leaderStopPlan } from './leaderShare'
+import { claimTraceOutput, committedTraceFile, existingGrokTraceSiblings, finishGrokTraceFile, installTraceFile } from './grokTraceFile'
 
 // How long start() waits for an in-flight `autodev leader-stop` (its 8s grace + slack).
 const LEADER_REAP_WAIT_MS = 12_000
@@ -2723,11 +2724,42 @@ export class AgentManager extends EventEmitter {
   async exportTrace(path: string, output: string): Promise<{ ok: true; output: string; note?: string } | { error: string }> {
     const info = this.workspaceInfo(path)
     if (!info.exists) return { error: 'Not an AutoDev workspace (no .autodev/settings.json).' }
+    // Claim the granted path before any tool opens it. A symlink already
+    // planted there is refused; a missing path becomes a regular file so the
+    // tool does not follow a link created after the IPC check.
+    const claim = claimTraceOutput(output)
+    if ('error' in claim) return claim
     const provider = info.provider || ''
     if (provider.startsWith('grok')) return this._exportGrokTrace(path, provider, output)
     // Non-grok: reuse the backup export — it captures the session trace.
-    const r = await this.runCli(['export', path, '--output', output])
-    if (r.code !== 0) return { error: r.stderr || 'Backup export failed' }
+    // Same as grok: the CLI writes a private file, then rename puts it at the
+    // path the user chose. The CLI never opens that path, so a symlink planted
+    // after the claim is replaced instead of followed.
+    let scratch: string
+    try { scratch = mkdtempSync(join(tmpdir(), 'autodev-export-')) } catch {
+      return { error: 'Backup export failed' }
+    }
+    const staged = join(scratch, basename(resolve(output)) || 'trace.zip')
+    let result: { ok: true; output: string } | { error: string } = { error: 'Backup export failed' }
+    try {
+      const r = await this.runCli(['export', path, '--output', staged])
+      if (r.code !== 0) result = { error: r.stderr || 'Backup export failed' }
+      else {
+        const committed = committedTraceFile(staged)
+        if ('error' in committed) result = committed
+        else {
+          try {
+            installTraceFile(staged, output)
+            result = { ok: true, output }
+          } catch {
+            result = { error: 'Backup export failed' }
+          }
+        }
+      }
+    } finally {
+      try { rmSync(scratch, { recursive: true, force: true }) } catch { /* best effort */ }
+    }
+    if ('error' in result) return result
     const note = provider === 'copilot-sdk'
       ? 'copilot-sdk traces are in-memory only — backup captures workspace state but no resumable on-disk trace.'
       : undefined
@@ -2782,20 +2814,28 @@ export class AgentManager extends EventEmitter {
       if (!bin) return resolve({ error: 'grok CLI not found (looked on PATH and $GROK_HOME/bin/grok).' })
       const sid = this._resolveGrokSessionId(path, provider)
       if (!sid) return resolve({ error: 'No grok session for this workspace yet — start the agent once to create a grok session before exporting its trace.' })
-      // grok writes a tarball; normalise the extension the save dialog produced.
-      let out = output
-      if (!/\.(tar\.gz|tgz)$/i.test(out)) out = out.replace(/\.zip$/i, '') + '.tar.gz'
-      execFile(bin, ['trace', '--local', '--json', '-o', out, sid], { cwd: path, env: { ...process.env }, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-        if (err) return resolve({ error: (stderr || (err as Error).message || 'grok trace failed').toString().trim() })
-        // grok --json prints {"session_id","status","local_path"} — trust local_path.
-        let localPath = out
-        try {
-          const line = (stdout || '').trim().split('\n').filter(Boolean).pop() || '{}'
-          const j = JSON.parse(line)
-          if (typeof j.local_path === 'string' && j.local_path) localPath = j.local_path
-        } catch { /* fall back to -o path */ }
-        try { if (!existsSync(localPath) || statSync(localPath).size === 0) return resolve({ error: 'grok reported success but the trace file is missing or empty.' }) } catch { return resolve({ error: 'grok trace file could not be verified.' }) }
-        resolve({ ok: true, output: localPath })
+      // grok writes in a private directory. It sometimes appends `.tar.gz`
+      // (or strips `.zip` and appends it) beside that staged file. The file
+      // the user chose is updated by rename, which replaces a symlink
+      // instead of writing through it.
+      const out = output
+      let scratch: string
+      try { scratch = mkdtempSync(join(tmpdir(), 'autodev-trace-')) } catch {
+        return resolve({ error: 'grok trace file could not be verified.' })
+      }
+      const staged = join(scratch, basename(out) || 'trace.zip')
+      const preexisting = existingGrokTraceSiblings(staged)
+      const cleanup = (): void => { try { rmSync(scratch, { recursive: true, force: true }) } catch { /* best effort */ } }
+      execFile(bin, ['trace', '--local', '--json', '-o', staged, sid], { cwd: path, env: { ...process.env }, maxBuffer: 8 * 1024 * 1024 }, (err, _stdout, stderr) => {
+        if (err) { cleanup(); return resolve({ error: (stderr || (err as Error).message || 'grok trace failed').toString().trim() }) }
+        const done = finishGrokTraceFile(staged, preexisting)
+        if ('error' in done) { cleanup(); return resolve(done) }
+        try { installTraceFile(staged, out) } catch {
+          cleanup()
+          return resolve({ error: 'grok trace file could not be verified.' })
+        }
+        cleanup()
+        resolve({ ok: true, output: out })
       })
     })
   }
