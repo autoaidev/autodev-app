@@ -1732,7 +1732,21 @@ ipcMain.handle('office:createCloudTeammate', (_e, officeSlug: string, body: Clou
 ipcMain.handle('office:createCharacter', (_e, officeId: number, name: string, opts?: { avatarIndex?: number; color?: string; emoji?: string; folder?: string }) => office.createCharacter(officeId, name, opts))
 ipcMain.handle('office:offices', () => office.offices())
 ipcMain.handle('office:setupUrl', (_e, officeSlug: string, agentId: string) => office.setupUrl(officeSlug, agentId))
-ipcMain.handle('office:connectSession', (_e, officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string, wake?: boolean) => office.connectSession(officeSlug, officeId, cwd, sessionId, name, typeof wake === 'boolean' ? wake : undefined))
+ipcMain.handle('office:connectSession', async (_e, officeSlug: string, officeId: number, cwd: string, sessionId: string, name: string, wake?: boolean) => {
+  // The session's folder is attached (a root). Same confirm as a typed folder,
+  // after the same folder rules connectSession applies (no dialog for a refusal).
+  const v = ws.validateAttachFolder(String(cwd ?? ''), { knownRoots: [...ws.allConfiguredRoots(), join(homedir(), '.autodev', 'offices')] })
+  if (!v.ok) return { error: v.hint ? `${v.error} ${v.hint}` : v.error }
+  const gate = await confirmAgentFolder(v.path)
+  if (!gate.ok) return { error: gate.error }
+  return office.connectSession(officeSlug, officeId, cwd, sessionId, name, typeof wake === 'boolean' ? wake : undefined)
+})
+// A folder the user typed (Make app's team folder): one native confirm in main,
+// so the per-agent sub-folders under it do not each ask again.
+ipcMain.handle('dialog:confirmFolder', async (_e, path: string) => {
+  const gate = await confirmAgentFolder(String(path ?? ''))
+  return gate.ok ? { ok: true as const, path: gate.path } : { error: gate.error }
+})
 ipcMain.handle('office:createOffice', async (_e, name: string, description: string, withLeader?: boolean) => {
   const r = await office.createOffice(name, description, typeof withLeader === 'boolean' ? withLeader : undefined)
   // Made on this computer: give it its folder now, so it is listed under "On this
@@ -1876,7 +1890,11 @@ ipcMain.handle('characterFolder:pick', async (_e, start?: string) => {
     defaultPath: (await ws.nearestExistingAncestorAsync(from)) ?? homedir(),
     properties: ['openDirectory', 'createDirectory']
   })
-  return r.canceled ? null : (r.filePaths[0] ?? null)
+  if (r.canceled || !r.filePaths[0]) return null
+  // Same as dialog:pickFolder: a folder chosen in the native picker is granted,
+  // so the attach that follows does not ask again.
+  pinPickedDir(r.filePaths[0])
+  return r.filePaths[0]
 })
 
 // What Agents-tab Remove would do to a folder (the delete allowlist): only a
@@ -2038,6 +2056,18 @@ ipcMain.handle('characterFolder:setWake', officeOp((_e: unknown, officeSlug: str
 ipcMain.handle('characterFolder:set', async (_e, officeSlug: string, agent: { id: string; slug?: string; name?: string }, path: string | null, opts?: { gitExclude?: boolean; mode?: 'session' | 'loop'; connectSessions?: boolean; wake?: boolean }) => {
   const id = String(agent?.id ?? '').trim()
   if (!officeSlug || !id) return { error: 'Invalid office or character identifier.' }
+  // An attached folder becomes a root. A typed path gets the same native
+  // confirm as agents:add before anything is stopped, written, or attached.
+  // The read-only check runs first, so a folder that would be refused anyway
+  // (home, AutoDev's own, bound elsewhere) never shows the dialog.
+  if (path !== null && path !== '') {
+    try {
+      const pre = await checkCharacterFolderBound(path, { officeSlug, agentId: id })
+      if (!pre.ok) return { error: pre.error, hint: pre.hint }
+      const gate = await confirmAgentFolder(pre.path)
+      if (!gate.ok) return { error: gate.error }
+    } catch (e) { return { error: `Couldn’t save the character’s folder — ${String((e as Error)?.message ?? e)}` } }
+  }
   try {
     const prev = cf.characterFolderFor(officeSlug, id, undefined)
     const moving = !!prev && (path === null || path === '' || !ws.samePath(prev.path, String(path)))

@@ -561,6 +561,13 @@ export default function MakeAppView({ initialFolder }: { initialFolder?: string 
     // MCP sync from Pixel Office by default (Settings, default ON) — seeded per
     // workspace so the CLI reads `mcpUpdateEnabled` and honors office MCP-update.
     const seedMcpSync = seedSettings.mcpSyncByDefault !== false
+    // A typed team folder is confirmed once in main, so each agent's sub-folder
+    // under it does not open its own dialog. A known root returns without one.
+    const confirmed = await window.api.confirmFolder(folder)
+    if ('error' in confirmed) {
+      setSpawning(false); setSpawnTone('error'); setSpawnMsg(confirmed.error)
+      return
+    }
     let ok = 0
     let started = 0
     let bound = 0
