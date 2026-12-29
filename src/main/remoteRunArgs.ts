@@ -176,6 +176,21 @@ export interface RemoteLoginRequest {
   email?: string
   password?: string
   token?: string
+  /**
+   * Use the desktop app's saved personal token. The renderer sends this flag
+   * only — the token is read in the main process and written to stdin.
+   */
+  useAppToken?: boolean
+}
+
+/**
+ * Login argv for "Use this app's sign-in". `token` is the app's saved personal
+ * token. It is the stdin payload only — never an argument.
+ */
+export function buildAppSessionLogin(cliJs: string, url: string, token: string): { args: string[]; stdin: string } {
+  const saved = String(token ?? '').trim()
+  if (!saved) throw new Error('Sign in to this app first — there’s no saved sign-in to pass along.')
+  return buildLoginArgs(cliJs, { url, token: saved })
 }
 
 /** `autodev login` argv + the stdin payload. The secret is ONLY ever in `stdin`. */

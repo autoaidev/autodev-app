@@ -12,6 +12,8 @@ import {
   type AuthProviders,
   type SocialVia
 } from '../../../../shared/authProviders'
+import { idpButtonName } from '../../../../shared/ssoAuth'
+import { discoverSso } from '@renderer/services/officeService'
 
 /**
  * SignInForm — the ONE shared pixel-office credential form (R11 + R12).
@@ -73,6 +75,10 @@ export interface SignInFormProps {
   connectingLabel?: string
   basePlaceholder?: string
   emailPlaceholder?: string
+  /** Password login returned 403 sso_required. Show Continue with SSO and hide the password. */
+  ssoRequired?: boolean
+  /** Provider name from that 403, when the server sent one. */
+  ssoIdpName?: string | null
   /** Extra content rendered under the built-in create-account line. */
   footer?: React.ReactNode
   /** width of the card (Office uses 380, Make app 340) */
@@ -173,6 +179,8 @@ export function SignInForm({
   connectingLabel = 'Connecting…',
   basePlaceholder = 'https://app.pixeloffice.org',
   emailPlaceholder = 'you@example.com',
+  ssoRequired = false,
+  ssoIdpName = null,
   footer,
   width = 380
 }: SignInFormProps): React.JSX.Element {
@@ -187,7 +195,12 @@ export function SignInForm({
   const [serverOpen, setServerOpen] = React.useState(false)
   const [emailOpen, setEmailOpen] = React.useState(!onBrowserConnect)
   // Which action the user last pressed, so its answer shows AT that button.
-  const [lastAction, setLastAction] = React.useState<'browser' | 'google' | 'github' | 'email'>(onBrowserConnect ? 'browser' : 'email')
+  const [lastAction, setLastAction] = React.useState<'browser' | 'google' | 'github' | 'email' | 'sso'>(onBrowserConnect ? 'browser' : 'email')
+  // Email is asked first. Password (or Continue with SSO) appears only after discover.
+  const [emailPhase, setEmailPhase] = React.useState<'ask' | 'checking' | 'password' | 'sso'>('ask')
+  const [ssoEnforced, setSsoEnforced] = React.useState(false)
+  const [ssoName, setSsoName] = React.useState<string | null>(null)
+  const discoverGen = React.useRef(0)
   // What this server offers. Null until it answers — and on any failure — so we
   // never show "Continue with Google" for a server that didn't say yes.
   const [providers, setProviders] = React.useState<AuthProviders | null>(null)
@@ -265,11 +278,54 @@ export function SignInForm({
     }
   }, [browserOffered, base, server, serverFocused, recheck])
 
+  // A password refusal that means "use SSO" opens the email section so the
+  // Continue-with-SSO button is on screen, not folded away.
+  React.useEffect(() => {
+    if (!ssoRequired) return
+    setEmailOpen(true)
+    setLastAction('sso')
+  }, [ssoRequired])
+
+  const resetEmailStep = (): void => {
+    discoverGen.current += 1
+    setEmailPhase('ask')
+    setSsoEnforced(false)
+    setSsoName(null)
+  }
+
   // Clear any prior test result when the URL changes.
   const onBaseChange = (v: string): void => {
     if (test) setTest(null)
     setMissing(null)
+    resetEmailStep()
     onBase(v)
+  }
+
+  const askDiscover = (): void => {
+    if (loading || emailPhase === 'checking') return
+    setLastAction('email')
+    if (refuseBadServer()) return
+    const addr = email.trim()
+    if (!addr) {
+      setMissing('Enter your email.')
+      emailRef.current?.focus()
+      return
+    }
+    const gen = ++discoverGen.current
+    setEmailPhase('checking')
+    setMissing(null)
+    void discoverSso(server, addr).then((d) => {
+      if (gen !== discoverGen.current) return
+      if (d.failed || !d.sso) {
+        setEmailPhase('password')
+        setSsoEnforced(false)
+        setSsoName(null)
+        return
+      }
+      setEmailPhase('sso')
+      setSsoEnforced(d.enforced)
+      setSsoName(d.idpName)
+    })
   }
 
   const refuseBadServer = (): boolean => {
@@ -288,21 +344,41 @@ export function SignInForm({
     onBrowserConnect(server, via)
   }
 
+  const continueWithSso = (): void => {
+    if (!onBrowserConnect || loading || browserBusy) return
+    setLastAction('sso')
+    if (refuseBadServer()) return
+    setMissing(null)
+    onBrowserConnect(server)
+  }
+
+  // A 403 sso_required uses the same button as an enforced discover.
+  const forcedSso = ssoRequired
+  const phase = forcedSso ? 'sso' : emailPhase
+  const enforced = forcedSso || (phase === 'sso' && ssoEnforced)
+  const providerName = idpButtonName(forcedSso ? ssoIdpName : ssoName)
+  const showPassword = phase === 'password' || (phase === 'sso' && !enforced)
+  const showSsoButton = phase === 'sso'
+
   const submit = (): void => {
     if (loading) return
     // Enter in the server field with the email part folded away = the browser path.
     if (!showEmail) { browser(); return }
+    if (phase === 'ask' || phase === 'checking') { askDiscover(); return }
+    if (showSsoButton && !showPassword) { continueWithSso(); return }
     setLastAction('email')
     if (refuseBadServer()) return
     if (!email) {
       setMissing('Enter your email.')
       emailRef.current?.focus()
-    } else if (!password) {
+    } else if (showPassword && !password) {
       setMissing('Enter your password.')
       passwordRef.current?.focus()
-    } else {
+    } else if (showPassword) {
       setMissing(null)
       onSubmit(server)
+    } else {
+      continueWithSso()
     }
   }
 
@@ -330,7 +406,9 @@ export function SignInForm({
   }
 
   const problem = missing ?? error
-  const problemSlot = signInProblemSlot(lastAction, { google: showGoogle, github: showGithub })
+  const problemSlot = lastAction === 'sso'
+    ? 'sso'
+    : signInProblemSlot(lastAction, { google: showGoogle, github: showGithub })
   const signupClosed = providers?.signup === false
   const problemLine = (
     <div
@@ -547,7 +625,7 @@ export function SignInForm({
 
         {showEmail && (
           <div className={onBrowserConnect ? 'signin-reveal' : undefined} style={{ marginTop: onBrowserConnect ? 12 : 16 }}>
-            <label style={{ display: 'block', marginBottom: 12 }}>
+            <label style={{ display: 'block', marginBottom: phase === 'ask' || phase === 'checking' ? 0 : 12 }}>
               <span style={fieldLabel}>EMAIL</span>
               <input
                 ref={emailRef}
@@ -557,31 +635,51 @@ export function SignInForm({
                 value={email}
                 onChange={(e) => {
                   setMissing(null)
+                  if (e.target.value.trim() !== email.trim()) resetEmailStep()
                   onEmail(e.target.value)
                 }}
                 placeholder={emailPlaceholder}
                 style={inputStyle}
               />
             </label>
-            <label style={{ display: 'block' }}>
-              <span style={fieldLabel}>PASSWORD</span>
-              {/* SecretInput: the password never becomes a value="…" attribute in the DOM. */}
-              <SecretInput
-                ref={passwordRef}
-                className="signin-input"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => {
-                  setMissing(null)
-                  onPassword(e.target.value)
-                }}
-                style={inputStyle}
-              />
-            </label>
-            {problem && (problemSlot === 'email' || !onBrowserConnect) && problemLine}
-            <Button variant={onBrowserConnect ? 'secondary' : 'primary'} type="submit" block disabled={loading || browserBusy} style={{ marginTop: 12 }}>
-              {loading ? connectingLabel : onBrowserConnect ? 'Sign in with email' : submitLabel}
-            </Button>
+            {showSsoButton && (
+              <>
+                <button
+                  type="button"
+                  className="signin-social"
+                  disabled={loading || browserBusy}
+                  onClick={continueWithSso}
+                  style={{ marginTop: 12 }}
+                >
+                  {browserBusy && lastAction === 'sso' ? 'Waiting for your browser…' : `Continue with ${providerName}`}
+                </button>
+                {problem && problemSlot === 'sso' && !browserBusy && problemLine}
+              </>
+            )}
+            {showSsoButton && showPassword && <div className="signin-or" role="separator">or</div>}
+            {showPassword && (
+              <label style={{ display: 'block', marginTop: showSsoButton ? 12 : 0 }}>
+                <span style={fieldLabel}>PASSWORD</span>
+                {/* SecretInput: the password never becomes a value="…" attribute in the DOM. */}
+                <SecretInput
+                  ref={passwordRef}
+                  className="signin-input"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => {
+                    setMissing(null)
+                    onPassword(e.target.value)
+                  }}
+                  style={inputStyle}
+                />
+              </label>
+            )}
+            {problem && problemSlot !== 'sso' && (problemSlot === 'email' || !onBrowserConnect) && problemLine}
+            {(phase === 'ask' || phase === 'checking' || showPassword) && (
+              <Button variant={onBrowserConnect ? 'secondary' : 'primary'} type="submit" block disabled={loading || browserBusy || phase === 'checking'} style={{ marginTop: 12 }}>
+                {phase === 'checking' ? 'Checking…' : loading && phase !== 'ask' ? connectingLabel : phase === 'ask' ? 'Continue' : onBrowserConnect ? 'Sign in with email' : submitLabel}
+              </Button>
+            )}
           </div>
         )}
 

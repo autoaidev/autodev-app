@@ -145,6 +145,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const [base, setBase] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [ssoRequired, setSsoRequired] = useState(false)
+  const [ssoIdp, setSsoIdp] = useState<string | null>(null)
 
   // ── selection ──
   const [selectedSlug, setSelectedSlug] = useState('')
@@ -961,6 +963,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   // ── connect ──
   const connect = useCallback(async (server?: string) => {
     const r = await officeService.connect(server || base, email, password)
+    if ('ssoRequired' in r && r.ssoRequired) {
+      setSsoRequired(true)
+      setSsoIdp(r.idpName ?? null)
+      return
+    }
+    setSsoRequired(false)
+    setSsoIdp(null)
     if (!('error' in r)) setPassword('')
   }, [base, email, password])
   const [browserBusy, setBrowserBusy] = useState(false)
@@ -1683,10 +1692,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
         base={base}
         email={email}
         password={password}
-        onBase={setBase}
-        onEmail={setEmail}
+        onBase={(v) => { setBase(v); setSsoRequired(false); setSsoIdp(null) }}
+        onEmail={(v) => { setEmail(v); if (v.trim() !== email.trim()) { setSsoRequired(false); setSsoIdp(null) } }}
         onPassword={setPassword}
         onSubmit={(server) => void connect(server)}
+        ssoRequired={ssoRequired}
+        ssoIdpName={ssoIdp}
         onBrowserConnect={(server, via) => void connectBrowser(server, via)}
         onBrowserCancel={cancelBrowser}
         browserBusy={browserBusy}

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { CloudTeammateOptions, CloudPayload } from '../shared/cloudTeammate'
 import type { CloudAgentsFetch, CloudAgentsPrefs, CloudAgentsSave } from '../shared/cloudAgentsAccount'
 import type { AuthProviders, SocialVia } from '../shared/authProviders'
+import type { SsoDiscovery } from '../shared/ssoAuth'
 import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import type { SessionEnd } from '../shared/sessionEnd'
 import type { StartExchangeResult, StartUpload } from '../shared/startFlow'
@@ -413,7 +414,7 @@ const api = {
   // Secrets go to the CLI on stdin (never argv); remoteStart shows a NATIVE consent dialog
   // for what is forwarded, then streams progress via onRemoteProgress until the PR (or error).
   remoteStatus: (): Promise<RemoteStatus> => ipcRenderer.invoke('remote:status'),
-  remoteLogin: (req: { url: string; email?: string; password?: string; token?: string }): Promise<RemoteStatus> =>
+  remoteLogin: (req: { url: string; email?: string; password?: string; token?: string; useAppToken?: boolean }): Promise<RemoteStatus> =>
     ipcRenderer.invoke('remote:login', req),
   remotePlan: (req: RemoteRunRequest): Promise<{ ok: true; plan: RemotePlan } | { error: string; needsLogin?: boolean }> =>
     ipcRenderer.invoke('remote:plan', req),
@@ -488,6 +489,9 @@ const api = {
    *  `fresh` skips the few-minute success cache (the card opens, or the window focuses). */
   officeAuthProviders: (baseUrl: string, fresh?: boolean): Promise<AuthProviders | null> =>
     ipcRenderer.invoke('office:authProviders', baseUrl, fresh === true),
+  /** Whether this email's organization uses single sign-on. `failed` keeps the password form. */
+  officeSsoDiscover: (baseUrl: string, email: string): Promise<SsoDiscovery> =>
+    ipcRenderer.invoke('office:ssoDiscover', baseUrl, email),
   /** One-click SyntheticMem connect. Main wires the MCP bearer; the renderer gets the agent name only. */
   syntheticMemOAuth: (issuer: string, agentPath: string): Promise<{ ok: true; agentName: string } | { error: string }> =>
     ipcRenderer.invoke('syntheticmem:oauth', issuer, agentPath),

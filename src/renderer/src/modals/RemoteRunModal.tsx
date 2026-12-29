@@ -89,9 +89,7 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
 
   // ── sign-in ────────────────────────────────────────────────────────────────
   const [siUrl, setSiUrl] = React.useState(DEFAULT_BASE)
-  const [siMode, setSiMode] = React.useState<'password' | 'token'>('password')
-  const [siEmail, setSiEmail] = React.useState('')
-  const [siPassword, setSiPassword] = React.useState('')
+  const [siMode, setSiMode] = React.useState<'app' | 'token'>('app')
   const [siToken, setSiToken] = React.useState('')
   const [siBusy, setSiBusy] = React.useState(false)
   const [siError, setSiError] = React.useState<string | null>(null)
@@ -162,11 +160,13 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
     setSiBusy(true)
     setSiError(null)
     const r = await window.api.remoteLogin(
-      siMode === 'token' ? { url: siUrl.trim(), token: siToken.trim() } : { url: siUrl.trim(), email: siEmail.trim(), password: siPassword }
+      siMode === 'token'
+        ? { url: siUrl.trim(), token: siToken.trim() }
+        // The saved sign-in stays in the main process and reaches the CLI on stdin.
+        : { url: siUrl.trim(), useAppToken: true }
     ).catch((e: unknown) => ({ error: String((e as Error)?.message ?? e) }))
     setSiBusy(false)
     if ('ok' in r && r.loggedIn) {
-      setSiPassword('')
       setSiToken('')
       setAuth({ state: 'ready', url: r.url, defaultOffice: r.defaultOffice })
     } else setSiError('error' in r ? r.error : 'Signed in, but the CLI still reports no login — try again.')
@@ -301,21 +301,14 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
             </label>
             <SegmentedTabs
               variant="segmented"
-              tabs={[{ id: 'password', label: 'Email & password' }, { id: 'token', label: 'Paste a token' }]}
+              tabs={[{ id: 'app', label: "Use this app's sign-in" }, { id: 'token', label: 'Paste a token' }]}
               value={siMode}
-              onChange={(v) => { setSiMode(v as 'password' | 'token'); setSiError(null) }}
+              onChange={(v) => { setSiMode(v as 'app' | 'token'); setSiError(null) }}
             />
-            {siMode === 'password' ? (
-              <>
-                <label>
-                  <span style={label}>Email</span>
-                  <input type="email" autoComplete="username" value={siEmail} onChange={(e) => setSiEmail(e.target.value)} style={inputStyle} />
-                </label>
-                <label>
-                  <span style={label}>Password</span>
-                  <SecretInput autoComplete="current-password" value={siPassword} onChange={(e) => setSiPassword(e.target.value)} style={inputStyle} />
-                </label>
-              </>
+            {siMode === 'app' ? (
+              <p style={{ margin: 0, fontSize: 'var(--fs-meta)', color: 'var(--tx-3)', lineHeight: 1.5 }}>
+                Pass the sign-in already saved in this app to the AutoDev CLI. It goes through a private channel, never on the command line.
+              </p>
             ) : (
               <label>
                 <span style={label}>Personal access token</span>
@@ -329,7 +322,7 @@ export function RemoteRunModal({ open, onClose, agent }: RemoteRunModalProps): R
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Button
                 type="submit" variant="primary"
-                disabled={siBusy || !siUrl.trim() || (siMode === 'token' ? !siToken.trim() : !(siEmail.trim() && siPassword))}
+                disabled={siBusy || !siUrl.trim() || (siMode === 'token' && !siToken.trim())}
               >
                 {siBusy ? 'Signing in…' : 'Sign in'}
               </Button>

@@ -41,6 +41,7 @@ import {
 import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, statSync, lstatSync, promises as fsp } from 'fs'
 import { homedir, hostname } from 'os'
 import { fetchAuthProviders } from './authProviders'
+import { fetchSsoDiscovery } from './ssoDiscover'
 import { cancelDesktopOAuth, runDesktopOAuth } from './oauthFlow'
 import { isBrowserSignInUrl, sanitizeDeviceName } from './oauthPkce'
 import { connectSyntheticMem, removeSyntheticMem } from './syntheticMemConnect'
@@ -1116,7 +1117,7 @@ ipcMain.handle('dialog:confirm', async (_e, message: string, detail?: string, ca
   return r.response === 1
 })
 // "Run remotely on a cloud VM" (AUT-54): remote:* IPC over `autodev login` / `autodev remote run`.
-registerRemoteRunIpc()
+registerRemoteRunIpc({ appToken: () => office.savedPersonalToken() })
 ipcMain.handle('agent:message', async (_e, path: string, text: string) => {
   // A character run by the user's own session (no loop here): the task goes to
   // the office for that character — what their session sees, exactly like an
@@ -1396,6 +1397,11 @@ ipcMain.handle('oauth:cancel', () => ({ ok: cancelDesktopOAuth() }))
 // null on any failure so a down server still offers browser sign-in.
 ipcMain.handle('office:authProviders', (_e, baseUrl: unknown, fresh?: unknown) => (
   fetchAuthProviders(String(baseUrl ?? ''), { fresh: fresh === true })
+))
+// Email → single sign-on, before the password form. Public, no cookies.
+// A failure is `failed: true` so the form keeps email and password.
+ipcMain.handle('office:ssoDiscover', (_e, baseUrl: unknown, email: unknown) => (
+  fetchSsoDiscovery(String(baseUrl ?? ''), String(email ?? ''))
 ))
 ipcMain.handle('syntheticmem:oauth', async (_e, issuer?: string, agentPath?: string) => {
   // The bearer is wired here. The renderer only learns whether it worked and the

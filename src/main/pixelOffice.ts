@@ -1,6 +1,7 @@
 import { steerAnswerOf, type SteerAnswer } from '../shared/steerAnswer'
 import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import { SIGNED_OUT_MID_SEND } from '../shared/officeSession'
+import { SSO_BROWSER_SIGN_IN, isSsoRenewalBody, passwordLoginFailure } from '../shared/ssoAuth'
 import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
 import { app, safeStorage, ipcMain } from 'electron'
 import { join, resolve, sep } from 'path'
@@ -1036,7 +1037,39 @@ export class PixelOfficeClient {
     return 'error' in r ? r.error : null
   }
 
-  async login(baseUrl: string, email: string, password: string): Promise<{ ok: true; user: unknown } | { error: string }> {
+  /** The saved personal token (`pat_…`), or '' for a cookie session or a signed-out app. */
+  savedPersonalToken(): string {
+    const t = this._pat
+    return /^pat_[A-Za-z0-9._-]{8,}$/.test(t) ? t : ''
+  }
+
+  /**
+   * Drop a saved sign-in the server will not accept again. A personal token's
+   * file goes with it. A cookie session only drops the in-memory sign-in, the
+   * same as any other definite 401 — the cookie file stays for a later /me.
+   */
+  private dropSavedToken(ep: number): void {
+    if (ep !== this._epoch) return
+    if (this._pat) this.rejectPat()
+    else { this._authed = false; this._pat = '' }
+  }
+
+  /**
+   * A 401 whose JSON body is `sso_reauth` or `token_expired` cannot be healed
+   * by /api/auth/me. Clear the saved token and ask for a browser sign-in.
+   * An unparseable body is not that signal — the caller keeps the existing
+   * 401 path. 5xx never reaches here.
+   */
+  private async rejectIfSsoRenewal(r: Response, ep: number, staleMessage: string): Promise<void> {
+    if (r.status !== 401) return
+    const body = await readMeBody(r)
+    if (ep !== this._epoch) throw new Error(staleMessage)
+    if (!body.parsed || !isSsoRenewalBody(body.value)) return
+    this.dropSavedToken(ep)
+    throw new Error(SSO_BROWSER_SIGN_IN)
+  }
+
+  async login(baseUrl: string, email: string, password: string): Promise<{ ok: true; user: unknown } | { error: string; errorCode?: string; idpName?: string | null }> {
     const base = String(baseUrl ?? '').replace(/\/+$/, '')
     // The Server URL is free-text. Refuse to POST the password + persist the
     // durable remember_web token over plain http (harvestable by any passive/MITM
@@ -1067,10 +1100,14 @@ export class PixelOfficeClient {
       })
       if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
       this.jar.store(r2)
-      const j = (await r2.json().catch(() => ({}))) as { success?: boolean; error?: string; data?: { user?: unknown } }
+      const body = await readMeBody(r2)
+      const j = (body.parsed ? body.value : {}) as { success?: boolean; error?: string; data?: { user?: unknown } }
       if (!r2.ok || !j.success) {
         dbg('login failed', r2.status, j.error, 'cookies:', this.jar.size())
-        return { error: j.error || `Login failed (${r2.status})` }
+        const mapped = passwordLoginFailure(r2.status, body.parsed ? body.value : null, body.parsed)
+        return mapped.errorCode
+          ? { error: mapped.error, errorCode: mapped.errorCode, idpName: mapped.idpName ?? null }
+          : { error: mapped.error }
       }
       if (ep !== this._epoch) return { error: 'Signed out while signing in.' }
       this._authed = true
@@ -1529,12 +1566,21 @@ export class PixelOfficeClient {
     // switch is stale: do not re-auth, do not retry against the new server, and
     // do not clear the new session. A transient /me throws and keeps the token.
     if (r.status === 401 && ep === this._epoch) {
+      // sso_reauth / token_expired: do not ask /me to refresh a sign-in the
+      // server has already said must be renewed in the browser. An unparseable
+      // 401 is not that signal and falls through to the /me re-auth below.
+      await this.rejectIfSsoRenewal(r, ep, 'Session expired — reconnect.')
       const again = await this.reauth()
       if (ep !== this._epoch) throw new Error('Session expired — reconnect.')
       // The semicolon-leading assignment must stay inside the block. A bare
       // `if (again) ;({ ... })` is an empty if, and the retry would always run.
       if (again) {
         ;({ r, before, ep } = await once())
+        // /me can succeed and the retried call can still say the SSO session
+        // must be renewed. Classify that 401 too — a plain 401 falls through.
+        if (r.status === 401 && ep === this._epoch) {
+          await this.rejectIfSsoRenewal(r, ep, 'Session expired — reconnect.')
+        }
       }
     } else if (r.status === 401) {
       throw new Error('Session expired — reconnect.')
@@ -1621,9 +1667,15 @@ export class PixelOfficeClient {
     // before surfacing "Session expired". The retry uses the same epoch: a switch
     // that landed while this write was in flight must not resend it.
     if (r.status === 401 && ep === this._epoch) {
+      await this.rejectIfSsoRenewal(r, ep, SIGNED_OUT_MID_SEND)
       const again = await this.reauth()
       if (ep !== this._epoch) throw new Error(SIGNED_OUT_MID_SEND)
-      if (again && ep === this._epoch) ({ r, ep } = await send())
+      if (again && ep === this._epoch) {
+        ;({ r, ep } = await send())
+        if (r.status === 401 && ep === this._epoch) {
+          await this.rejectIfSsoRenewal(r, ep, SIGNED_OUT_MID_SEND)
+        }
+      }
     } else if ((r.status === 401 || r.status === 419) && ep !== this._epoch) {
       throw new Error(SIGNED_OUT_MID_SEND)
     }
@@ -4157,12 +4209,20 @@ export class PixelOfficeClient {
       } catch { /* keep the original 419 */ }
       if (result.ep === this._epoch) result = await send()
     }
+    if (result.status === 401 && result.ep === this._epoch && isSsoRenewalBody(result.body)) {
+      this.dropSavedToken(result.ep)
+      return { ok: false, status: 401, message: SSO_BROWSER_SIGN_IN, resend: false }
+    }
     if (result.status === 401 && result.ep === this._epoch) {
       const again = await this.reauth()
       if (result.ep !== this._epoch) return { ok: false, status: 401, message: 'Sign in to start.', resend: false }
       if (again) result = await send()
     }
     if (result.cancelled) return { ok: false, status: 0, message: 'Cancelled.', resend: false, cancelled: true }
+    if (result.status === 401 && result.ep === this._epoch && isSsoRenewalBody(result.body)) {
+      this.dropSavedToken(result.ep)
+      return { ok: false, status: 401, message: SSO_BROWSER_SIGN_IN, resend: false }
+    }
     if (result.status === 401 || result.status === 419) {
       if (result.ep === this._epoch) { this._authed = false; this._pat = '' }
       return { ok: false, status: result.status, message: 'Sign in to start.', resend: false }
