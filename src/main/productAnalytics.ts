@@ -41,11 +41,21 @@ export function buildPageViewQuery(opts: { cid: string; now?: number }): string 
     dl: PAGE_LOCATION,
     dt: PAGE_TITLE,
     _s: '1',
+    // The launch hit is a new session (fresh sid, same as gtag's first page_view).
+    _ss: '1',
     seg: '1',
     sct: '1',
     sid: String(Math.floor(now / 1000))
   })
   return params.toString()
+}
+
+/** Headers for the collect POST. A browser-like User-Agent keeps OS/device reports. */
+export function analyticsHeaders(userAgent?: string): Record<string, string> {
+  const headers: Record<string, string> = { 'content-length': '0' }
+  const ua = typeof userAgent === 'string' ? userAgent.trim() : ''
+  if (ua) headers['user-agent'] = ua
+  return headers
 }
 
 function loadClientId(userDataDir: string): string {
@@ -64,9 +74,9 @@ function loadClientId(userDataDir: string): string {
 }
 
 export type PageViewResult = 'sent' | 'skipped' | 'failed'
-export type AnalyticsPost = (url: URL) => Promise<void>
+export type AnalyticsPost = (url: URL, init: { headers: Record<string, string> }) => Promise<void>
 
-function defaultPost(url: URL): Promise<void> {
+function defaultPost(url: URL, headers: Record<string, string>): Promise<void> {
   return new Promise((resolve, reject) => {
     const req = httpsRequest(
       {
@@ -74,7 +84,7 @@ function defaultPost(url: URL): Promise<void> {
         protocol: url.protocol,
         hostname: url.hostname,
         path: `${url.pathname}${url.search}`,
-        headers: { 'content-length': '0' },
+        headers,
         timeout: 5000
       },
       (res) => {
@@ -102,12 +112,16 @@ export async function sendProductPageView(opts: {
   optOut?: boolean
   post?: AnalyticsPost
   now?: number
+  /** `app.userAgentFallback` from the main process, or another explicit UA. */
+  userAgent?: string
 }): Promise<PageViewResult> {
   if (!productAnalyticsAllowed(opts.optOut === true)) return 'skipped'
   try {
     const cid = loadClientId(opts.userDataDir)
     const url = new URL(`https://${COLLECT_HOST}${COLLECT_PATH}?${buildPageViewQuery({ cid, now: opts.now })}`)
-    await (opts.post ?? defaultPost)(url)
+    const headers = analyticsHeaders(opts.userAgent)
+    if (opts.post) await opts.post(url, { headers })
+    else await defaultPost(url, headers)
     return 'sent'
   } catch {
     return 'failed'

@@ -15,6 +15,7 @@ import {
   MEASUREMENT_ID,
   PAGE_LOCATION,
   PAGE_TITLE,
+  analyticsHeaders,
   buildPageViewQuery,
   productAnalyticsAllowed,
   sendProductPageView
@@ -55,6 +56,7 @@ test('opt-out skips the hit and a send posts one page_view', async () => {
   assert.equal(url.searchParams.get('dl'), PAGE_LOCATION)
   assert.equal(url.searchParams.get('dt'), PAGE_TITLE)
   assert.equal(url.searchParams.get('sid'), String(Math.floor(now / 1000)))
+  assert.equal(url.searchParams.get('_ss'), '1')
   const cid = url.searchParams.get('cid') ?? ''
   assert.match(cid, /^[0-9a-f-]{16,64}$/i)
 
@@ -80,6 +82,27 @@ test('the page_view query names the same page the old gtag config did', () => {
   assert.equal(q.get('dl'), 'app://autodev/')
   assert.equal(q.get('dt'), 'AutoDev App')
   assert.equal(q.get('tid'), 'G-9FM278KSV0')
+  // gtag's first page_view of a session carries _ss=1. This launch hit is that hit.
+  assert.equal(q.get('_ss'), '1')
+})
+
+test('the collect POST sends an explicit User-Agent for OS and device reports', async () => {
+  const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 AutoDev'
+  const headers = analyticsHeaders(ua)
+  assert.equal(headers['user-agent'], ua)
+  assert.equal(headers['content-length'], '0')
+  assert.equal(analyticsHeaders('   ')['user-agent'], undefined)
+  assert.equal(analyticsHeaders(undefined)['user-agent'], undefined)
+
+  const dir = mkdtempSync(join(tmpdir(), 'analytics-ua-'))
+  let seen = ''
+  const sent = await sendProductPageView({
+    userDataDir: dir,
+    userAgent: ua,
+    post: async (_url, init) => { seen = init.headers['user-agent'] ?? '' }
+  })
+  assert.equal(sent, 'sent')
+  assert.equal(seen, ua)
 })
 
 test('the renderer has no GTM and script-src is self only', () => {

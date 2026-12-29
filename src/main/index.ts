@@ -1,7 +1,7 @@
 import { fallsBackToNewest, resolveOperateProvider, toAutodevProvider } from './runnerDefaults'
 import { lastPermissionMode, storedSessionId } from './folderSession'
 import { app, shell, BrowserWindow, ipcMain, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } from 'electron'
-import { join, isAbsolute, basename, dirname } from 'path'
+import { join, isAbsolute, basename, dirname, parse as parsePath } from 'path'
 import { AgentManager } from './agentManager'
 import { AgentUpdateForwarder } from './agentUpdateForwarder'
 import { randomUUID } from 'crypto'
@@ -11,7 +11,7 @@ import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS,
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
 import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner, peekSystemNode } from './cli'
-import { canonicalPath, logIpcRefusal, validateCliRun, validateOpenPath, validateOutputPath, validatePtySpawn } from './ipcGuard'
+import { canonicalPath, classifyAgentFolder, cliFolderCandidates, FOLDER_NOT_CONFIRMED, autodevWorkspaceDir, logIpcRefusal, pickedDirStillPinned, pinRegisteredRoot, samePathFold, sameResolvedPath, validateCliRun, validateOpenPath, validateOutputPath, validatePtySpawn } from './ipcGuard'
 import { sendProductPageView } from './productAnalytics'
 import { runMcpDoctor, reapMcpDoctors } from './mcpDoctor'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
@@ -38,7 +38,7 @@ import {
   parseOpenFolderArg,
   isWindows
 } from './shellIntegration'
-import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, statSync, promises as fsp } from 'fs'
+import { realpathSync, readFileSync, existsSync, mkdirSync, readdirSync, statSync, lstatSync, promises as fsp } from 'fs'
 import { homedir, hostname } from 'os'
 import { fetchAuthProviders } from './authProviders'
 import { cancelDesktopOAuth, runDesktopOAuth } from './oauthFlow'
@@ -104,27 +104,129 @@ const manager = new AgentManager()
 // exact output paths confirmed in a save dialog. A renderer cannot forge these.
 const pickedDirs = new Set<string>()
 const grantedOutputs = new Set<string>()
+/**
+ * Registered paths, configured workspaces, attached folders, and app
+ * directories become roots. Pin the canonical directory the first time it is
+ * used. A symlink swapped in later must not follow to a new root. Seeing the
+ * filesystem root (or a dangling symlink) poisons the pin, so the next target
+ * is not treated as the first sight. An empty string means poisoned.
+ */
+const agentRootPins = new Map<string, string>()
+
+function agentRootForGuard(registered: string): string | null {
+  return pinRegisteredRoot(agentRootPins, registered, safeRealpath)
+}
 
 function safeRealpath(p: string): string | null {
   try { return realpathSync(p) } catch { return null }
 }
 
+/** Remember a folder the user picked or confirmed, as its canonical path. A filesystem root is never pinned. */
+function pinPickedDir(p: string): void {
+  const canon = canonicalPath(p, safeRealpath)
+  if (!canon || samePathFold(canon, parsePath(canon).root)) return
+  try {
+    if (!lstatSync(canon).isDirectory()) return
+  } catch { /* missing — init may create it */ }
+  pickedDirs.add(canon)
+}
+
 /** Workspace roots, registered agents, attached folders, and app-owned dirs. */
 function guardRoots(): string[] {
   const roots: string[] = []
-  const push = (p: unknown): void => {
-    if (typeof p === 'string' && p.trim()) roots.push(p)
+  // These are trusted only as the directory first observed. A later symlink
+  // swap, or a hop through `/`, drops the root for the rest of the session.
+  // Confirmed folders stay on `pickedDirStillPinned` (they were just granted).
+  const pushPinned = (p: unknown): void => {
+    if (typeof p !== 'string' || !p.trim()) return
+    const pinned = agentRootForGuard(p)
+    if (pinned) roots.push(pinned)
   }
-  try { for (const r of ws.allConfiguredRoots()) push(r) } catch { /* settings unread */ }
-  try { for (const p of manager.paths()) push(p) } catch { /* registry unread */ }
-  try { for (const a of cf.listAttached()) push(a.entry?.path) } catch { /* map unread */ }
-  for (const d of pickedDirs) push(d)
-  try { push(app.getPath('userData')) } catch { /* app not ready */ }
-  try { push(logsDir()) } catch { /* logs path */ }
-  try { push(app.getPath('crashDumps')) } catch { /* platform has no crash dir */ }
-  if (process.resourcesPath) push(process.resourcesPath)
-  try { push(join(homedir(), '.autodev')) } catch { /* home */ }
+  try { for (const r of ws.allConfiguredRoots()) pushPinned(r) } catch { /* settings unread */ }
+  try { for (const p of manager.paths()) pushPinned(p) } catch { /* registry unread */ }
+  try { for (const a of cf.listAttached()) pushPinned(a.entry?.path) } catch { /* map unread */ }
+  for (const d of [...pickedDirs]) {
+    if (!pickedDirStillPinned(d, safeRealpath)) { pickedDirs.delete(d); continue }
+    roots.push(d)
+  }
+  try { pushPinned(app.getPath('userData')) } catch { /* app not ready */ }
+  try { pushPinned(logsDir()) } catch { /* logs path */ }
+  try { pushPinned(app.getPath('crashDumps')) } catch { /* platform has no crash dir */ }
+  if (process.resourcesPath) pushPinned(process.resourcesPath)
+  try { pushPinned(join(homedir(), '.autodev')) } catch { /* home */ }
   return roots
+}
+
+/** One native folder confirm at a time, so parallel IPC calls cannot stack dialogs. */
+let folderConfirmChain: Promise<unknown> = Promise.resolve()
+function queueFolderConfirm<T>(fn: () => Promise<T>): Promise<T> {
+  const run = folderConfirmChain.then(fn, fn)
+  folderConfirmChain = run.then(() => undefined, () => undefined)
+  return run
+}
+
+/**
+ * Grant a typed absolute folder the same way Browse does: a native confirm in
+ * main, then `pickedDirs`. Already-known roots skip the dialog. Cancel does
+ * not grant. A dialog failure does not grant.
+ */
+function confirmAgentFolder(raw: string): Promise<{ ok: true; path: string; granted: boolean } | { ok: false; error: string }> {
+  return queueFolderConfirm(async () => {
+    const cls = classifyAgentFolder(raw, guardRoots(), safeRealpath)
+    if (cls.kind === 'reject') return { ok: false, error: cls.error }
+    if (cls.kind === 'allowed') return { ok: true, path: cls.path, granted: false }
+    const shown = cls.path.replace(/[\r\n\u0000]/g, ' ')
+    let response = 0
+    try {
+      const r = await dialog.showMessageBox(mainWindow ?? undefined as unknown as BrowserWindow, {
+        type: 'question',
+        buttons: ['Cancel', 'Use this folder'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: `Use this folder for an agent? ${shown}`
+      })
+      response = r.response
+    } catch { response = 0 }
+    if (response !== 1) return { ok: false, error: FOLDER_NOT_CONFIRMED }
+    // The path can be replaced with a symlink while the dialog is open.
+    // Grant only when it is still the folder the dialog showed.
+    const again = classifyAgentFolder(cls.path, guardRoots(), safeRealpath)
+    if (again.kind === 'allowed') return { ok: true, path: again.path, granted: false }
+    if (again.kind !== 'confirm' || !samePathFold(again.path, cls.path)) {
+      return { ok: false, error: 'That folder changed while the dialog was open. Try again.' }
+    }
+    const before = new Set(pickedDirs)
+    pinPickedDir(again.path)
+    const pinned = [...pickedDirs].find((d) => samePathFold(d, again.path))
+    if (!pinned) {
+      // Drop only what this attempt added. An older pin of the symlink target stays.
+      for (const d of [...pickedDirs]) if (!before.has(d)) pickedDirs.delete(d)
+      return { ok: false, error: 'That folder changed while the dialog was open. Try again.' }
+    }
+    return { ok: true, path: pinned, granted: true }
+  })
+}
+
+/** Confirm any init/config folder that is not already a root. Other commands are unchanged. */
+async function admitCliFolders(args: unknown, cwd: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  const candidates = cliFolderCandidates(args, cwd)
+  if (!candidates) return { ok: true }
+  const seen = new Set<string>()
+  const granted: string[] = []
+  const rollback = (): void => {
+    for (const g of granted) for (const d of [...pickedDirs]) if (samePathFold(d, g)) pickedDirs.delete(d)
+  }
+  for (const c of candidates) {
+    const preview = classifyAgentFolder(c, guardRoots(), safeRealpath)
+    if (preview.kind === 'reject') { rollback(); return { ok: false, error: preview.error } }
+    if (preview.kind === 'allowed' || seen.has(preview.path)) continue
+    seen.add(preview.path)
+    const gate = await confirmAgentFolder(c)
+    if (!gate.ok) { rollback(); return gate }
+    if (gate.granted) granted.push(gate.path)
+  }
+  return { ok: true }
 }
 
 /**
@@ -150,6 +252,18 @@ const ownSessionRefs = (): OwnSessionRef[] =>
   cf.listAttached().filter((a) => cf.isSessionOperated(a.entry)).map((a) => ({ officeSlug: a.officeSlug, agentId: a.agentId, folder: a.entry.path }))
 const OWN_SESSION_TICK_MS = 5000
 function realPathOf(p: string): string { try { return realpathSync.native(p) } catch { return p } }
+/** pty cwd is a realpath; the agent path may be the symlink the user registered. */
+function sameFolderPath(a: string, b: string): boolean {
+  return sameResolvedPath(a, b, safeRealpath)
+}
+/** Operate rows are keyed by the registered path. The PTY cwd is that path's realpath. */
+function endOperateMatching(cwd: string): void {
+  if (!cwd) return
+  if (manager.isOperating(cwd)) { manager.endOperate(cwd); return }
+  for (const p of manager.paths()) {
+    if (manager.isOperating(p) && sameFolderPath(p, cwd)) { manager.endOperate(p); return }
+  }
+}
 /** Terminals of this app that run a user's own session (the card's "Connect"), by PTY id. */
 const ownSessionPtys = new Map<string, { folder: string; at: number }>()
 const ownSessionStarter = new OwnSessionStarter({
@@ -159,8 +273,8 @@ const ownSessionStarter = new OwnSessionStarter({
   },
   lastSeen: (folder) => ownSessions.lastSeen(folder),
   processes: () => agentProcessesNow(),
-  sameFolder: ws.samePath,
-  startedHere: (folder) => [...ownSessionPtys.values()].some((p) => ws.samePath(p.folder, folder)),
+  sameFolder: (a: string, b: string) => sameFolderPath(a, b),
+  startedHere: (folder) => [...ownSessionPtys.values()].some((p) => sameFolderPath(p.folder, folder)),
   missing: (command) => missingProviderBin(command)
 })
 const ownSessions: OwnSessionPresence = new OwnSessionPresence({
@@ -173,8 +287,8 @@ const ownSessions: OwnSessionPresence = new OwnSessionPresence({
     const s = await sessions.forFolder({ cwd: folder, currentId })
     return { id: s.session?.id, lastMessageAt: s.lastMessageAt, inTurn: s.inTurn }
   },
-  sameFolder: ws.samePath,
-  startedHere: (folder) => [...ownSessionPtys.values()].find((p) => ws.samePath(p.folder, folder))?.at,
+  sameFolder: (a: string, b: string) => sameFolderPath(a, b),
+  startedHere: (folder) => [...ownSessionPtys.values()].find((p) => sameFolderPath(p.folder, folder))?.at,
   scanEveryMs: () => (windowFocused && !windowIdle ? 15_000 : 60_000)
 })
 // Once per attached folder: a session its loop adopted that was the user's.
@@ -187,7 +301,7 @@ for (const a of cf.listAttached()) {
   } catch { /* tried again at the next start */ }
 }
 // "Office messages may start work" that couldn't be turned off when it should have been.
-for (const x of retryTurnOff((p) => ownSessionRefs().some((r) => ws.samePath(realPathOf(r.folder), p)))) console.warn(`[wake] still on in ${x.path}: ${x.error}`)
+for (const x of retryTurnOff((p) => ownSessionRefs().some((r) => sameFolderPath(r.folder, p)))) console.warn(`[wake] still on in ${x.path}: ${x.error}`)
 const ptys = new PtyManager()
 const office = new PixelOfficeClient()
 registerStartFlow(office)
@@ -260,7 +374,7 @@ function deliverOpenFolder(p: string): void {
   if (!p) return
   // The OS handed us this folder (Explorer "Open with AutoDev"), not the renderer:
   // the "open as agent" flow inits it, and init/config/pty must accept it.
-  pickedDirs.add(p)
+  pinPickedDir(p)
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore()
     if (!mainWindow.isVisible()) mainWindow.show()
@@ -812,7 +926,7 @@ const operatePtys = new OperatePtys<Parameters<typeof manager.registerOperate>[1
   isLive: (id) => ptys.pidOf(id) !== undefined,
   // A folder whose character is run by the user's own session: only what
   // office:connectOwnSession just checked may start there (no second agent).
-  isOwnFolder: (cwd) => cf.listAttached().some((a) => cf.isSessionOperated(a.entry) && ws.samePath(a.entry.path, cwd)),
+  isOwnFolder: (cwd) => cf.listAttached().some((a) => cf.isSessionOperated(a.entry) && sameFolderPath(a.entry.path, cwd)),
   takePermit: (cwd, command) => ownSessionStarter.take(cwd, command),
   register: (cwd, meta) => { try { manager.registerOperate(cwd, meta) } catch { /* the Agents-tab row is best effort */ } },
   endOperate: (cwd) => { if (manager.isOperating(cwd)) manager.endOperate(cwd) },
@@ -836,7 +950,8 @@ const leaderRoots = new Set<string>()
 function rememberLeaderPty(id: string, opts: { cwd?: string; launch?: DirectPtyLaunch } | undefined): void {
   if (opts?.launch?.env?.AUTODEV_GROK_LEADER !== '1' || !opts.cwd) return
   leaderPtyIds.add(id)
-  leaderRoots.add(opts.cwd)
+  // Spawn stores the realpath. Keep that form; matchers realpath both sides.
+  leaderRoots.add(realPathOf(opts.cwd))
 }
 
 /** User Stop / Close of the loop that started the leader. A crash, a reauth
@@ -851,10 +966,12 @@ function reapLeaderOnUserStop(id: string, keepLeader = false): void {
   // Quit still reaps leaderRoots if nothing takes it over.
   if (keepLeader) return
   for (const other of leaderPtyIds) {
-    if (operatePtyCwd.get(other) === cwd) return
+    const otherCwd = operatePtyCwd.get(other)
+    if (otherCwd && sameFolderPath(otherCwd, cwd)) return
   }
-  if (existsSync(join(cwd, '.autodev', 'leader.json'))) reapGrokLeader(cwd)
-  leaderRoots.delete(cwd)
+  const root = realPathOf(cwd)
+  if (existsSync(join(root, '.autodev', 'leader.json')) || existsSync(join(cwd, '.autodev', 'leader.json'))) reapGrokLeader(root)
+  for (const stored of [...leaderRoots]) if (sameFolderPath(stored, cwd)) leaderRoots.delete(stored)
 }
 
 // A card Restart / Stop goes through AgentManager, which cannot see these PTYs.
@@ -862,10 +979,10 @@ function reapLeaderOnUserStop(id: string, keepLeader = false): void {
 manager.setExtraFolderUser((folder) => {
   for (const id of leaderPtyIds) {
     const cwd = operatePtyCwd.get(id)
-    if (cwd && ws.samePath(cwd, folder)) return 'another session still uses this folder'
+    if (cwd && sameFolderPath(cwd, folder)) return 'another session still uses this folder'
   }
   for (const s of ownSessionPtys.values()) {
-    if (ws.samePath(s.folder, folder)) return 'another session still uses this folder'
+    if (sameFolderPath(s.folder, folder)) return 'another session still uses this folder'
   }
   return null
 })
@@ -880,7 +997,7 @@ ptys.on('exit', (d) => {
     // and a loop that died on its own (reauth exits 0). Connect all leaves the
     // detached leader up across those. A user Stop reaps; quit reaps the rest.
     leaderPtyIds.delete(d.id)
-    manager.endOperate(cwd)
+    endOperateMatching(cwd)
   }
 })
 
@@ -906,7 +1023,25 @@ ipcMain.handle('agents:discoverLocal', () => manager.discoverLocalLoops())
 // legacy, default — see workspaceRoot.ts) — lets the office rail keep "On this
 // machine" to offices actually materialized here.
 ipcMain.handle('agents:localOfficeSlugs', () => manager.listLocalOfficeSlugs())
-ipcMain.handle('agents:add', (_e, path: string) => manager.add(path))
+ipcMain.handle('agents:add', async (_e, path: string) => {
+  // Registering a path makes it a root. A path the user did not pick or confirm
+  // in main must get the same native confirm before it widens the allow-list.
+  // The registry stores the canonical directory, never a symlink the renderer can retarget.
+  const gate = await confirmAgentFolder(String(path ?? ''))
+  if (!gate.ok) return { error: gate.error }
+  const again = classifyAgentFolder(gate.path, guardRoots(), safeRealpath)
+  if (again.kind === 'reject' || !samePathFold(again.path, gate.path)) {
+    if (gate.granted) for (const d of [...pickedDirs]) if (samePathFold(d, gate.path)) pickedDirs.delete(d)
+    return { error: again.kind === 'reject' ? again.error : 'That folder changed while the dialog was open. Try again.' }
+  }
+  const added = manager.add(again.path)
+  // AgentState always has an `error` field. Only the `{ error }` refusal is a failure.
+  // Pin through the same helper guardRoots uses, so a swap before the next
+  // check cannot be recorded as the first sight under a different spelling.
+  if (added && typeof added === 'object' && 'path' in added) pinRegisteredRoot(agentRootPins, again.path, safeRealpath)
+  else if (gate.granted) for (const d of [...pickedDirs]) if (samePathFold(d, again.path)) pickedDirs.delete(d)
+  return added
+})
 ipcMain.handle('workspace:info', (_e, path: string) => manager.workspaceInfo(path))
 ipcMain.handle('agents:remove', (_e, path: string) => { manager.remove(path); return true })
 // Remove from the list AND delete the workspace folder from disk (guarded to a
@@ -944,7 +1079,7 @@ ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
   if (manager.isOperating(path)) {
     const plan = manager.leaderStopDecision(path, keepLeader === true, { leaderPtys: false })
     let killed = false
-    for (const [id, cwd] of operatePtyCwd) if (cwd === path) {
+    for (const [id, cwd] of operatePtyCwd) if (sameFolderPath(cwd, path)) {
       // Capture the OS pid BEFORE kill() drops the entry, then reap grok's whole
       // child tree (essential on Windows where the PTY kill leaves it alive).
       const pid = ptys.pidOf(id)
@@ -952,7 +1087,10 @@ ipcMain.handle('agent:stop', (_e, path: string, keepLeader?: boolean) => {
       ptys.kill(id); killed = true
       killTree(pid)
     }
+    // The PTY cwd is the realpath; the operate row is keyed by the registered path.
+    // Drop that row here. The exit handler matches again and is a no-op if it is gone.
     if (!killed) manager.endOperate(path)
+    else endOperateMatching(path)
     return true
   }
   // `keepLeader` is set by RESTART (stop→gap→start) so an always-open grok loop's
@@ -1024,7 +1162,12 @@ ipcMain.handle('mcp:doctor', (_e, dir: string, opts?: { full?: boolean; repair?:
 ipcMain.handle('mcp:enableApp', (_e, opts: { path: string; app: string; gimpClient?: string }) =>
   manager.mcpEnableApp(opts)
 )
-ipcMain.handle('cli:run', (_e, args: string[], cwd?: string) => {
+ipcMain.handle('cli:run', async (_e, args: string[], cwd?: string) => {
+  const admitted = await admitCliFolders(args, cwd)
+  if (!admitted.ok) {
+    logIpcRefusal('cli:run', admitted.error)
+    return { stdout: '', stderr: admitted.error, code: 1 }
+  }
   const check = validateCliRun(args, cwd, guardRoots(), safeRealpath)
   if (!check.ok) {
     logIpcRefusal('cli:run', check.error)
@@ -1098,9 +1241,19 @@ ipcMain.handle('mcp:apply', (_e, opts: { path: string; op: 'add' | 'remove' | 'e
   manager.mcpApply(opts)
 )
 ipcMain.handle('agent:exportTrace', (_e, path: string, output: string) => {
-  const src = validateOpenPath(path, guardRoots(), safeRealpath)
+  const roots = guardRoots()
+  // Read-only: a session workspace that exists on disk with a real `.autodev/`
+  // can be exported even when it was never registered. It is not added to the
+  // allow-list. The zip must be a save-dialog path in that case, so the read
+  // cannot be redirected into some other root the renderer can open.
+  const registered = validateOpenPath(path, roots, safeRealpath)
+  let src = registered
+  if (!src.ok) {
+    const wsDir = autodevWorkspaceDir(path, safeRealpath)
+    if (wsDir) src = { ok: true, path: wsDir }
+  }
   if (!src.ok) { logIpcRefusal('agent:exportTrace', src.error); return { error: src.error } }
-  const out = validateOutputPath(output, guardRoots(), [...grantedOutputs], safeRealpath)
+  const out = validateOutputPath(output, registered.ok ? roots : [], [...grantedOutputs], safeRealpath)
   if (!out.ok) { logIpcRefusal('agent:exportTrace', out.error); return { error: out.error } }
   return manager.exportTrace(src.path, out.path)
 })
@@ -1113,7 +1266,7 @@ ipcMain.handle('dialog:pickFolder', async () => {
   const r = await dialog.showOpenDialog(mainWindow!, { defaultPath: pickerStart(), properties: ['openDirectory', 'createDirectory'] })
   if (r.canceled || !r.filePaths[0]) return null
   lastPickedDir = dirname(r.filePaths[0])
-  pickedDirs.add(r.filePaths[0])
+  pinPickedDir(r.filePaths[0])
   return r.filePaths[0]
 })
 ipcMain.handle('dialog:saveFile', async (_e, defaultName: string) => {
@@ -1490,12 +1643,13 @@ ipcMain.handle('office:stopOffice', async (_e, officeSlug: string) => {
   for (const p of paths) {
     if (manager.isOperating(p)) {
       let killed = false
-      for (const [id, cwd] of operatePtyCwd) if (cwd === p) {
+      for (const [id, cwd] of operatePtyCwd) if (sameFolderPath(cwd, p)) {
         const pid = ptys.pidOf(id)
         ptys.kill(id); killed = true
         killTree(pid)
       }
       if (!killed) manager.endOperate(p)
+      else endOperateMatching(p)
     } else {
       manager.stop(p)
     }
@@ -1522,7 +1676,7 @@ ipcMain.handle('office:removeOffice', async (_e, officeSlug: string) => {
   // removeFolder hard-refuses a path while it is still in _operating.
   for (const p of paths) {
     if (!manager.isOperating(p)) continue
-    for (const [id, cwd] of operatePtyCwd) if (cwd === p) {
+    for (const [id, cwd] of operatePtyCwd) if (sameFolderPath(cwd, p)) {
       const pid = ptys.pidOf(id)
       ptys.kill(id)
       killTree(pid)
@@ -1985,7 +2139,7 @@ function runPendingLogoutPurge(): void {
 /** Kill a locally-operated character's Operate PTY (+ its whole tree) and drop its row. */
 function closeOperate(p: string): number[] {
   const pids: number[] = []
-  for (const [id, cwd] of operatePtyCwd) if (ws.samePath(cwd, p)) {
+  for (const [id, cwd] of operatePtyCwd) if (sameFolderPath(cwd, p)) {
     const pid = ptys.pidOf(id)
     if (pid) pids.push(pid)
     ptys.kill(id)
@@ -2013,7 +2167,7 @@ async function busyReason(dir: string): Promise<string | null> {
   const tracked = manager.list().map((s) => s.path).filter((p) => ws.isSameOrInside(p, dir))
   const live = tracked.filter((p) => manager.isOperating(p) || manager.isRunningFresh(p))
   if (live.length) return `an agent is still running in ${live[0]}`
-  for (const cwd of operatePtyCwd.values()) if (ws.isSameOrInside(cwd, dir)) return `an Operate session is still open in ${cwd}`
+  for (const cwd of operatePtyCwd.values()) if (ws.isSameOrInside(cwd, dir) || ws.isSameOrInside(realPathOf(cwd), realPathOf(dir))) return `an Operate session is still open in ${cwd}`
   const procs = processesWithCwdInside(dir)
   if (procs.length) return `a process is still running inside ${dir}`
   return null
@@ -2039,7 +2193,7 @@ async function stopForMove(dir: string): Promise<StopOutcome> {
     manager.stop(p)
   }
   // Operate PTYs whose row was already dropped but whose session still runs here.
-  for (const [id, cwd] of [...operatePtyCwd]) if (ws.isSameOrInside(cwd, dir)) {
+  for (const [id, cwd] of [...operatePtyCwd]) if (ws.isSameOrInside(cwd, dir) || ws.isSameOrInside(realPathOf(cwd), realPathOf(dir))) {
     const pid = ptys.pidOf(id)
     if (pid) ptyPids.push(pid)
     ptys.kill(id)
@@ -2325,7 +2479,9 @@ app.whenReady().then(() => {
   // The renderer used to load gtag and send page_view on every load, with no
   // consent switch. The same hit now goes out from here. There is no
   // product-analytics opt-out; provider telemetry flags are unrelated.
-  void sendProductPageView({ userDataDir: app.getPath('userData'), optOut: false })
+  // gtag sent a browser User-Agent (OS/device) and `_ss=1` on the session-start page_view.
+  const analyticsUa = (typeof app.userAgentFallback === 'string' && app.userAgentFallback.trim()) || `AutoDev/${app.getVersion()}`
+  void sendProductPageView({ userDataDir: app.getPath('userData'), optOut: false, userAgent: analyticsUa })
   createTray()
   // Deferred startup work, keyed off the window's first did-finish-load so none of it
   // competes with the first paint: warm the system-node probe (async `node -v`, so

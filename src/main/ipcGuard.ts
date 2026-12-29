@@ -90,22 +90,62 @@ function isSymlink(p: string): boolean {
   try { return lstatSync(p).isSymbolicLink() } catch { return false }
 }
 
+/** `lstat('link/')` follows or throws, so a trailing separator must not be part of the check. */
+function withoutTrailingSep(p: string): string {
+  const stripped = p.replace(/[/\\]+$/, '')
+  return stripped || p
+}
+
+/** True when the named path is a symlink, even spelled as `link/.` or `link/foo/..`. */
+function grantIsSymlink(p: string): boolean {
+  if (typeof p !== 'string' || !p.trim()) return false
+  const bare = withoutTrailingSep(p)
+  const leaf = nodePath.isAbsolute(bare) ? nodePath.resolve(bare) : bare
+  return isSymlink(leaf)
+}
+
+function foldCase(p: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? p.toLowerCase() : p
+}
+
+/** Equal paths. Windows compares case-insensitively (`C:\Work` and `c:\work`). */
+export function samePathFold(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  return foldCase(a, platform) === foldCase(b, platform)
+}
+
+/**
+ * `child` is `parent` or a directory inside it (not a prefix sibling).
+ * A parent that is a filesystem root matches nothing. On win32 both sides are
+ * compared case-insensitively, and `/` and `\` are the same separator.
+ */
+export function pathContained(child: string, parent: string, platform: NodeJS.Platform = process.platform): boolean {
+  const win = platform === 'win32'
+  const slash = (s: string): string => (win ? s.replace(/\//g, '\\') : s)
+  const c = foldCase(slash(child), platform)
+  const p = foldCase(slash(parent), platform)
+  const pathMod = win ? nodePath.win32 : nodePath.posix
+  const root = foldCase(slash(pathMod.parse(slash(parent)).root), platform)
+  if (p === root) return false
+  if (c === p) return true
+  const sep = win ? '\\' : '/'
+  const prefix = p.endsWith(sep) ? p : p + sep
+  return c.startsWith(prefix)
+}
+
 /** True when `child` is `parent` or a directory inside it (not a prefix sibling). */
 function inside(child: string, parent: string): boolean {
-  const c = normalize(child)
-  const p = normalize(parent)
-  // A parent of `/` (or `C:\`) would match every absolute path.
-  if (p === nodePath.parse(p).root) return false
-  if (c === p) return true
-  const prefix = p.endsWith(nodePath.sep) ? p : p + nodePath.sep
-  return c.startsWith(prefix)
+  return pathContained(normalize(child), normalize(parent))
+}
+
+function isFsRoot(p: string): boolean {
+  const abs = normalize(p)
+  return samePathFold(abs, nodePath.parse(abs).root)
 }
 
 /** A filesystem root (`/` or `C:\`) must never become an allow-all. */
 function usableRoot(r: string): boolean {
   if (!r.trim() || !nodePath.isAbsolute(r)) return false
-  const abs = normalize(r)
-  return abs !== nodePath.parse(abs).root
+  return !isFsRoot(r)
 }
 
 function rootsOf(roots: readonly string[]): string[] {
@@ -127,7 +167,7 @@ export function pathAllowed(p: unknown, roots: readonly string[], realpath?: Rea
   return list.some((r) => {
     const parent = canonicalPath(r, realpath)
     // A root that is a symlink to `/` must not become an allow-all.
-    if (!parent || parent === nodePath.parse(parent).root) return false
+    if (!parent || isFsRoot(parent)) return false
     return inside(abs, parent)
   })
 }
@@ -135,7 +175,169 @@ export function pathAllowed(p: unknown, roots: readonly string[], realpath?: Rea
 function sameFile(a: string, b: string, realpath?: Realpath): boolean {
   const ra = canonicalPath(a, realpath)
   const rb = canonicalPath(b, realpath)
-  return !!ra && !!rb && ra === rb
+  return !!ra && !!rb && samePathFold(ra, rb)
+}
+
+/**
+ * Both sides resolved (realpath when given), then compared. A symlinked
+ * workspace root and the pty cwd (which is that root's realpath) still match.
+ * Windows folds case.
+ */
+export function sameResolvedPath(a: string, b: string, realpath?: Realpath): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a.trim() || !b.trim()) return false
+  const ca = canonicalPath(a, realpath) ?? (nodePath.isAbsolute(a) ? normalize(a) : '')
+  const cb = canonicalPath(b, realpath) ?? (nodePath.isAbsolute(b) ? normalize(b) : '')
+  if (!ca || !cb) return false
+  return samePathFold(ca, cb)
+}
+
+/**
+ * A directory the user confirmed, stored as its canonical path, still is that
+ * directory. A symlink swapped in afterwards resolves somewhere else and is
+ * no longer pinned. A missing path (init has not created it yet) stays pinned.
+ */
+export function pickedDirStillPinned(stored: string, realpath?: Realpath): boolean {
+  if (typeof stored !== 'string' || !stored.trim()) return false
+  const now = canonicalPath(stored, realpath)
+  if (!now || isFsRoot(now) || !samePathFold(now, stored)) return false
+  try {
+    if (!lstatSync(now).isDirectory()) return false
+  } catch { /* not created yet */ }
+  return true
+}
+
+/**
+ * Canonical directory to trust for a registered root.
+ *
+ * The first usable directory is remembered in `pins`. A later path that
+ * resolves somewhere else is poisoned (`''`) for as long as the map lives, so
+ * a swapped symlink cannot become a new root. Resolving to a filesystem root
+ * poisons immediately — returning null without remembering it would let the
+ * next target look like the first sight. A dangling symlink poisons too,
+ * including when the link is an ancestor of the registered path or the path
+ * is spelled with a trailing slash. A missing directory that is not a symlink
+ * still canonicalizes lexically and can be pinned. A path that cannot be
+ * stated yet, and is not a dangling link, does not poison.
+ */
+/** Lexical identity of a registered path. Not realpath — a swapped symlink must keep the same key. */
+function registrationKey(registered: string): string {
+  const abs = nodePath.resolve(registered)
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
+}
+
+export function pinRegisteredRoot(
+  pins: Map<string, string>,
+  registered: string,
+  realpath?: Realpath
+): string | null {
+  if (typeof registered !== 'string' || !registered.trim()) return null
+  const key = registrationKey(registered)
+  const now = canonicalPath(registered, realpath)
+  if (!now) {
+    // An absolute path with no canonical form hit a dangling symlink. That
+    // includes an ancestor: lstat of the full string is ENOENT, so checking
+    // only the leaf would leave the pin unset and the next target would be
+    // the first sight. A missing directory that is not a symlink still
+    // canonicalizes lexically and does not reach here.
+    if (nodePath.isAbsolute(registered)) pins.set(key, '')
+    return null
+  }
+  if (isFsRoot(now)) {
+    pins.set(key, '')
+    return null
+  }
+  const prev = pins.get(key)
+  if (prev === undefined) {
+    pins.set(key, now)
+    return now
+  }
+  if (!prev || !samePathFold(prev, now)) {
+    pins.set(key, '')
+    return null
+  }
+  return prev
+}
+
+/**
+ * Read-only AutoDev workspace: an absolute directory whose `.autodev` is a
+ * real directory inside it (not a symlink out). Trace export may read one
+ * that was never registered. It does not become a root.
+ */
+export function autodevWorkspaceDir(p: unknown, realpath?: Realpath): string | null {
+  if (typeof p !== 'string' || !p.trim()) return null
+  const abs = canonicalPath(p, realpath)
+  if (!abs || isFsRoot(abs)) return null
+  const marker = nodePath.join(abs, '.autodev')
+  const settings = nodePath.join(marker, 'settings.json')
+  try {
+    const st = lstatSync(marker)
+    if (st.isSymbolicLink() || !st.isDirectory()) return null
+    const cfg = lstatSync(settings)
+    if (cfg.isSymbolicLink() || !cfg.isFile()) return null
+  } catch { return null }
+  if (realpath) {
+    const realMarker = realpath(marker)
+    const realSettings = realpath(settings)
+    if (!realMarker || !inside(realMarker, abs)) return null
+    if (!realSettings || !inside(realSettings, abs)) return null
+  }
+  return abs
+}
+
+/** Shown when the user cancels the native "use this folder" dialog. */
+export const FOLDER_NOT_CONFIRMED = 'Folder was not confirmed.'
+
+export type FolderClass =
+  | { kind: 'allowed'; path: string }
+  | { kind: 'confirm'; path: string }
+  | { kind: 'reject'; error: string }
+
+/**
+ * A folder the renderer wants to use as an agent root.
+ * `allowed` — already inside a known root (no dialog).
+ * `confirm` — absolute, not a root, not a file; main must ask before granting it.
+ * `reject` — not a usable folder. Never grants a filesystem root.
+ */
+export function classifyAgentFolder(p: unknown, roots: readonly string[], realpath?: Realpath): FolderClass {
+  if (typeof p !== 'string' || !p.trim() || !nodePath.isAbsolute(p.trim())) {
+    return { kind: 'reject', error: 'Pick an absolute folder path.' }
+  }
+  const raw = p.trim()
+  const canon = canonicalPath(raw, realpath)
+  if (!canon) return { kind: 'reject', error: 'That path is not a folder this app can use.' }
+  if (isFsRoot(canon)) return { kind: 'reject', error: 'Refusing the filesystem root.' }
+  if (pathAllowed(raw, roots, realpath)) return { kind: 'allowed', path: canon }
+  try {
+    // A symlink was already resolved by canonicalPath. Anything that exists and
+    // is not a directory (file, socket) is not an agent folder.
+    if (!lstatSync(canon).isDirectory()) return { kind: 'reject', error: 'That path is not a folder.' }
+  } catch { /* missing — init may create it */ }
+  return { kind: 'confirm', path: canon }
+}
+
+/**
+ * Absolute folder paths an `init` / `config` cli:run would touch.
+ * Null when the command is not one of those (no confirm dialog for anything else).
+ */
+export function cliFolderCandidates(args: unknown, cwd: unknown): string[] | null {
+  if (!Array.isArray(args) || args.length < 1 || args.some((a) => typeof a !== 'string')) return null
+  const list = args as string[]
+  const cmd = list[0]
+  const out: string[] = []
+  const push = (s: unknown): void => {
+    if (typeof s === 'string' && nodePath.isAbsolute(s.trim())) out.push(s.trim())
+  }
+  if (cmd === 'init') {
+    push(list[1])
+    push(cwd)
+    return out
+  }
+  if (cmd === 'config' && (list[1] === 'get' || list[1] === 'set')) {
+    push(list[1] === 'get' ? list[3] : list[4])
+    push(cwd)
+    return out
+  }
+  return null
 }
 
 export function validateOpenPath(p: unknown, roots: readonly string[], realpath?: Realpath): GuardOk<{ path: string }> | GuardNo {
@@ -159,7 +361,19 @@ export function validateOutputPath(
   const abs = canonicalPath(p, realpath)
   if (!abs) return no('Refusing to write a path outside a workspace or app folder.')
   for (const g of granted) {
-    if (typeof g === 'string' && g.trim() && sameFile(abs, g, realpath)) return { ok: true, path: abs }
+    if (typeof g !== 'string' || !g.trim() || !sameFile(abs, g, realpath)) continue
+    // The save dialog named this path. A symlink planted on it (or on the
+    // path the caller asked to write) would make `abs` the link target, and
+    // the write would land there. A trailing slash hides that link from
+    // lstat (ENOTDIR / follow), so strip it before the check. A file that
+    // does not exist yet is not a symlink. Parent symlinks (/tmp →
+    // /private/tmp) are not this check.
+    // `.` and `..` are lexical. `link/.` makes lstat throw, while canonicalPath
+    // skips the dot and follows the link. Resolve them before the lstat.
+    if (grantIsSymlink(g) || grantIsSymlink(p)) {
+      return no('Refusing to write a path outside a workspace or app folder.')
+    }
+    return { ok: true, path: abs }
   }
   if (pathAllowed(abs, roots, realpath)) return { ok: true, path: abs }
   return no('Refusing to write a path outside a workspace or app folder.')

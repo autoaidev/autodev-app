@@ -291,7 +291,7 @@ function AgentConfigModal(props: {
         subtitleMono
         footer={
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
-            {status && <span style={{ fontSize: 'var(--fs-meta)', color: status.startsWith('Saved') && !/fail|couldn|pick/i.test(status) ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
+            {status && !isNew && <span style={{ fontSize: 'var(--fs-meta)', color: status.startsWith('Saved') && !/fail|couldn|pick/i.test(status) ? 'var(--st-running)' : 'var(--st-error)' }}>{status}</span>}
             {/* Say WHY Create is disabled, at the buttons (was a silent grey pair). */}
             {isNew && !status && !folder.trim() && (
               <span style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)' }}>Pick a folder to continue</span>
@@ -325,6 +325,9 @@ function AgentConfigModal(props: {
               />
               <Button variant="secondary" onClick={() => void pickFolder()} disabled={busy}>Browse</Button>
             </div>
+            {status && (
+              <div role="alert" style={{ color: 'var(--st-error-bright)', fontSize: 'var(--fs-desc)', marginTop: 6, lineHeight: 1.45 }}>{status}</div>
+            )}
             <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-5)', marginTop: 5 }}>
               A new AutoDev workspace is initialized here (TODO.md + .autodev). Existing files are left untouched.
             </div>

@@ -6,13 +6,22 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs'
 import { trackTemp } from './tmp.mts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  autodevWorkspaceDir,
+  classifyAgentFolder,
+  pickedDirStillPinned,
+  pinRegisteredRoot,
+  cliFolderCandidates,
+  FOLDER_NOT_CONFIRMED,
   logIpcRefusal,
   pathAllowed,
+  pathContained,
+  samePathFold,
+  sameResolvedPath,
   validateCliRun,
   validateOpenPath,
   validateOutputPath,
@@ -100,6 +109,117 @@ test('output path allows a save-dialog grant and rejects other outside files', (
   assert.equal(other.ok, false)
   if (!other.ok) assert.equal(other.error, 'Refusing to write a path outside a workspace or app folder.')
   assert.equal(validateOutputPath('/work/a/out.zip', roots, []).ok, true)
+})
+
+test('a symlink planted on a save-dialog grant is not followed', () => {
+  const base = trackTemp(mkdtempSync(join(tmpdir(), 'ipc-grant-')))
+  const grant = join(base, 'trace.zip')
+  const secret = join(base, 'authorized_keys')
+  const realDir = join(base, 'real')
+  const linkDir = join(base, 'link')
+  writeFileSync(secret, 'nope')
+  writeFileSync(grant, 'placeholder')
+  mkdirSync(realDir)
+  symlinkSync(realDir, linkDir)
+  const viaParent = join(linkDir, 'trace.zip')
+  writeFileSync(join(realDir, 'trace.zip'), 'ok')
+  const parentOk = validateOutputPath(viaParent, [], [viaParent], real)
+  assert.equal(parentOk.ok, true, 'a symlink parent such as /tmp is still the same file')
+  if (parentOk.ok) assert.equal(parentOk.path, realpathSync(join(realDir, 'trace.zip')))
+
+  const asFile = validateOutputPath(grant, [], [grant], real)
+  assert.equal(asFile.ok, true)
+  rmSync(grant)
+  symlinkSync(secret, grant)
+  const attacked = validateOutputPath(grant, [], [grant], real)
+  assert.equal(attacked.ok, false)
+  const slashed = validateOutputPath(grant + '/', [], [grant + '/'], real)
+  assert.equal(slashed.ok, false)
+  if (!slashed.ok) assert.equal('path' in slashed, false)
+  for (const spelled of [grant + '/.', grant + '/foo/..', grant + '/./.', grant + '//.']) {
+    const dotted = validateOutputPath(spelled, [], [spelled], real)
+    assert.equal(dotted.ok, false, spelled)
+    if (!dotted.ok) assert.equal('path' in dotted, false)
+  }
+  const plain = join(base, 'plain.zip')
+  writeFileSync(plain, 'ok')
+  const plainDot = validateOutputPath(plain + '/.', [], [plain + '/.'], real)
+  assert.equal(plainDot.ok, true, 'a dot segment on a regular file is still that file')
+  if (!attacked.ok) {
+    assert.equal(attacked.error, 'Refusing to write a path outside a workspace or app folder.')
+    assert.equal('path' in attacked, false)
+  }
+  const fresh = join(base, 'new.zip')
+  const created = validateOutputPath(fresh, [], [fresh], real)
+  assert.equal(created.ok, true)
+  if (created.ok) assert.equal(created.path.includes('authorized_keys'), false)
+})
+
+test('a registered root that resolves to / is not reused for a later target', () => {
+  const base = trackTemp(mkdtempSync(join(tmpdir(), 'ipc-poison-')))
+  const registered = join(base, 'proj')
+  const secrets = join(base, 'secrets')
+  mkdirSync(secrets)
+  writeFileSync(join(secrets, 'k'), 'x')
+  symlinkSync('/', registered)
+  const pins = new Map<string, string>()
+  assert.equal(pinRegisteredRoot(pins, registered, real), null)
+  assert.equal(pins.get(registered), '')
+  rmSync(registered)
+  symlinkSync(secrets, registered)
+  assert.equal(pinRegisteredRoot(pins, registered, real), null)
+  // A second spelling of the same path must not be a fresh first sight.
+  assert.equal(pinRegisteredRoot(pins, registered + '/', real), null)
+  assert.equal(pathAllowed(secrets, [], real), false)
+  assert.equal(pathAllowed(join(secrets, 'k'), [], real), false)
+
+  const dangling = join(base, 'dangling')
+  symlinkSync(join(base, 'missing-target'), dangling)
+  const pins2 = new Map<string, string>()
+  assert.equal(pinRegisteredRoot(pins2, dangling, real), null)
+  assert.equal(pins2.get(dangling), '')
+  rmSync(dangling)
+  symlinkSync(secrets, dangling)
+  assert.equal(pinRegisteredRoot(pins2, dangling, real), null)
+
+  const parent = join(base, 'parent')
+  mkdirSync(parent)
+  const nested = join(parent, 'offices')
+  mkdirSync(nested)
+  rmSync(parent, { recursive: true })
+  symlinkSync(join(base, 'missing-parent'), parent)
+  const pinsAncestor = new Map<string, string>()
+  assert.equal(pinRegisteredRoot(pinsAncestor, nested, real), null)
+  rmSync(parent)
+  const relocated = join(base, 'relocated')
+  mkdirSync(join(relocated, 'offices'), { recursive: true })
+  symlinkSync(relocated, parent)
+  assert.equal(pinRegisteredRoot(pinsAncestor, nested, real), null)
+  assert.equal(pathAllowed(join(relocated, 'offices'), [], real), false)
+
+  const leaf = join(base, 'leaf')
+  symlinkSync(join(base, 'missing-leaf'), leaf)
+  const pinsLeaf = new Map<string, string>()
+  assert.equal(pinRegisteredRoot(pinsLeaf, leaf + '/', real), null)
+  rmSync(leaf)
+  symlinkSync(secrets, leaf)
+  assert.equal(pinRegisteredRoot(pinsLeaf, leaf, real), null)
+
+  const gone = join(base, 'not-created')
+  const pins3 = new Map<string, string>()
+  assert.equal(pinRegisteredRoot(pins3, gone, real), realpathSync(base) ? join(realpathSync(base), 'not-created') : null)
+  assert.notEqual(pins3.get(gone), '')
+  mkdirSync(join(base, 'real-ws'))
+  const link = join(base, 'link-ws')
+  symlinkSync(join(base, 'real-ws'), link)
+  const pins4 = new Map<string, string>()
+  const first = pinRegisteredRoot(pins4, link, real)
+  assert.equal(first, realpathSync(join(base, 'real-ws')))
+  assert.equal(pathAllowed(join(base, 'real-ws'), first ? [first] : [], real), true)
+  rmSync(link)
+  symlinkSync(secrets, link)
+  assert.equal(pinRegisteredRoot(pins4, link, real), null)
+  assert.equal(pathAllowed(secrets, [], real), false)
 })
 
 test('cli:run accepts the live UI commands and rejects shells and other paths', () => {
@@ -221,6 +341,90 @@ test('pty:spawn accepts the bare `node` nodeRunner picks from PATH (Windows, Hom
   assert.equal(other.ok, false)
   const notChosen = validatePtySpawn('op-office-agent', { cwd: '/work/proj', launch: built.launch }, ctx)
   assert.equal(notChosen.ok, false)
+})
+
+test('win32 path checks are case-insensitive and still reject the drive root', () => {
+  assert.equal(samePathFold('C:\\Work', 'c:\\work', 'win32'), true)
+  assert.equal(samePathFold('/Work', '/work'), false)
+  assert.equal(pathContained('C:\\Work\\Agent', 'c:\\work', 'win32'), true)
+  assert.equal(pathContained('C:/Work/Agent', 'c:\\work', 'win32'), true)
+  assert.equal(pathContained('C:\\Workspace\\Agent', 'c:\\work', 'win32'), false)
+  assert.equal(pathContained('C:\\Work', 'c:\\', 'win32'), false)
+  assert.equal(pathContained('/Work/Agent', '/work'), false)
+  assert.equal(pathContained('/work/agent', '/work'), true)
+})
+
+test('a symlinked workspace root matches its realpath on both sides', () => {
+  const base = trackTemp(mkdtempSync(join(tmpdir(), 'ipc-link-')))
+  const real = join(base, 'real')
+  const link = join(base, 'link')
+  mkdirSync(real)
+  symlinkSync(real, link)
+  assert.equal(sameResolvedPath(link, real, (p) => { try { return realpathSync(p) } catch { return null } }), true)
+  assert.notEqual(realpathSync(link) === link, true)
+  assert.equal(sameResolvedPath(link, join(base, 'other'), (p) => { try { return realpathSync(p) } catch { return null } }), false)
+})
+
+test('a pinned folder is dropped once a symlink replaces it', () => {
+  const base = trackTemp(mkdtempSync(join(tmpdir(), 'ipc-pin-')))
+  const folder = join(base, 'folder')
+  const secret = join(base, 'secret')
+  mkdirSync(folder)
+  mkdirSync(secret)
+  const real = (p: string) => { try { return realpathSync(p) } catch { return null } }
+  const pinned = realpathSync(folder)
+  assert.equal(pickedDirStillPinned(pinned, real), true)
+  rmSync(folder, { recursive: true })
+  symlinkSync(secret, folder)
+  assert.equal(pickedDirStillPinned(pinned, real), false)
+  assert.equal(pickedDirStillPinned(join(base, 'not-yet'), real), true)
+  assert.equal(pickedDirStillPinned('/', real), false)
+})
+
+test('trace export can see a real AutoDev workspace that is not a root', () => {
+  const base = trackTemp(mkdtempSync(join(tmpdir(), 'ipc-trace-')))
+  const ws = join(base, 'proj')
+  mkdirSync(join(ws, '.autodev'), { recursive: true })
+  writeFileSync(join(ws, '.autodev', 'settings.json'), '{"provider":"grok-tui"}\n')
+  const real = (p: string) => { try { return realpathSync(p) } catch { return null } }
+  const found = autodevWorkspaceDir(ws, real)
+  assert.equal(found, realpathSync(ws))
+  assert.equal(pathAllowed(ws, ['/some/other/root'], real), false)
+  assert.equal(autodevWorkspaceDir(base, real), null)
+  const empty = join(base, 'empty-marker')
+  mkdirSync(join(empty, '.autodev'), { recursive: true })
+  assert.equal(autodevWorkspaceDir(empty, real), null)
+  symlinkSync(join(base, 'elsewhere'), join(ws, 'alias'))
+  const outside = join(base, 'outside')
+  mkdirSync(outside)
+  const spoof = join(base, 'spoof')
+  mkdirSync(spoof)
+  symlinkSync(outside, join(spoof, '.autodev'))
+  assert.equal(autodevWorkspaceDir(spoof, real), null)
+})
+
+test('typed folders outside a root need a confirm; known roots and files do not', () => {
+  const base = trackTemp(mkdtempSync(join(tmpdir(), 'ipc-type-')))
+  const known = join(base, 'known')
+  const fresh = join(base, 'fresh', 'app')
+  const file = join(base, 'notes.txt')
+  mkdirSync(known)
+  writeFileSync(file, 'x')
+  const real = (p: string) => { try { return realpathSync(p) } catch { return null } }
+  const allowed = classifyAgentFolder(join(known, 'agent'), [known], real)
+  assert.equal(allowed.kind, 'allowed')
+  const needs = classifyAgentFolder(fresh, [known], real)
+  assert.equal(needs.kind, 'confirm')
+  if (needs.kind === 'confirm') assert.equal(needs.path, fresh)
+  const notFile = classifyAgentFolder(file, [known], real)
+  assert.equal(notFile.kind, 'reject')
+  assert.equal(classifyAgentFolder('/', [known], real).kind, 'reject')
+  assert.equal(classifyAgentFolder('relative/path', [known], real).kind, 'reject')
+  assert.equal(FOLDER_NOT_CONFIRMED, 'Folder was not confirmed.')
+  assert.deepEqual(cliFolderCandidates(['init', fresh, '--provider', 'grok-tui'], undefined), [fresh])
+  assert.deepEqual(cliFolderCandidates(['config', 'set', 'grokModel', 'grok-code', fresh], undefined), [fresh])
+  assert.equal(cliFolderCandidates(['mcp', 'remove', 'blender', fresh], fresh), null)
+  assert.equal(cliFolderCandidates(['bash', '-c', 'id'], fresh), null)
 })
 
 test('refusal log lines do not keep newlines', () => {
