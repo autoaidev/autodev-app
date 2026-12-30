@@ -70,10 +70,32 @@ export interface ShimSpec {
   /** The lowest CLI the npx fallback may resolve (the bundled one). */
   minVersion?: string
   win?: boolean
+  /**
+   * Real node for hook commands when a runner is the app binary.
+   * Undefined: leave the script as before (the caller has not looked).
+   * Null: looked, and none exists — the electron branch sets AUTODEV_SKIP_HOOKS.
+   * A path: that branch names it and puts its directory on PATH.
+   */
+  hookNode?: string | null
 }
 
 function npxSpec(min?: string): string {
   return /^\d+\.\d+\.\d+$/.test(min ?? '') ? `autodev-cli@>=${min}` : 'autodev-cli@latest'
+}
+
+const HOOK_BASE = /^node(js)?(\.exe|\.cmd)?$/i
+
+/** Absolute node path the shim may name, or null when it is missing or is the app. */
+function acceptedHookNode(hookNode: string | null | undefined, electronRunner: string, win: boolean): string | null | undefined {
+  if (hookNode === undefined) return undefined
+  const node = String(hookNode ?? '').trim()
+  if (!node || /["%\r\n]/.test(node)) return null
+  const pathMod = win ? nodePath.win32 : nodePath.posix
+  if (!pathMod.isAbsolute(node) || !HOOK_BASE.test(pathMod.basename(node))) return null
+  const norm = (p: string): string => pathMod.normalize(p).replace(/[\\/]+$/, '')
+  const same = win ? norm(node).toLowerCase() === norm(electronRunner).toLowerCase() : norm(node) === norm(electronRunner)
+  if (same) return null
+  return node
 }
 
 function runnersOf(o: ShimSpec): ShimRunner[] {
@@ -100,6 +122,17 @@ export function cliShimText(o: ShimSpec): string {
         if (r.electronRunAsNode) {
           // The app binary is the runtime the app ships. Use it whenever the file
           // is there — do not re-check it against the system Node floor.
+          // Hook commands the CLI writes must still name a real node. The sets
+          // sit on this branch only, so a system-node runner is unchanged.
+          const hook = acceptedHookNode(o.hookNode, r.node, true)
+          if (hook) {
+            const dir = nodePath.win32.dirname(hook)
+            L.push(`set "AUTODEV_HOOK_NODE=${hook}"`)
+            L.push(`set "PATH=${dir};%PATH%"`)
+            L.push('set "AUTODEV_SKIP_HOOKS="')
+          } else if (hook === null) {
+            L.push('set "AUTODEV_SKIP_HOOKS=1"')
+          }
           L.push('set "ELECTRON_RUN_AS_NODE=1"')
           L.push(`"${r.node}" "%AUTODEV_CLI_JS%" %*`, 'exit /b %errorlevel%')
         } else {
@@ -124,7 +157,21 @@ export function cliShimText(o: ShimSpec): string {
     L.push(`CLI=${q(cliJs)}`, 'if [ -f "$CLI" ]; then')
     for (const r of runners) {
       if (r.electronRunAsNode) {
-        L.push(`  if [ -x ${q(r.node)} ]; then exec env ELECTRON_RUN_AS_NODE=1 NODE_NO_WARNINGS=1 ${q(r.node)} "$CLI" "$@"; fi`)
+        const hook = acceptedHookNode(o.hookNode, r.node, false)
+        const exec = `exec env ELECTRON_RUN_AS_NODE=1 NODE_NO_WARNINGS=1 ${q(r.node)} "$CLI" "$@"`
+        if (hook) {
+          const dir = nodePath.posix.dirname(hook)
+          L.push(`  if [ -x ${q(r.node)} ]; then`)
+          L.push(`    export AUTODEV_HOOK_NODE=${q(hook)}`)
+          L.push(`    export PATH=${q(dir)}:"$PATH"`)
+          L.push('    unset AUTODEV_SKIP_HOOKS')
+          L.push(`    ${exec}`)
+          L.push('  fi')
+        } else if (hook === null) {
+          L.push(`  if [ -x ${q(r.node)} ]; then export AUTODEV_SKIP_HOOKS=1; ${exec}; fi`)
+        } else {
+          L.push(`  if [ -x ${q(r.node)} ]; then ${exec}; fi`)
+        }
       } else {
         L.push(`  if [ -x ${q(r.node)} ] && node_ok ${q(r.node)}; then exec env NODE_NO_WARNINGS=1 ${q(r.node)} "$CLI" "$@"; fi`)
       }
@@ -318,6 +365,8 @@ export interface RefreshShimDeps {
   portable?: boolean
   env?: NodeJS.ProcessEnv
   home?: string
+  /** See {@link ShimSpec.hookNode}. Omitted keeps the previous shim text. */
+  hookNode?: string | null
 }
 
 /** Write ~/.autodev/bin/autodev for the bundled CLI. Returns the shim + the CLI it runs. */
@@ -340,7 +389,8 @@ export async function refreshCliShim(d: RefreshShimDeps): Promise<{ shim: string
     cliJs,
     runners: shimRunners({ systemNode, platform, execPath, appImage: d.appImage, portable: d.portable }),
     minVersion: pkg?.version,
-    win
+    win,
+    hookNode: d.hookNode
   }
   const file = cliShimPath(home, win)
   return { shim: installCliShim(spec, file), cliJs, text: cliShimText(spec) }

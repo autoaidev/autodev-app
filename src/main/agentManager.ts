@@ -27,12 +27,25 @@ import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
 import { loopLaunchEnv } from './loopLaunchEnv'
+import { NO_NODE_HOOK_NOTICE, agentShellEnv } from './hookRuntime'
+import { countUnsafeHooks, scheduleFreshHookScrub } from './hookDoctor'
 import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 import { attachedFolderReason, leaderStopPlan } from './leaderShare'
 import { claimTraceOutput, committedTraceFile, existingGrokTraceSiblings, finishGrokTraceFile, installTraceFile } from './grokTraceFile'
 
 // How long start() waits for an in-flight `autodev leader-stop` (its 8s grace + slack).
 const LEADER_REAP_WAIT_MS = 12_000
+
+/** Desktop notice. Looked up at call time so test stubs that only export `app` still load. */
+function showHookNotice(body: string): void {
+  try {
+    const electron = require('electron') as { Notification?: { isSupported?: () => boolean; new (opts: { title: string; body: string }): { show: () => void } } }
+    const N = electron?.Notification
+    if (!N) return
+    if (typeof N.isSupported === 'function' && !N.isSupported()) return
+    new N({ title: 'AutoDev hooks', body }).show()
+  } catch { /* headless, or a test stub with no Notification */ }
+}
 
 /** One shared /proc scan: loose cwd-matched candidates + strict discovery set. */
 type ProcScanResult = { at: number; extCandidates: ExtCandidate[]; loops: DiscoveredLoop[] }
@@ -225,7 +238,9 @@ async function remoteMcpTools(url: string, headers: Record<string, string>): Pro
 function stdioMcpTools(command: string, args: string[], env: Record<string, string>): Promise<McpToolsResult> {
   return new Promise<McpToolsResult>((resolve) => {
     let child: ChildProcess
-    const fullEnv = { ...process.env, ...env, PATH: augmentPath(process.env.PATH) }
+    // The server's own env may set ELECTRON_RUN_AS_NODE for one Electron-backed
+    // command. An inherited flag must not leak into every other server.
+    const fullEnv = { ...agentShellEnv(process.env), ...env, PATH: augmentPath(process.env.PATH) }
     try {
       child = spawn(command, args, { env: fullEnv, shell: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'] })
     } catch (e: any) {
@@ -1727,6 +1742,10 @@ export class AgentManager extends EventEmitter {
     if (!cliJs) return { error: 'autodev CLI not found. Set AUTODEV_CLI_JS or place autodev-cli beside the app.' }
     const { cmd, baseEnv, error: nodeError } = nodeRunner()
     if (nodeError || !cmd) return { error: nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.' }
+    // Count unsafe hook commands before the CLI runs. If this start is what
+    // writes them (there were none) and no real node exists, they are removed
+    // below instead of being left pointed at the app binary.
+    const unsafeHooksBefore = countUnsafeHooks(path, process.execPath)
     const args = [cliJs, 'start', path]
     // No runner given and the workspace has none of its own → the user's default
     // runner (Settings → Default runner & model), passed explicitly so the launch
@@ -1822,6 +1841,16 @@ export class AgentManager extends EventEmitter {
     })
     this._watch(path)
     this.emit('changed')
+    // No real node: the CLI may have just written hook commands that name this
+    // app. If this start is what created them, take them back out and say so.
+    // Commands that were already on disk are left for the startup report.
+    if (spawnEnv.AUTODEV_SKIP_HOOKS === '1') {
+      const workspace = path
+      scheduleFreshHookScrub(workspace, process.execPath, () => {
+        this.emit('log', { path: workspace, line: `\n[hooks] ${NO_NODE_HOOK_NOTICE}\n` })
+        showHookNotice(NO_NODE_HOOK_NOTICE)
+      }, unsafeHooksBefore)
+    }
     return { ok: true }
   }
 
@@ -2826,7 +2855,7 @@ export class AgentManager extends EventEmitter {
       const staged = join(scratch, basename(out) || 'trace.zip')
       const preexisting = existingGrokTraceSiblings(staged)
       const cleanup = (): void => { try { rmSync(scratch, { recursive: true, force: true }) } catch { /* best effort */ } }
-      execFile(bin, ['trace', '--local', '--json', '-o', staged, sid], { cwd: path, env: { ...process.env }, maxBuffer: 8 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      execFile(bin, ['trace', '--local', '--json', '-o', staged, sid], { cwd: path, env: agentShellEnv(process.env), maxBuffer: 8 * 1024 * 1024 }, (err, _stdout, stderr) => {
         if (err) { cleanup(); return resolve({ error: (stderr || (err as Error).message || 'grok trace failed').toString().trim() }) }
         const done = finishGrokTraceFile(staged, preexisting)
         if ('error' in done) { cleanup(); return resolve(done) }

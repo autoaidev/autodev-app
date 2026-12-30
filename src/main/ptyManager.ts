@@ -16,6 +16,7 @@ function loadPty(): typeof NodePty {
 }
 import { augmentPath } from './spawnEnv'
 import { buildPtyInvocation, friendlySpawnError } from './ptyShell'
+import { mergeSpawnEnv } from './hookRuntime'
 
 /**
  * Spawns interactive PTYs (one per pane) so the renderer can run a real terminal
@@ -159,17 +160,27 @@ export class PtyManager extends EventEmitter {
     // Cross-platform shell + argv (win32 cmd.exe vs unix bash) — see ptyShell.ts.
     // A direct launch is the Node binary itself, not a shell wrapping a quoted line.
     const { file, args } = direct ? { file: direct.file, args: direct.args } : buildPtyInvocation(opts.command, opts.keepShell)
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      ...providerTelemetryEnv(),
-      ...extraEnv,
-      TERM: 'xterm-256color',
-      PATH: augmentPath(process.env.PATH)
-    }
-    if (direct) {
-      for (const k of direct.unset ?? []) delete env[k]
-      Object.assign(env, direct.env)
-    }
+    // A CLI launch may pass a PATH that already names the hook node. Augment
+    // that, instead of replacing it with the app's own PATH.
+    const extraPath = extraEnv.PATH ?? extraEnv.Path
+    const restExtra: Record<string, string> = { ...extraEnv }
+    delete restExtra.PATH
+    delete restExtra.Path
+    // Drop an inherited ELECTRON_RUN_AS_NODE before anything else. A provider
+    // shell or a plain terminal must not turn the user's `code` command into
+    // Node. A direct CLI launch puts the flag back in `launch.env` only when
+    // that process is the app binary running as Node.
+    const merged = mergeSpawnEnv(
+      {
+        ...process.env,
+        ...providerTelemetryEnv(),
+        ...restExtra,
+        TERM: 'xterm-256color',
+        PATH: augmentPath(extraPath ?? process.env.PATH)
+      },
+      direct ? { env: direct.env, unset: direct.unset } : null
+    )
+    const env: Record<string, string | undefined> = { ...merged }
     const procEnv = env as NodeJS.ProcessEnv
     const cols = opts.cols || 80
     const rows = opts.rows || 24
