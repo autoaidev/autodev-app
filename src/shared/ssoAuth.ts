@@ -2,9 +2,11 @@
  * Single sign-on replies the desktop app understands.
  *
  * Discover: GET /api/auth/sso/discover?email=… →
- *   { success, data: { sso, enforced?, idp_name? } }
- *   `sso: false` means the server has the feature off. A failed or unreadable
- *   reply is not a "no" — callers keep the email-and-password form.
+ *   { success, data: { sso, enforced?, idp_name?, label? } }
+ *   `label` is the public button name (the server's default is
+ *   "your organization's single sign-on"). `sso: false` means the server has
+ *   the feature off. A failed or unreadable reply is not a "no" — callers keep
+ *   the email-and-password form.
  *
  * Password login: 403 `error_code: sso_required` means that account cannot use
  * a password. The same Continue-with-SSO button as an enforced discover.
@@ -21,13 +23,21 @@ export const TOKEN_EXPIRED = 'token_expired'
 /** Shown when a saved sign-in has to be renewed in the browser. */
 export const SSO_BROWSER_SIGN_IN = 'Session expired — sign in again in your browser.'
 
+/**
+ * The sign-in screen after that renewal. The thrown error stays
+ * SSO_BROWSER_SIGN_IN (callers match it); this is the sentence the person sees.
+ */
+export const SSO_ORG_SIGN_IN = 'Your organization requires you to sign in again in the browser.'
+
 export interface SsoDiscovery {
   /** The server said this email's organization uses single sign-on. */
   sso: boolean
   /** Password sign-in is not offered for this email. */
   enforced: boolean
-  /** Provider label for "Continue with …". Null → the button says SSO. */
+  /** Provider name. Used on the button only when `label` is absent. */
   idpName: string | null
+  /** Public button label from the server. Preferred over `idpName` when set. */
+  label: string | null
   /**
    * The discover call failed, timed out, or returned a shape we don't trust.
    * The form then shows email and password, the same as before discover existed.
@@ -39,6 +49,7 @@ export const SSO_DISCOVERY_FAILED: SsoDiscovery = {
   sso: false,
   enforced: false,
   idpName: null,
+  label: null,
   failed: true
 }
 
@@ -52,6 +63,29 @@ export function cleanIdpName(raw: unknown): string | null {
 
 export function idpButtonName(raw: unknown): string {
   return cleanIdpName(raw) ?? 'SSO'
+}
+
+/** A public label is allowed to be longer than a provider name. */
+const PUBLIC_LABEL_MAX = 80
+
+export function cleanPublicLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const s = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!s || s.length > PUBLIC_LABEL_MAX || /[<>]/.test(s)) return null
+  return s
+}
+
+/** Continue-button name: the server's label, else the provider, else SSO. */
+export function ssoContinueName(label: unknown, idpName: unknown): string {
+  return cleanPublicLabel(label) ?? cleanIdpName(idpName) ?? 'SSO'
+}
+
+/**
+ * Sign-in screen copy. A browser renewal (the thrown SSO_BROWSER_SIGN_IN text)
+ * uses the organization sentence; every other expiry keeps the generic line.
+ */
+export function signInWallMessage(reason: string, generic: string): string {
+  return reason.includes(SSO_BROWSER_SIGN_IN) ? SSO_ORG_SIGN_IN : generic
 }
 
 export function errorCodeOf(body: unknown): string | null {
@@ -76,13 +110,14 @@ export function parseSsoDiscoverBody(body: unknown): SsoDiscovery {
   if (!body || typeof body !== 'object') return SSO_DISCOVERY_FAILED
   const rec = body as { success?: unknown; data?: unknown }
   if (rec.success !== true || !rec.data || typeof rec.data !== 'object') return SSO_DISCOVERY_FAILED
-  const data = rec.data as { sso?: unknown; enforced?: unknown; idp_name?: unknown }
+  const data = rec.data as { sso?: unknown; enforced?: unknown; idp_name?: unknown; label?: unknown }
   if (typeof data.sso !== 'boolean') return SSO_DISCOVERY_FAILED
-  if (!data.sso) return { sso: false, enforced: false, idpName: null, failed: false }
+  if (!data.sso) return { sso: false, enforced: false, idpName: null, label: null, failed: false }
   return {
     sso: true,
     enforced: data.enforced === true,
     idpName: cleanIdpName(data.idp_name),
+    label: cleanPublicLabel(data.label),
     failed: false
   }
 }
@@ -93,8 +128,14 @@ export function asSsoDiscovery(value: unknown): SsoDiscovery {
   const v = value as Partial<SsoDiscovery> & { success?: unknown; data?: unknown }
   if (v.success !== undefined || v.data !== undefined) return parseSsoDiscoverBody(value)
   if (typeof v.sso !== 'boolean' || typeof v.failed !== 'boolean') return SSO_DISCOVERY_FAILED
-  if (v.failed || !v.sso) return { sso: false, enforced: false, idpName: null, failed: v.failed === true }
-  return { sso: true, enforced: v.enforced === true, idpName: cleanIdpName(v.idpName), failed: false }
+  if (v.failed || !v.sso) return { sso: false, enforced: false, idpName: null, label: null, failed: v.failed === true }
+  return {
+    sso: true,
+    enforced: v.enforced === true,
+    idpName: cleanIdpName(v.idpName),
+    label: cleanPublicLabel(v.label),
+    failed: false
+  }
 }
 
 export interface PasswordLoginFailure {

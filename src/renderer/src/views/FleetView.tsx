@@ -24,6 +24,7 @@ import '@renderer/components/fleet/fleet.css'
 import { MAIN_NAV, SETTINGS_NAV, type NavId } from '@renderer/nav'
 import { useAppActions } from '@renderer/services/appActions'
 import { useAdvancedMode } from '@renderer/services/advancedMode'
+import { useSkin } from '@renderer/services/skin'
 
 /**
  * 2b · Fleet — a single triage table that answers "what needs me" across the
@@ -69,6 +70,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
   // Advanced gates the Throughput/Providers tiles, the MODEL + ELAPSED columns and
   // the expert bulk verbs. Basic Fleet = triage table + Needs-you + Start/Stop-all.
   const { advanced } = useAdvancedMode()
+  const modern = useSkin().skin === 'modern'
   // Typed app-actions bus: the global toast (bulk-action outcomes surface here so
   // feedback isn't swallowed), the stop-all fan-out, and top-nav routing. Named
   // `appActions` to avoid colliding with the agentStore `actions` used for the
@@ -434,7 +436,7 @@ export function FleetView({ visible = true }: { visible?: boolean } = {}): React
           <div style={{ display: agents.length === 0 ? 'none' : 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8, marginBottom: 8 }}>
             {/* NeedsYou is the triage tile — always shown. Throughput + Providers are
                 Advanced-only analytics. */}
-            <NeedsYouTile agents={needsYou} actionFor={attentionAction} />
+            <NeedsYouTile agents={needsYou} actionFor={attentionAction} onThisComputer={modern} />
             {advanced && <ThroughputTile bars={bars} closed={closedToday} />}
             {advanced && <ProvidersTile agents={agents} />}
           </div>

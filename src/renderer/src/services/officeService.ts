@@ -89,7 +89,7 @@ import { leaderFirst, isLeaderRow } from '../lib/leader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../../../shared/leaderGuard'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 import { mergeRoom, reconcileEchoes, roomEntries, type RoomRow } from '../components/office/roomMerge'
-import { asSsoDiscovery, SSO_REQUIRED, type SsoDiscovery } from '../../../shared/ssoAuth'
+import { asSsoDiscovery, signInWallMessage, SSO_REQUIRED, type SsoDiscovery } from '../../../shared/ssoAuth'
 
 /* ------------------------------------------------------------------ config -- */
 
@@ -483,7 +483,7 @@ async function fetchList(fresh = false): Promise<void> {
  * fails while live terms exist, surface a soft notice and STAY connected; only
  * with no live terms do we drop to the login form.
  */
-async function handleAuthError(): Promise<void> {
+async function handleAuthError(reason = ''): Promise<void> {
   let recovered = false
   try {
     recovered = !!(await api().officeAutoConnect())
@@ -502,7 +502,7 @@ async function handleAuthError(): Promise<void> {
     emit({ listError: SOFT_RECONNECT })
     return
   }
-  emit({ connected: false, loaded: false, authError: EXPIRED, sessionEnded: true })
+  emit({ connected: false, loaded: false, authError: signInWallMessage(reason, EXPIRED), sessionEnded: true })
 }
 
 /** Background poll (guarded, silent). */
@@ -513,7 +513,7 @@ async function poll(): Promise<void> {
     await fetchList()
   } catch (e) {
     const msg = (e as Error)?.message || ''
-    if (isAuthError(msg)) await handleAuthError()
+    if (isAuthError(msg)) await handleAuthError(msg)
     // non-auth transient: keep the last good snapshot (parity with OfficeView poll)
   } finally {
     listInFlight = false
@@ -528,7 +528,7 @@ async function loadAgents(fresh = false): Promise<void> {
     await fetchList(fresh)
   } catch (e) {
     const msg = (e as Error)?.message || 'Failed to load agents'
-    if (isAuthError(msg)) await handleAuthError()
+    if (isAuthError(msg)) await handleAuthError(msg)
     else emit({ listError: msg })
   } finally {
     emit({ loading: false })
@@ -686,10 +686,10 @@ export function setVisible(v: boolean): void {
 export async function discoverSso(base: string, email: string): Promise<SsoDiscovery> {
   try {
     const discover = api().officeSsoDiscover
-    if (!discover) return { sso: false, enforced: false, idpName: null, failed: true }
+    if (!discover) return { sso: false, enforced: false, idpName: null, label: null, failed: true }
     return asSsoDiscovery(await discover(base, email))
   } catch {
-    return { sso: false, enforced: false, idpName: null, failed: true }
+    return { sso: false, enforced: false, idpName: null, label: null, failed: true }
   }
 }
 
@@ -1169,7 +1169,7 @@ async function pollEntry(e: MsgEntry, initial: boolean): Promise<void> {
   try {
     const r = await api().officeMessages(e.slug, e.ref)
     if ('error' in r) {
-      if (isAuthError(r.error)) void handleAuthError()
+      if (isAuthError(r.error)) void handleAuthError(r.error)
       if (!e.loadedOnce) emitEntry(e, { error: r.error, loading: false })
       // otherwise keep the last-known transcript silently
     } else {
@@ -1378,7 +1378,7 @@ async function tickRoom(r: RoomStore): Promise<void> {
     const res = await api().officeRoomFeed(r.slug, r.after, r.token)
     if ('error' in res) {
       r.token = null
-      if (isAuthError(res.error)) void handleAuthError()
+      if (isAuthError(res.error)) void handleAuthError(res.error)
       publishRoom(r, r.rows, true)
     } else {
       r.after = res.after

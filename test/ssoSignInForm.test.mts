@@ -276,6 +276,33 @@ test('enforced SSO hides the password and Continue with the provider opens the b
   assert.equal(calls.submit.length, 0)
 })
 
+test('discover label with no provider name is the Continue button', async () => {
+  installApi(async () => ({ success: true, data: { sso: true, enforced: true, label: "your organization's single sign-on" } }))
+  const host = await renderForm()
+  await openEmail(host)
+  await click(byText(host, 'Continue'), 'Continue')
+  assert.ok(byText(host, "Continue with your organization's single sign-on"))
+  assert.equal(passwordField(host), null)
+})
+
+test('discover with neither label nor provider name says Continue with SSO', async () => {
+  installApi(async () => ({ success: true, data: { sso: true, enforced: true } }))
+  const host = await renderForm()
+  await openEmail(host)
+  await click(byText(host, 'Continue'), 'Continue')
+  assert.ok(byText(host, 'Continue with SSO'))
+  assert.equal(passwordField(host), null)
+})
+
+test('a public label wins over the provider name on the Continue button', async () => {
+  installApi(async () => ({ success: true, data: { sso: true, enforced: true, idp_name: 'Okta', label: 'Company SSO' } }))
+  const host = await renderForm()
+  await openEmail(host)
+  await click(byText(host, 'Continue'), 'Continue')
+  assert.ok(byText(host, 'Continue with Company SSO'))
+  assert.equal(byText(host, 'Continue with Okta'), undefined)
+})
+
 test('a missing or unsafe provider name is just SSO', async () => {
   installApi(async () => ({ success: true, data: { sso: true, enforced: true, idp_name: '<img>' } }))
   const host = await renderForm()
@@ -338,7 +365,7 @@ test('discoverSso and connect map failure, sso:false, and sso_required', async (
   assert.equal((await discoverSso('https://office.example', 'ada@example.com')).failed, true)
   installApi(async () => ({ success: true, data: { sso: false } }))
   const off = await discoverSso('https://office.example', 'ada@example.com')
-  assert.deepEqual(off, { sso: false, enforced: false, idpName: null, failed: false })
+  assert.deepEqual(off, { sso: false, enforced: false, idpName: null, label: null, failed: false })
   installApi(async () => ({ success: true, data: { sso: true, enforced: true, idp_name: 'Okta' } }))
   const on = await discoverSso('https://office.example', 'ada@example.com')
   assert.equal(on.sso, true)

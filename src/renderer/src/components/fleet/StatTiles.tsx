@@ -2,7 +2,7 @@ import React from 'react'
 import { StatusDot } from '@renderer/ui'
 import { providerAccent } from '@renderer/services/identity'
 import { agentHeadline } from '@renderer/services/model'
-import { AgentState, dotStatus, needsYouReason, providerFamily } from './fleet-helpers'
+import { AgentState, dotStatus, needsYouCardTitle, needsYouReason, providerFamily } from './fleet-helpers'
 
 /** Uppercase section label shared by all three tiles. */
 function SectionLabel({
@@ -65,9 +65,15 @@ export interface AttentionAction {
 export interface NeedsYouTileProps {
   agents: AgentState[]
   actionFor: (a: AgentState) => AttentionAction
+  /**
+   * Modern: this card lists agents on this computer, while the status bar counts
+   * every office. Say so in the title. Classic leaves this off.
+   */
+  onThisComputer?: boolean
 }
 
-export function NeedsYouTile({ agents, actionFor }: NeedsYouTileProps): React.JSX.Element {
+export function NeedsYouTile({ agents, actionFor, onThisComputer = false }: NeedsYouTileProps): React.JSX.Element {
+  const title = needsYouCardTitle(agents.length, onThisComputer)
   // Empty state: collapse to a slim, non-growing reassurance strip so THROUGHPUT
   // and PROVIDERS split the freed width evenly instead of leaving half the band
   // reserved for "nothing needs you".
@@ -94,7 +100,7 @@ export function NeedsYouTile({ agents, actionFor }: NeedsYouTileProps): React.JS
             whiteSpace: 'nowrap'
           }}
         >
-          Nothing needs you right now
+          {title}
         </span>
       </div>
     )
@@ -115,7 +121,7 @@ export function NeedsYouTile({ agents, actionFor }: NeedsYouTileProps): React.JS
       }}
     >
       <SectionLabel tone="amber">
-        Needs you · {agents.length}
+        {title}
       </SectionLabel>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {agents.slice(0, 4).map((a) => {

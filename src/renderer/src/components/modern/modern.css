@@ -243,6 +243,16 @@
   white-space: nowrap;
 }
 .md-office__live.is-live { color: var(--tx-3); }
+/* A 248px sidebar (portrait, and a narrow window with the sidebar open) gives
+   the name the row. The live count comes back on hover, keyboard focus, and the
+   selected office. The button's accessible name still includes the count.
+   A transient note (Starting…) stays in the row. */
+@media (max-width: 1279px) {
+  .md-side:not(.is-rail) .md-office__live:not(.is-note) { display: none; }
+  .md-side:not(.is-rail) .md-office__head:hover .md-office__live:not(.is-note),
+  .md-side:not(.is-rail) .md-office__head:focus-within .md-office__live:not(.is-note),
+  .md-side:not(.is-rail) .md-office.is-current .md-office__live:not(.is-note) { display: block; }
+}
 /* Always there (no hover-only controls), quiet until the row is pointed at. */
 .md-office__menu { opacity: .6; margin-right: 4px; }
 .md-office__head:hover .md-office__menu,
@@ -609,5 +619,10 @@
 .md-chead__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); flex: none; }
 .md-chead__dot.is-live { background: var(--st-running); }
 
-/* ── office header (Modern): name · count · view switch · actions ─────────── */
+/* ── office header (Modern): one line. The title ellipsizes; secondary actions
+   move into the ··· menu when the content is narrow (see officeHeader.ts). ── */
+.md-ohead { min-width: 0; flex-wrap: nowrap; }
+.md-ohead__id { min-width: 0; }
+.md-ohead__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.md-ohead__actions { flex: none; flex-wrap: nowrap; }
 .md-ohead__count { font-family: var(--font-sans) !important; font-size: 13px !important; color: var(--tx-dim) !important; }

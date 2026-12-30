@@ -97,3 +97,5 @@ export function needsYouReason(a: Pick<AgentState, 'activity' | 'error' | 'authP
   if (a.activity === 'needs-auth') return `sign in to ${providerAuthFor(a.authProvider || a.provider || 'claude').label}`
   return a.error || ACTIVITY_WORDS[a.activity]
 }
+
+export { needsYouCardTitle } from './needsYouCopy'
