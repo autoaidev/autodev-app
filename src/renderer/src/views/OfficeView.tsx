@@ -6,6 +6,8 @@ import { isWindowActive, subscribeWindowActive } from '@renderer/services/window
 import { useSidebar, onNewOfficeRequest } from '@renderer/services/sidebarSlot'
 import { OfficeNavigator, rowKey, type NavRowView, type NavState } from '../components/modern/OfficeNavigator'
 import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel'
+import { collapseOfficeHeader, tightOfficeHeader } from '../components/modern/officeHeader'
+import { useWindowWidth } from '../components/modern/useWindowWidth'
 import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
 import TerminalTabs, { OpenTerm } from '../TerminalTabs'
@@ -250,6 +252,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   modernRef.current = modern
   const navRowsRef = useRef<Map<string, NavRowView>>(new Map())
   const sidebar = useSidebar()
+  const windowWidth = useWindowWidth()
   const [officeDetailsOpen, setOfficeDetailsOpen] = useState(false)
   // Modern keeps its own Events choice: the panel is optional there and starts closed.
   const [modernEvents, setModernEvents] = useState<boolean>(() => {
@@ -953,6 +956,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     }
     return m
   }, [officeSections])
+
+  // Narrow Modern windows keep the office header on one line: the title ellipsizes and
+  // Stop all, events, and the other-account note move into the ··· menu. The note is
+  // long, so an office run under another account collapses at a wider window.
+  const collapseHeader = modern && collapseOfficeHeader(windowWidth, sidebar.rail, !!selectedGroup && otherAccountOf.has(selectedGroup.slug))
+  // Too narrow for the "2/3 live" count too (820 with the sidebar open): the title keeps the room.
+  const tightHeader = modern && tightOfficeHeader(windowWidth, sidebar.rail)
 
   // An auth error hit by an explicit action (operate/spawn/stop). Route it through the
   // service's list refresh so the SAME keep-alive-aware guard applies: an immediate
@@ -2219,17 +2229,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
           )
         ) : (
           <>
-            {/* header — WRAPS on a narrow window: the action cluster (right) drops to
-                its own right-aligned line instead of squeezing the office name to
-                "E2…" and stacking "2 charact · 0 connected" over three lines. */}
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--gap-head)', rowGap: 6, padding: 'var(--pad-head-y) var(--pad-x)', borderBottom: '1px solid var(--bd-2)' }}>
+            {/* Classic wraps onto a second line so the name is not crushed.
+                Modern stays on one line: the title ellipsizes, and when the content
+                is narrow the secondary actions move into the ··· menu. */}
+            <div className={modern ? 'md-ohead' : undefined} style={{ display: 'flex', alignItems: 'center', flexWrap: modern ? 'nowrap' : 'wrap', gap: 'var(--gap-head)', rowGap: 6, padding: 'var(--pad-head-y) var(--pad-x)', borderBottom: '1px solid var(--bd-2)', minWidth: modern ? 0 : undefined }}>
               {/* Name and counts on ONE line (the counts used to be a second line that
                   made the whole header taller); the name truncates first. */}
-              <div style={{ minWidth: 120, maxWidth: '100%', flex: '0 1 auto', display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                <div title={selectedGroup.name} style={{ minWidth: 0, fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              <div className={modern ? 'md-ohead__id' : undefined} style={{ minWidth: modern ? 0 : 120, maxWidth: '100%', flex: '0 1 auto', display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                <div className={modern ? 'md-ohead__title' : undefined} title={selectedGroup.name} style={{ minWidth: modern ? 56 : 0, flex: '0 1 auto', fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {selectedGroup.name}
                 </div>
-                <div className={modern ? 'md-ohead__count' : undefined} title={`${total} character${total === 1 ? '' : 's'} · ${online} connected`} style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>
+                <div className={modern ? 'md-ohead__count' : undefined} hidden={tightHeader || undefined} title={`${total} character${total === 1 ? '' : 's'} · ${online} connected`} style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>
                   {modern ? liveLabel(online, total) : `${online}/${total} connected`}
                 </div>
               </div>
@@ -2310,7 +2320,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   ))}
                 </div>
               )}
-              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 'var(--gap-head)', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <div className={modern ? 'md-ohead__actions' : undefined} style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 'var(--gap-head)', flexWrap: modern ? 'nowrap' : 'wrap', justifyContent: 'flex-end', flex: modern ? 'none' : undefined }}>
               {steerToast && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--fs-desc)', color: steerToast === 'delivered' ? 'var(--st-running)' : steerToast === 'queued as a task' ? 'var(--tx-3)' : 'var(--st-error)', whiteSpace: 'nowrap' }}>
                   {steerToast === 'delivered' && <Icon name="bolt" size={11} />}{steerToast}
@@ -2321,12 +2331,12 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   offline (labelled with the remaining count when partial). So: none
                   online → just "Connect all"; some online → BOTH; all online → just
                   "Stop all". */}
-              {otherAccountOf.has(selectedGroup.slug) && (
+              {!collapseHeader && otherAccountOf.has(selectedGroup.slug) && (
                 <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-3)' }} title="Start or stop it from that account. Starting it here would make a second copy.">
                   {otherAccountOf.get(selectedGroup.slug)}'s office · runs under that account on this computer
                 </span>
               )}
-              {otherAccountOf.has(selectedGroup.slug) && online === 0 && startable > 0 && (
+              {!collapseHeader && otherAccountOf.has(selectedGroup.slug) && online === 0 && startable > 0 && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -2337,7 +2347,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   {spawningOffice === selectedGroup.slug ? 'Starting…' : 'Run it here anyway'}
                 </Button>
               )}
-              {running && !watchOnlyHere && !otherAccountOf.has(selectedGroup.slug) && (
+              {!collapseHeader && running && !watchOnlyHere && !otherAccountOf.has(selectedGroup.slug) && (
                 <Button variant="secondary" size="sm" danger disabled={stoppingOffice === selectedGroup.slug} onClick={() => stopOffice(selectedGroup)}>
                   {stoppingOffice === selectedGroup.slug ? 'Stopping…' : 'Stop all'}
                 </Button>
@@ -2350,7 +2360,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               {/* Icon-only so the header row stays on one line even with many buttons.
                   The eye/eye-off glyph flips with state; title + aria-label carry the
                   full "Hide/Show events" meaning for hover + screen readers. */}
-              {officeTab === 'team' && (
+              {!collapseHeader && officeTab === 'team' && (
                 <IconButton
                   label={eventsOn ? 'Hide events' : 'Show events'}
                   icon={modern ? 'bolt' : eventsOn ? 'eye' : 'eye-off'}
@@ -2374,14 +2384,50 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   size={28}
                   iconSize={14}
                   minWidth={220}
-                  items={() => [
+                  items={() => {
+                    const folded: ContextMenuEntry[] = []
+                    if (collapseHeader) {
+                      const account = otherAccountOf.get(selectedGroup.slug)
+                      if (account) {
+                        folded.push({
+                          label: `${account}'s office · runs under that account on this computer`,
+                          disabled: true
+                        })
+                      }
+                      if (account && online === 0 && startable > 0) {
+                        folded.push({
+                          label: spawningOffice === selectedGroup.slug ? 'Starting…' : 'Run it here anyway',
+                          disabled: spawningOffice === selectedGroup.slug,
+                          onClick: () => spawnOffice(selectedGroup, { anyway: true })
+                        })
+                      }
+                      if (running && !watchOnlyHere && !account) {
+                        folded.push({
+                          label: stoppingOffice === selectedGroup.slug ? 'Stopping…' : 'Stop all',
+                          danger: true,
+                          disabled: stoppingOffice === selectedGroup.slug,
+                          onClick: () => stopOffice(selectedGroup)
+                        })
+                      }
+                      if (officeTab === 'team') {
+                        folded.push({
+                          label: eventsOn ? 'Hide events' : 'Show events',
+                          icon: 'bolt',
+                          onClick: toggleEvents
+                        })
+                      }
+                      if (folded.length) folded.push({ separator: true })
+                    }
+                    return [
+                    ...folded,
                     { label: officeDetailsOpen ? 'Hide office details' : 'Office details (folder, size, leader)', icon: 'gear', onClick: () => setOfficeDetailsOpen((v) => !v) },
                     { label: 'Open map in browser', icon: 'external', onClick: () => openBrowser() },
                     { label: 'Add character…', icon: 'plus', onClick: () => setShowAddChar(true) },
                     ...(advanced
                       ? ([{ separator: true }, { label: removingOffice === selectedGroup.slug ? 'Removing…' : 'Remove office…', icon: 'trash', danger: true, disabled: removingOffice === selectedGroup.slug, onClick: () => void removeOffice(selectedGroup) }] as ContextMenuEntry[])
                       : [])
-                  ]}
+                    ]
+                  }}
                 />
               )}
               {/* Destructive local cleanup — stops every character AND deletes their

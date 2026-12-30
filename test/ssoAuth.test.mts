@@ -15,11 +15,16 @@ import {
   asSsoDiscovery,
   classifyAuthReply,
   cleanIdpName,
+  cleanPublicLabel,
   idpButtonName,
   parseSsoDiscoverBody,
   passwordLoginFailure,
+  renewalOf,
+  signInWallMessage,
   SSO_BROWSER_SIGN_IN,
   SSO_DISCOVERY_FAILED,
+  SSO_ORG_SIGN_IN,
+  ssoContinueName,
   SSO_REAUTH,
   SSO_REQUIRED,
   TOKEN_EXPIRED
@@ -30,12 +35,12 @@ import { buildAppSessionLogin, appSessionLogin } from '../src/main/remoteRunArgs
 const OKTA = { success: true, data: { sso: true, enforced: true, idp_name: 'Okta' } }
 
 test('discover body: sso on, sso off, and shapes we do not trust', () => {
-  assert.deepEqual(parseSsoDiscoverBody(OKTA), { sso: true, enforced: true, idpName: 'Okta', failed: false })
+  assert.deepEqual(parseSsoDiscoverBody(OKTA), { sso: true, enforced: true, idpName: 'Okta', label: null, failed: false })
   assert.deepEqual(parseSsoDiscoverBody({ success: true, data: { sso: true, idp_name: 'Azure AD' } }), {
-    sso: true, enforced: false, idpName: 'Azure AD', failed: false
+    sso: true, enforced: false, idpName: 'Azure AD', label: null, failed: false
   })
   assert.deepEqual(parseSsoDiscoverBody({ success: true, data: { sso: false, enforced: true, idp_name: 'Okta' } }), {
-    sso: false, enforced: false, idpName: null, failed: false
+    sso: false, enforced: false, idpName: null, label: null, failed: false
   })
   for (const body of [null, 'nope', [], { success: false, data: { sso: true } }, { success: true }, { success: true, data: {} }, { success: true, data: { sso: 'yes' } }]) {
     assert.deepEqual(parseSsoDiscoverBody(body), SSO_DISCOVERY_FAILED, JSON.stringify(body))
@@ -50,10 +55,10 @@ test('discover body: sso on, sso off, and shapes we do not trust', () => {
 test('asSsoDiscovery accepts a raw body or a normalized result, and rejects neither', () => {
   assert.deepEqual(asSsoDiscovery(OKTA).idpName, 'Okta')
   assert.deepEqual(asSsoDiscovery({ sso: true, enforced: false, idpName: 'Okta', failed: false }), {
-    sso: true, enforced: false, idpName: 'Okta', failed: false
+    sso: true, enforced: false, idpName: 'Okta', label: null, failed: false
   })
   assert.deepEqual(asSsoDiscovery({ sso: false, enforced: true, idpName: 'Okta', failed: false }), {
-    sso: false, enforced: false, idpName: null, failed: false
+    sso: false, enforced: false, idpName: null, label: null, failed: false
   })
   assert.equal(asSsoDiscovery({ sso: false, failed: true }).failed, true)
   assert.deepEqual(asSsoDiscovery({ sso: true }), SSO_DISCOVERY_FAILED)
@@ -105,6 +110,44 @@ test('classifyAuthReply: each renewal code, and transient replies', () => {
   assert.equal(classifyAuthReply(503, { error_code: TOKEN_EXPIRED }, true), 'transient')
   assert.equal(classifyAuthReply(429, { error_code: SSO_REAUTH }, true), 'other')
   assert.equal(classifyAuthReply(403, { error_code: TOKEN_EXPIRED }, true), 'other')
+})
+
+test('discover label is the public button name and does not widen the provider cap', () => {
+  const label = "your organization's single sign-on"
+  const parsed = parseSsoDiscoverBody({ success: true, data: { sso: true, enforced: true, label } })
+  assert.deepEqual(parsed, { sso: true, enforced: true, idpName: null, label, failed: false })
+  assert.equal(ssoContinueName(parsed.label, parsed.idpName), label)
+  assert.equal(ssoContinueName(null, 'Okta'), 'Okta')
+  assert.equal(ssoContinueName(label, 'Okta'), label, 'the public label wins when both are present')
+  assert.equal(ssoContinueName(null, null), 'SSO')
+  assert.equal(ssoContinueName('<b>', 'Okta'), 'Okta')
+  const long = 'L'.repeat(41)
+  assert.equal(cleanPublicLabel(long), long, 'a public label may be longer than a provider name')
+  assert.equal(cleanIdpName(long), null)
+  // Pixel Office accepts 100 characters (mb_strlen): count code points.
+  assert.equal(cleanPublicLabel('P'.repeat(100)), 'P'.repeat(100))
+  assert.equal(cleanPublicLabel('é'.normalize('NFD').repeat(50)), 'é'.normalize('NFD').repeat(50))
+  assert.equal(cleanPublicLabel('🔐'.repeat(100)), '🔐'.repeat(100), 'astral characters count once')
+  assert.equal(cleanPublicLabel('P'.repeat(101)), null)
+  assert.equal(cleanPublicLabel('bad\nlabel'), 'badlabel')
+  assert.equal(parseSsoDiscoverBody({ success: true, data: { sso: true, idp_name: 'x'.repeat(41), label: long } }).label, long)
+})
+
+test('only an sso_reauth renewal uses the organization sentence on the sign-in screen', () => {
+  const generic = 'Your office session expired — please sign in again.'
+  assert.equal(SSO_ORG_SIGN_IN, 'Your organization requires you to sign in again in the browser.')
+  assert.equal(renewalOf({ error_code: SSO_REAUTH }), 'sso')
+  assert.equal(renewalOf({ error_code: TOKEN_EXPIRED }), 'token')
+  assert.equal(renewalOf({ error: 'Unauthenticated.' }), null)
+  assert.equal(signInWallMessage('sso', generic), SSO_ORG_SIGN_IN)
+  assert.equal(signInWallMessage('token', generic), generic, 'a personal token expiry is not an organization rule')
+  assert.equal(signInWallMessage(undefined, generic), generic)
+  const svc = readFileSync(new URL('../src/renderer/src/services/officeService.ts', import.meta.url), 'utf8')
+  // The reason comes from main's status, not from whichever error string lands last.
+  assert.match(svc, /renewal = \(await api\(\)\.officeStatus\(\)\)\?\.renewal/)
+  assert.match(svc, /signInWallMessage\(renewal, EXPIRED\)/)
+  assert.match(svc, /again\?\.renewal === 'sso'/)
+  assert.equal(SSO_BROWSER_SIGN_IN, 'Session expired — sign in again in your browser.')
 })
 
 test('discover address is trimmed and rejected when it is not an email', () => {
@@ -197,7 +240,7 @@ test('discover over HTTP reads sso:false as the feature being off', async () => 
   const base = await listen(server)
   try {
     const d = await fetchSsoDiscovery(base, 'ada@example.com')
-    assert.deepEqual(d, { sso: false, enforced: false, idpName: null, failed: false })
+    assert.deepEqual(d, { sso: false, enforced: false, idpName: null, label: null, failed: false })
     assert.deepEqual(seen, ['GET /api/auth/sso/discover?ada@example.com'])
   } finally {
     await closeServer(server)
@@ -508,6 +551,36 @@ describe('saved sign-in and SSO error codes', { concurrency: false }, () => {
     assert.equal(existsSync(c._cfg), true)
     assert.equal(jar.has('remember_web_xxx'), true)
     assert.equal(o.hits.some((h) => h.path === '/api/auth/me'), false)
+  })
+
+  test('status says why the saved sign-in was refused, only while signed out', async () => {
+    for (const [code, want] of [['sso_reauth', 'sso'], ['token_expired', 'token']] as const) {
+      const o = await office((_req, res, path) => {
+        if (path === '/api/account/cloud-agents') return send(res, 401, { error_code: code })
+        send(res, 404, {})
+      })
+      servers.push(o)
+      const c = client(o.base, 'pat_abcdefghijklmnop')
+      writeFileSync(c._cfg, JSON.stringify({ pat: 'pat_abcdefghijklmnop' }), { mode: 0o600 })
+      await c.cloudAgents()
+      assert.equal(c.status().renewal, want, code)
+      c.logout()
+      assert.equal(c.status().renewal, undefined, 'sign-out forgets it')
+    }
+  })
+
+  test('a launch-time 401 sso_reauth on /me is reported by status', async () => {
+    const o = await office((_req, res, path) => {
+      if (path === '/api/auth/me') return send(res, 401, { error_code: 'sso_reauth' })
+      send(res, 404, {})
+    })
+    servers.push(o)
+    const c = client(o.base, '')
+    c._pat = ''
+    c._authed = false
+    writeFileSync(c._cfg, JSON.stringify({ baseUrl: o.base, email: 'a@b.test', cookies: [['remember_web_xxx', 'tok']] }), { mode: 0o600 })
+    assert.equal(await c.autoConnect(), false)
+    assert.equal(c.status().renewal, 'sso')
   })
 
   test('a 401 sso_reauth on the retry after /me still clears the saved token', async () => {

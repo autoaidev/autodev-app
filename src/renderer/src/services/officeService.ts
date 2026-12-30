@@ -89,7 +89,7 @@ import { leaderFirst, isLeaderRow } from '../lib/leader'
 import { LeaderGuard, leaderIdOf, pinLeaderRows } from '../../../shared/leaderGuard'
 import { isWindowActive, subscribeWindowActive } from './windowFocus'
 import { mergeRoom, reconcileEchoes, roomEntries, type RoomRow } from '../components/office/roomMerge'
-import { asSsoDiscovery, SSO_REQUIRED, type SsoDiscovery } from '../../../shared/ssoAuth'
+import { asSsoDiscovery, signInWallMessage, SSO_REQUIRED, type SsoDiscovery } from '../../../shared/ssoAuth'
 
 /* ------------------------------------------------------------------ config -- */
 
@@ -104,7 +104,7 @@ const PARTIAL_KEEP = 'Some offices didn’t load — keeping your running sessio
 /** Minimal shape of the preload bridge this store touches. */
 type Api = {
   getSettings: () => Promise<{ officeBaseUrl?: string }>
-  officeStatus: () => Promise<{ connected: boolean; base?: string; email?: string; notice?: string }>
+  officeStatus: () => Promise<{ connected: boolean; base?: string; email?: string; notice?: string; renewal?: string }>
   officeAutoConnect: () => Promise<boolean>
   officeLogin: (base: string, email: string, password: string) => Promise<{ ok?: boolean; error?: string; errorCode?: string; idpName?: string | null }>
   /** Email → does this organization use single sign-on? Failure is `failed: true`, not an exception. */
@@ -502,7 +502,15 @@ async function handleAuthError(): Promise<void> {
     emit({ listError: SOFT_RECONNECT })
     return
   }
-  emit({ connected: false, loaded: false, authError: EXPIRED, sessionEnded: true })
+  // Main remembers why the saved sign-in was refused. Every call after the first
+  // 401 fails with "Not connected", so the error text cannot carry the reason.
+  let renewal: unknown = null
+  try {
+    renewal = (await api().officeStatus())?.renewal
+  } catch {
+    /* generic line */
+  }
+  emit({ connected: false, loaded: false, authError: signInWallMessage(renewal, EXPIRED), sessionEnded: true })
 }
 
 /** Background poll (guarded, silent). */
@@ -596,6 +604,15 @@ async function ensureResolved(): Promise<void> {
         const again = await api().officeStatus()
         if (typeof again?.notice === 'string' && again.notice) notice = again.notice
       } catch { /* the first read stands */ }
+    } else {
+      // A saved sign-in refused at launch with sso_reauth: open on the reason.
+      try {
+        const again = await api().officeStatus()
+        if (again?.renewal === 'sso') {
+          patch.authError = signInWallMessage(again.renewal, EXPIRED)
+          patch.sessionEnded = true
+        }
+      } catch { /* the plain sign-in form */ }
     }
     patch.sessionNotice = notice
     patch.connected = ok
@@ -686,10 +703,10 @@ export function setVisible(v: boolean): void {
 export async function discoverSso(base: string, email: string): Promise<SsoDiscovery> {
   try {
     const discover = api().officeSsoDiscover
-    if (!discover) return { sso: false, enforced: false, idpName: null, failed: true }
+    if (!discover) return { sso: false, enforced: false, idpName: null, label: null, failed: true }
     return asSsoDiscovery(await discover(base, email))
   } catch {
-    return { sso: false, enforced: false, idpName: null, failed: true }
+    return { sso: false, enforced: false, idpName: null, label: null, failed: true }
   }
 }
 

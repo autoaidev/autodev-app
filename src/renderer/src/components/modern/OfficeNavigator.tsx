@@ -453,7 +453,7 @@ function OfficeNavigatorView({
                       >
                         <Icon name="office" size={14} className="md-office__icon" />
                         <span className="md-office__title">{s.name}</span>
-                        <span className={'md-office__live' + (s.live > 0 ? ' is-live' : '')}>
+                        <span className={'md-office__live' + (notes[s.slug] ? ' is-note' : '') + (s.live > 0 ? ' is-live' : '')}>
                           {notes[s.slug] || liveLabel(s.live, s.total)}
                         </span>
                       </button>

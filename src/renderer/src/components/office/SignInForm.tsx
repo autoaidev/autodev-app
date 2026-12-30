@@ -12,7 +12,7 @@ import {
   type AuthProviders,
   type SocialVia
 } from '../../../../shared/authProviders'
-import { idpButtonName } from '../../../../shared/ssoAuth'
+import { ssoContinueName } from '../../../../shared/ssoAuth'
 import { discoverSso } from '@renderer/services/officeService'
 
 /**
@@ -201,6 +201,7 @@ export function SignInForm({
   const [emailPhase, setEmailPhase] = React.useState<'ask' | 'checking' | 'password' | 'sso'>('ask')
   const [ssoEnforced, setSsoEnforced] = React.useState(false)
   const [ssoName, setSsoName] = React.useState<string | null>(null)
+  const [ssoLabel, setSsoLabel] = React.useState<string | null>(null)
   const discoverGen = React.useRef(0)
   // What this server offers. Null until it answers — and on any failure — so we
   // never show "Continue with Google" for a server that didn't say yes.
@@ -292,6 +293,7 @@ export function SignInForm({
     setEmailPhase('ask')
     setSsoEnforced(false)
     setSsoName(null)
+    setSsoLabel(null)
   }
 
   // Clear any prior test result when the URL changes.
@@ -321,11 +323,13 @@ export function SignInForm({
         setEmailPhase('password')
         setSsoEnforced(false)
         setSsoName(null)
+        setSsoLabel(null)
         return
       }
       setEmailPhase('sso')
       setSsoEnforced(d.enforced)
       setSsoName(d.idpName)
+      setSsoLabel(d.label)
     })
   }
 
@@ -357,7 +361,9 @@ export function SignInForm({
   const forcedSso = ssoRequired
   const phase = forcedSso ? 'sso' : emailPhase
   const enforced = forcedSso || (phase === 'sso' && ssoEnforced)
-  const providerName = idpButtonName(forcedSso ? ssoIdpName : ssoName)
+  // A password 403 carries only the provider name. Discover may also send a
+  // public label, which is what the button shows when it is present.
+  const providerName = ssoContinueName(forcedSso ? null : ssoLabel, forcedSso ? ssoIdpName : ssoName)
   const showPassword = phase === 'password' || (phase === 'sso' && !enforced)
   const showSsoButton = phase === 'sso'
 
