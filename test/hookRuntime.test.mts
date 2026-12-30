@@ -230,12 +230,11 @@ test('MCP bridge uses node when one exists, and never a bare app exe on Windows'
   assert.equal(posix.env.ELECTRON_RUN_AS_NODE, '1')
 
   const win = mcpBridgeLaunch({ platform: 'win32', execPath: WIN_APP, node: null, cliJs: 'C:\\cli\\autodev.js', cliArgs: ['mcp-operate', '--key', 'k'] })
-  assert.equal(win.command, 'cmd')
-  assert.ok(win.args.includes('/c'))
-  assert.match(win.args[3] ?? '', /set "ELECTRON_RUN_AS_NODE=1"&&/)
-  assert.match(win.args[3] ?? '', /AutoDev\.exe/)
-  assert.notEqual(win.command.toLowerCase(), WIN_APP.toLowerCase())
-  assert.equal(win.env.ELECTRON_RUN_AS_NODE, undefined)
+  // No `cmd /c set "…"&&` line: the client would quote it as \"…\" and cmd.exe
+  // would never set the flag. The entry's env sets it on the child instead.
+  assert.equal(win.command, WIN_APP)
+  assert.deepEqual(win.args, ['C:\\cli\\autodev.js', 'mcp-operate', '--key', 'k'])
+  assert.equal(win.env.ELECTRON_RUN_AS_NODE, '1')
 
   assert.equal(mcpCommandNode({
     platform: 'linux', execPath: LINUX_APP, runnerCmd: LINUX_NODE, electronRuntime: false, hookNode: '/usr/bin/node'
@@ -358,6 +357,18 @@ test('hooks doctor --fix runs only when help advertises it, else the app reports
   assert.deepEqual(calls, [dir])
   assert.equal(fixed.mode, 'fix')
   assert.equal(fixed.notice, null)
+
+  // A clean workspace does not cost a CLI process at startup.
+  const clean = testDir('hooks-audit-clean-')
+  const idle: string[] = []
+  await auditHookWorkspaces({
+    dirs: [clean],
+    execPath: LINUX_APP,
+    help: async () => help,
+    fix: async (d) => { idle.push(d); return { code: 0, stdout: '', stderr: '' } },
+    notify: () => undefined
+  })
+  assert.deepEqual(idle, [])
 
   let second = false
   const fell = await auditHookWorkspaces({

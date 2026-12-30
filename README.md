@@ -125,10 +125,12 @@ with `ERR_REQUIRE_ESM` on anything older than 22.12. If the only system Node is 
 and the app's own Node runtime is not on disk, the app says so instead of starting the CLI.
 Override the Node binary with `AUTODEV_NODE` (it still has to be 22.12 or newer).
 
-Hook commands that Claude and Copilot run, and office MCP entries, name a real Node.js
-binary: one the app ships, when it ships one, otherwise Node resolved on `PATH`. They
-never name this app's executable. A hook pointed at the app would open a window on every
-tool event. When no Node.js is installed, AutoDev skips those hooks and says so. Shells
+Hook commands that Claude and Copilot run name a real Node.js binary: one the app ships,
+when it ships one, otherwise Node resolved on `PATH`. They never name this app's
+executable. A hook pointed at the app would open a window on every tool event. Office MCP
+entries name the same Node when there is one; otherwise they run the app binary with
+`ELECTRON_RUN_AS_NODE=1` in the entry's own `env`, which the MCP client sets on that
+process only. When no Node.js is installed, AutoDev skips those hooks and says so. Shells
 opened for agents do not inherit `ELECTRON_RUN_AS_NODE`, so `code` and other Electron
 commands in that shell still open normally. On startup the app runs
 `autodev hooks doctor --fix` for workspaces it knows about when the bundled CLI provides

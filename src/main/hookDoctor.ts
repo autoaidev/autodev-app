@@ -129,7 +129,9 @@ export async function auditHookWorkspaces(opts: HookAuditOptions): Promise<HookA
   const canFix = cliSupportsHooksDoctor(help) && hooksDoctorSupportsFix(help)
   if (canFix) {
     let fellBack = false
-    for (const dir of opts.dirs) {
+    // One CLI process per workspace that actually has a bad command — not one per
+    // known folder on every app start.
+    for (const dir of workspacesWithUnsafeHooks(opts.dirs, opts.execPath, platform)) {
       let r: { code: number; stdout: string; stderr: string }
       try { r = await opts.fix(dir) } catch { continue }
       const text = `${r.stdout}\n${r.stderr}`

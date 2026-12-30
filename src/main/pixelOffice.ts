@@ -369,10 +369,10 @@ function officeMcpServer(key: string, url: string, fileBrowser = false): Record<
       // Do not point the office entry at a Node that would crash the CLI.
       return { type: 'stdio', command: 'node', args: ['-e', `console.error(${JSON.stringify(nodeError)}); process.exit(1)`] }
     }
-    // A real node when the CLI runner is one. The app binary is never the
-    // command on Windows; elsewhere it is used only with ELECTRON_RUN_AS_NODE
-    // on this one process, not inherited from the app. An older hook node is
-    // not used for the bridge: it cannot load the CLI.
+    // A real node when the CLI runner is one. Otherwise the app binary, with
+    // ELECTRON_RUN_AS_NODE in this entry's own env (set on that one process by
+    // the MCP client, not inherited from the app). An older hook node is not
+    // used for the bridge: it cannot load the CLI.
     const electron = baseEnv.ELECTRON_RUN_AS_NODE === '1'
     const hookNode = typeof baseEnv[HOOK_NODE_ENV] === 'string' ? baseEnv[HOOK_NODE_ENV] : null
     const node = mcpCommandNode({

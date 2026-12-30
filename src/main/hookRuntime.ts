@@ -367,7 +367,7 @@ export function hookNodeForCliRunner(input: {
  * Node a third-party MCP client should execute for the office bridge.
  * The app binary is not used here: callers fall through to {@link mcpBridgeLaunch}
  * with `node: null`, which sets ELECTRON_RUN_AS_NODE on that one process
- * (and on Windows wraps it in `cmd /c set`). An older hook node is not used
+ * through the entry's `env`, on Windows too. An older hook node is not used
  * while the CLI is on Electron — that node cannot load the CLI.
  */
 export function mcpCommandNode(input: {
@@ -445,8 +445,8 @@ export interface McpBridgeLaunch {
 /**
  * MCP stdio launch a third-party client will execute.
  * A real node is the command when one exists. Otherwise the app binary is used
- * only with ELECTRON_RUN_AS_NODE set on that process — on Windows via `cmd /c
- * set …&&`, never as the bare executable in `command`.
+ * only with ELECTRON_RUN_AS_NODE set on that process through the entry's `env`
+ * (the client sets it on the child; there is no shell line to quote).
  */
 export function mcpBridgeLaunch(opts: {
   platform: NodeJS.Platform
@@ -459,15 +459,11 @@ export function mcpBridgeLaunch(opts: {
   if (opts.node && pathModIsAbsolute(opts.node, opts.platform) && isNodeBasename(opts.node, opts.platform) && !isAppBinary(opts.node, opts.execPath, opts.platform)) {
     return { command: opts.node, args: [opts.cliJs, ...opts.cliArgs], env: quiet }
   }
-  if (opts.platform === 'win32') {
-    const q = (s: string): string => `"${s.replace(/"/g, '')}"`
-    const tail = [opts.execPath, opts.cliJs, ...opts.cliArgs].map(q).join(' ')
-    return {
-      command: 'cmd',
-      args: ['/d', '/s', '/c', `set "ELECTRON_RUN_AS_NODE=1"&& ${tail}`],
-      env: quiet
-    }
-  }
+  // Every platform, Windows included: the MCP client applies `env` to the child
+  // directly, so no shell syntax is involved. A `cmd /c set "…"&& …` line is not
+  // safe here: Node/libuv (and cross-spawn, which the MCP SDK uses) quotes an
+  // argument containing quotes as `\"…\"`, cmd.exe does not unescape that,
+  // ELECTRON_RUN_AS_NODE is never set, and the app window opens on every spawn.
   return {
     command: opts.execPath,
     args: [opts.cliJs, ...opts.cliArgs],
