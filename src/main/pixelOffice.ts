@@ -9,6 +9,7 @@ import { homedir } from 'os'
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, chmodSync, unlinkSync, renameSync, rmSync, readdirSync, statSync, realpathSync } from 'fs'
 import { Jar } from './cookieJar'
 import { resolveCliJs, nodeRunner, ensureCliShim } from './cli'
+import { HOOK_NODE_ENV, mcpBridgeLaunch, mcpCommandNode } from './hookRuntime'
 import { resolveBinOnPath } from './spawnEnv'
 import { isValidSessionId, safeSeg, safeMcpUrl, safeWsUrl, isSecureBaseUrl } from './officeSanitize'
 import { officeAuthHeaders, type AccountGrant } from './oauthPkce'
@@ -364,15 +365,31 @@ function officeMcpServer(key: string, url: string, fileBrowser = false): Record<
   const cli = resolveCliJs()
   if (cli) {
     const { cmd, baseEnv, error: nodeError } = nodeRunner()
-    if (nodeError || !cmd) {
+    if (nodeError) {
       // Do not point the office entry at a Node that would crash the CLI.
-      return { type: 'stdio', command: 'node', args: ['-e', `console.error(${JSON.stringify(nodeError || 'AutoDev needs Node.js 22.12 or newer to run its CLI.')}); process.exit(1)`] }
+      return { type: 'stdio', command: 'node', args: ['-e', `console.error(${JSON.stringify(nodeError)}); process.exit(1)`] }
     }
-    const env: Record<string, string> = { NODE_NO_WARNINGS: '1' }
-    // When the app falls back to Electron's own node, the child must be told to
-    // run as node (matches AgentManager.start()'s proven prod behaviour).
-    if (baseEnv.ELECTRON_RUN_AS_NODE) env.ELECTRON_RUN_AS_NODE = '1'
-    return { type: 'stdio', command: cmd, args: [cli, 'mcp-operate', '--key', key, '--url', url, ...fb], env }
+    // A real node when the CLI runner is one. The app binary is never the
+    // command on Windows; elsewhere it is used only with ELECTRON_RUN_AS_NODE
+    // on this one process, not inherited from the app. An older hook node is
+    // not used for the bridge: it cannot load the CLI.
+    const electron = baseEnv.ELECTRON_RUN_AS_NODE === '1'
+    const hookNode = typeof baseEnv[HOOK_NODE_ENV] === 'string' ? baseEnv[HOOK_NODE_ENV] : null
+    const node = mcpCommandNode({
+      platform: process.platform,
+      execPath: process.execPath,
+      runnerCmd: electron ? '' : cmd,
+      electronRuntime: electron,
+      hookNode
+    })
+    const launch = mcpBridgeLaunch({
+      platform: process.platform,
+      execPath: process.execPath,
+      node,
+      cliJs: cli,
+      cliArgs: ['mcp-operate', '--key', key, '--url', url, ...fb]
+    })
+    return { type: 'stdio', command: launch.command, args: launch.args, env: launch.env }
   }
   return { type: 'stdio', ...officeLauncher(['mcp-operate', '--key', key, '--url', url, ...fb]) }
 }

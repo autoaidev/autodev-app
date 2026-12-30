@@ -1,7 +1,9 @@
 import { existsSync } from 'fs'
-import { join, dirname } from 'path'
+import { join, dirname, isAbsolute } from 'path'
+import { homedir } from 'os'
 import { app } from 'electron'
 import { chooseCliNode, nodeMeetsCliMinimum, refreshCliShim } from './cliShim'
+import { agentShellEnv, cliChildEnv, firstBundledNode, hookNodeForCliRunner, isAppBinary, resolveExternalNode } from './hookRuntime'
 
 /**
  * Locate the `autodev` CLI entry (bin/autodev.js). Resolution order:
@@ -95,9 +97,20 @@ export function peekSystemNode(): string | null | undefined {
   return _systemNode
 }
 
-/** Candidate system node binaries, in preference order. */
+/** Candidate system node binaries, in preference order. Never this app's binary. */
 function nodeCandidates(): string[] {
-  return [process.env['AUTODEV_NODE'], '/usr/bin/node', '/usr/local/bin/node', 'node'].filter((c): c is string => !!c)
+  const execPath = process.execPath
+  return [process.env['AUTODEV_NODE'], '/usr/bin/node', '/usr/local/bin/node', 'node']
+    .filter((c): c is string => !!c && !isAppBinary(c, execPath, process.platform))
+}
+
+/**
+ * Probe env for `node -v`. An inherited ELECTRON_RUN_AS_NODE would make the app
+ * binary print a Node version and look like a system Node. The probe must not
+ * rely on that flag; the CLI spawn sets it explicitly when it needs it.
+ */
+function nodeProbeEnv(): NodeJS.ProcessEnv {
+  return agentShellEnv(process.env)
 }
 
 /**
@@ -138,7 +151,7 @@ export function findSystemNodeAsync(): Promise<string | null> {
       for (const c of nodeCandidates()) {
         const v = await new Promise<string | null>((res) => {
           try {
-            execFile(c, ['-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout) => res(err ? null : String(stdout)))
+            execFile(c, ['-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true, env: nodeProbeEnv() }, (err, stdout) => res(err ? null : String(stdout)))
           } catch { res(null) }
         })
         // A sync probe may have resolved it meanwhile — never contradict it.
@@ -161,7 +174,7 @@ function findSystemNode(): string | null {
   if (_systemNode !== undefined) return _systemNode
   for (const c of nodeCandidates()) {
     try {
-      const v = execFileSync(c, ['-v'], { encoding: 'utf8', windowsHide: true })
+      const v = execFileSync(c, ['-v'], { encoding: 'utf8', windowsHide: true, env: nodeProbeEnv() })
       if (isSupportedCliNode(v)) { _systemNode = c; return c }
     } catch { /* not present */ }
   }
@@ -169,23 +182,66 @@ function findSystemNode(): string | null {
   return null
 }
 
-/** Node executable + env to run the `autodev` CLI with. `error` means do not spawn. */
+/**
+ * Absolute Node binary third-party hook and MCP commands should name.
+ * Independent of the CLI runner: an older node on PATH is still a valid hook
+ * runtime when the CLI itself has to run on Electron. Never the app binary.
+ */
+export function externalCommandNode(): string | null {
+  const electronPath = process.execPath
+  const bundled = firstBundledNode(existsSync, process.resourcesPath, electronPath)
+  const found = resolveExternalNode({
+    platform: process.platform,
+    execPath: electronPath,
+    env: process.env,
+    bundledNode: bundled,
+    home: homedir(),
+    exists: existsSync
+  })
+  return found && isAbsolute(found) ? found : null
+}
+
+/**
+ * Node executable + env to run the `autodev` CLI with. `error` means do not spawn.
+ *
+ * ELECTRON_RUN_AS_NODE is set only when the program is the app binary. It is
+ * never copied from the parent. When a real node exists, the child env names it
+ * (AUTODEV_HOOK_NODE) and puts its directory on PATH so hook and MCP commands
+ * the CLI writes do not record this app's path. When none exists, the child
+ * env sets AUTODEV_SKIP_HOOKS.
+ */
 export function nodeRunner(): CliNodeRunner {
   const sys = findSystemNode()
   const electronPath = process.execPath
+  const platform = process.platform
   const choice = chooseCliNode({
     systemNode: sys,
     electronPath,
     electronExists: !!electronPath && existsSync(electronPath)
   })
-  if ('error' in choice) return { cmd: '', baseEnv: { ...process.env }, error: choice.error }
-  if (choice.electron) {
-    // Requires the RunAsNode fuse. Packaging leaves that fuse ON: there is no
-    // separate Node binary, and this path is the fallback when the machine has
-    // no Node ≥ 22.12. NODE_OPTIONS and --inspect are still fused off.
-    return { cmd: choice.cmd, baseEnv: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_NO_WARNINGS: '1' } }
-  }
-  return { cmd: choice.cmd, baseEnv: { ...process.env, NODE_NO_WARNINGS: '1' } }
+  const runnerCmd = 'error' in choice ? '' : choice.cmd
+  const runnerIsElectron = !('error' in choice) && choice.electron
+  // The CLI runner, when it is a real node, is the hook runtime too. An older
+  // node found earlier on PATH must not shadow it. While the runner is the
+  // app binary, any other real node is still right for hook commands.
+  const external = hookNodeForCliRunner({
+    platform,
+    execPath: electronPath,
+    runnerCmd,
+    runnerIsElectron,
+    externalNode: externalCommandNode()
+  })
+  const baseEnv = cliChildEnv(process.env, {
+    electronRuntime: runnerIsElectron,
+    externalNode: external,
+    execPath: electronPath,
+    platform
+  })
+  if ('error' in choice) return { cmd: '', baseEnv, error: choice.error }
+  // Electron fallback requires the RunAsNode fuse. Packaging leaves that fuse
+  // ON: there is no separate Node binary, and this path is the fallback when
+  // the machine has no Node ≥ 22.12. NODE_OPTIONS and --inspect stay fused off.
+  return { cmd: choice.cmd, baseEnv }
 }
 
 /**
@@ -208,7 +264,10 @@ export function ensureCliShim(): Promise<{ shim: string; cliJs: string }> {
     cliJs: src,
     copy: app.isPackaged,
     appImage: process.env['APPIMAGE'] || undefined,
-    portable: !!process.env['PORTABLE_EXECUTABLE_DIR']
+    portable: !!process.env['PORTABLE_EXECUTABLE_DIR'],
+    // Null (not omitted) means we looked: the electron branch of the shim sets
+    // AUTODEV_SKIP_HOOKS instead of leaving the CLI to record this app's path.
+    hookNode: externalCommandNode()
   }).then(({ shim, cliJs }) => ({ shim, cliJs }))
   const entry = { src, p }
   _shim = entry

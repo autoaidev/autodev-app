@@ -10,10 +10,12 @@ import { PtyManager } from './ptyManager'
 import { PixelOfficeClient, missingProviderBin, LOOP_WOULD_JOIN, SWEEP_SHARE_MS, migrateFolderEntries, registerStartFlow, type OfficeAgent } from './pixelOffice'
 import { setLeaderIpcHandler } from './officeLeader'
 import { planHostedOfficeChanges, readLoopIdentity, RefusedStarts, type HostedRosterEntry, type HostedTrackedLoop } from './hostedOffices'
-import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, nodeRunner, peekSystemNode } from './cli'
+import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSystemNodeAsync, ensureCliShim, externalCommandNode, nodeRunner, peekSystemNode } from './cli'
 import { canonicalPath, classifyAgentFolder, cliFolderCandidates, FOLDER_NOT_CONFIRMED, autodevWorkspaceDir, logIpcRefusal, pickedDirStillPinned, pinRegisteredRoot, samePathFold, sameResolvedPath, validateCliRun, validateOpenPath, validateOutputPath, validatePtySpawn } from './ipcGuard'
 import { sendProductPageView } from './productAnalytics'
 import { runMcpDoctor, reapMcpDoctors } from './mcpDoctor'
+import { auditHookWorkspaces, scheduleFreshHookScrub } from './hookDoctor'
+import { NO_NODE_HOOK_NOTICE, hookSpawnOverlay, SKIP_HOOKS_ENV } from './hookRuntime'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
@@ -923,7 +925,30 @@ ptys.on('data', (d) => broadcast('pty:data', d))
 // tracked office-operate Agents-tab row for that character.
 // They are owned by operatePtys.ts, which also ends a row whose terminal never started.
 const operatePtys = new OperatePtys<Parameters<typeof manager.registerOperate>[1]>({
-  spawn: (id, opts, ownSession) => ptys.spawn(id, opts, id.startsWith('op-') && !ownSession ? { AUTODEV_APP_PTY: '1' } : undefined),
+  spawn: (id, opts, ownSession) => {
+    const extra: Record<string, string> = {}
+    if (id.startsWith('op-') && !ownSession) extra.AUTODEV_APP_PTY = '1'
+    // A direct launch is the bundled CLI (`node <cli> start`). Give it the
+    // hook node on PATH. The renderer cannot pass that env (the pty allow-list
+    // would refuse it); this process adds it after the launch is validated.
+    if (opts.launch?.file) {
+      const hook = hookSpawnOverlay(process.env, {
+        externalNode: externalCommandNode(),
+        execPath: process.execPath,
+        platform: process.platform
+      })
+      Object.assign(extra, hook)
+      if (hook[SKIP_HOOKS_ENV] === '1' && opts.cwd) {
+        scheduleFreshHookScrub(opts.cwd, process.execPath, () => {
+          console.warn(`[hooks] ${NO_NODE_HOOK_NOTICE}`)
+          try {
+            if (Notification.isSupported()) new Notification({ title: 'AutoDev hooks', body: NO_NODE_HOOK_NOTICE }).show()
+          } catch { /* no notification support */ }
+        })
+      }
+    }
+    return ptys.spawn(id, opts, Object.keys(extra).length ? extra : undefined)
+  },
   isLive: (id) => ptys.pidOf(id) !== undefined,
   // A folder whose character is run by the user's own session: only what
   // office:connectOwnSession just checked may start there (no second agent).
@@ -2501,6 +2526,58 @@ async function recoverInterruptedMoves(): Promise<void> {
   broadcast('agents:changed', null)
 }
 
+/** Workspaces and office character folders the app already knows about. */
+function hookWorkspaceDirs(): string[] {
+  const out: string[] = []
+  const add = (p: string): void => {
+    if (!p || out.some((x) => ws.samePath(x, p))) return
+    out.push(p)
+  }
+  try { for (const p of manager.paths()) add(p) } catch { /* registry not readable */ }
+  try { for (const a of cf.listAttached()) add(a.entry.path) } catch { /* character map */ }
+  try {
+    for (const office of ws.listLocalOffices()) {
+      let names: string[] = []
+      try { names = readdirSync(office.dir) } catch { continue }
+      for (const name of names) {
+        if (!name || name.startsWith('.')) continue
+        const dir = join(office.dir, name)
+        let isDir = false
+        try { isDir = statSync(dir).isDirectory() } catch { continue }
+        if (!isDir) continue
+        if (existsSync(join(dir, '.autodev')) || existsSync(join(dir, '.claude')) || existsSync(join(dir, '.github', 'copilot'))) add(dir)
+      }
+    }
+  } catch { /* a root that cannot be listed */ }
+  return out
+}
+
+async function startupHookAudit(): Promise<void> {
+  const dirs = hookWorkspaceDirs()
+  if (!dirs.length) return
+  try {
+    const result = await auditHookWorkspaces({
+      dirs,
+      execPath: process.execPath,
+      help: async () => {
+        const r = await manager.runCli(['hooks', '--help'])
+        return `${r.stdout}\n${r.stderr}`
+      },
+      fix: async (dir) => manager.runCli(['hooks', 'doctor', '--fix', dir], dir),
+      notify: (body) => {
+        console.warn(`[hooks] ${body}`)
+        try {
+          if (Notification.isSupported()) new Notification({ title: 'AutoDev hooks', body: body.slice(0, 250) }).show()
+        } catch { /* no notification support */ }
+      }
+    })
+    if (result.mode === 'fix') console.log('[hooks] ran hook repair for', dirs.length, 'workspace(s)')
+    else if (result.reported.length) console.warn('[hooks] reported', result.reported.length, 'workspace(s) with hook commands pointed at an app binary')
+  } catch (e) {
+    console.warn('[hooks] startup check failed:', String((e as Error)?.message ?? e))
+  }
+}
+
 app.whenReady().then(() => {
   // Resolver config (custom/legacy roots) + CLI mirror, then finish any move a
   // crash/quit interrupted — before the window lists offices.
@@ -2547,6 +2624,10 @@ app.whenReady().then(() => {
   runAfterFirstLoad(firstWc, 7000, () => {
     void startupTempPrune()
   })
+  // Repair hook commands that name this app (or another Electron binary) instead
+  // of node. `hooks doctor --fix` runs only when the bundled CLI advertises it;
+  // otherwise the app reports the files and leaves them unchanged.
+  runAfterFirstLoad(firstWc, 8000, () => { void startupHookAudit() })
   // A GPU process that failed init can fall back to software compositing after the
   // window exists — re-derive the flag and push only a real change.
   app.on('gpu-info-update', () => {
