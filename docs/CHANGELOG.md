@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.184 — 2026-12-30
+
+### Changed
+
+- Bundles AutoDev CLI 1.10.30: office-assigned skills load before the first turn, a provider outage behind a stalled turn waits instead of failing the task, grok session history is cleaned up, and `autodev hooks doctor` repairs hook commands that point at an app binary.
 
 ### Fixed
 
