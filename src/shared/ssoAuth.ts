@@ -65,13 +65,16 @@ export function idpButtonName(raw: unknown): string {
   return cleanIdpName(raw) ?? 'SSO'
 }
 
-/** A public label is allowed to be longer than a provider name. */
-const PUBLIC_LABEL_MAX = 80
+/**
+ * A public label is allowed to be longer than a provider name. Pixel Office
+ * accepts up to 100 characters (mb_strlen, so code points, not UTF-16 units).
+ */
+const PUBLIC_LABEL_MAX = 100
 
 export function cleanPublicLabel(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const s = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim()
-  if (!s || s.length > PUBLIC_LABEL_MAX || /[<>]/.test(s)) return null
+  if (!s || [...s].length > PUBLIC_LABEL_MAX || /[<>]/.test(s)) return null
   return s
 }
 
@@ -81,11 +84,27 @@ export function ssoContinueName(label: unknown, idpName: unknown): string {
 }
 
 /**
- * Sign-in screen copy. A browser renewal (the thrown SSO_BROWSER_SIGN_IN text)
- * uses the organization sentence; every other expiry keeps the generic line.
+ * Why the saved sign-in stopped working, from the 401 body. `sso` is the
+ * organization's single sign-on session (sso_reauth). `token` is a personal
+ * token that reached its expiry (token_expired), which is not an organization rule.
  */
-export function signInWallMessage(reason: string, generic: string): string {
-  return reason.includes(SSO_BROWSER_SIGN_IN) ? SSO_ORG_SIGN_IN : generic
+export type SignInRenewal = 'sso' | 'token'
+
+export function renewalOf(body: unknown): SignInRenewal | null {
+  const code = errorCodeOf(body)
+  if (code === SSO_REAUTH) return 'sso'
+  if (code === TOKEN_EXPIRED) return 'token'
+  return null
+}
+
+/**
+ * Sign-in screen copy. Only an sso_reauth renewal uses the organization
+ * sentence; every other expiry keeps the generic line. The renewal comes from
+ * the main process (office status), not from an error string: after the first
+ * 401 every other call says "Not connected", and the last one to land would win.
+ */
+export function signInWallMessage(renewal: unknown, generic: string): string {
+  return renewal === 'sso' ? SSO_ORG_SIGN_IN : generic
 }
 
 export function errorCodeOf(body: unknown): string | null {

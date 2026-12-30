@@ -1,7 +1,7 @@
 import { steerAnswerOf, type SteerAnswer } from '../shared/steerAnswer'
 import type { DirectPtyLaunch } from '../shared/ptyLaunch'
 import { SIGNED_OUT_MID_SEND } from '../shared/officeSession'
-import { SSO_BROWSER_SIGN_IN, isSsoRenewalBody, passwordLoginFailure } from '../shared/ssoAuth'
+import { SSO_BROWSER_SIGN_IN, isSsoRenewalBody, passwordLoginFailure, renewalOf, type SignInRenewal } from '../shared/ssoAuth'
 import { toAutodevProvider, resolveSpawnProvider, resolveOperateProvider } from './runnerDefaults'
 import { app, safeStorage, ipcMain } from 'electron'
 import { join, resolve, sep } from 'path'
@@ -746,6 +746,11 @@ export class PixelOfficeClient {
   private jar = new Jar()
   private base = ''
   private _authed = false
+  /**
+   * Why the last saved sign-in was refused (401 sso_reauth / token_expired), so the
+   * sign-in screen can say why. Reported by status() only while signed out.
+   */
+  private _renewal: SignInRenewal | null = null
   /** Bumped on every logout/login: a request that STARTED under an older epoch must
    *  never re-authenticate or re-save the token (an in-flight office action can't
    *  resurrect the signed-out account). */
@@ -1070,6 +1075,7 @@ export class PixelOfficeClient {
     const body = await readMeBody(r)
     if (ep !== this._epoch) throw new Error(staleMessage)
     if (!body.parsed || !isSsoRenewalBody(body.value)) return
+    this._renewal = renewalOf(body.value)
     this.dropSavedToken(ep)
     throw new Error(SSO_BROWSER_SIGN_IN)
   }
@@ -1090,6 +1096,7 @@ export class PixelOfficeClient {
     this._userName = ''
     this._wsUrl = ''
     this._authed = false
+    this._renewal = null
     this._email = email
     const ep = ++this._epoch
     try {
@@ -1146,6 +1153,8 @@ export class PixelOfficeClient {
       if (ep !== this._epoch) return false
       // A dead remember_web cookie is `{ success: true }` with no user, same as reauth.
       this._authed = !!(r.ok && j.success === true && authMeHasUser(j))
+      // A launch-time 401 sso_reauth is the most common way to meet it: say why.
+      this._renewal = this._authed || r.status !== 401 ? null : renewalOf(j)
       if (this._authed) this.saveToken() // refresh rotated cookies
       dbg('autoConnect', this._authed ? 'ok' : `failed (${r.status})`, this._email)
       return this._authed
@@ -1172,6 +1181,7 @@ export class PixelOfficeClient {
       if (ep !== this._epoch) return false
       // success with data.user null is what a revoked or unknown pat_ gets back.
       this._authed = !!(r.ok && j.success && authMeHasUser(j))
+      this._renewal = this._authed || r.status !== 401 ? null : renewalOf(j)
       if (this._authed) {
         if (typeof j.data?.user?.email === 'string' && j.data.user.email) this._email = j.data.user.email
         if (typeof j.data?.user?.name === 'string' && j.data.user.name) this._userName = j.data.user.name
@@ -1208,6 +1218,7 @@ export class PixelOfficeClient {
     this._wsUrl = grant.ws_url
     this._email = ''
     this._authed = false
+    this._renewal = null
     const ep = ++this._epoch
     try {
       const r = await fetchRetry(`${this.base}/api/auth/me`, {
@@ -1247,6 +1258,7 @@ export class PixelOfficeClient {
   logout(opts: { deferDir?: (dir: string) => boolean; purge?: boolean } = {}): void {
     this._epoch++
     this._authed = false
+    this._renewal = null
     this._pat = ''
     this._patMemoryOnly = false
     this._userName = ''
@@ -4145,7 +4157,7 @@ export class PixelOfficeClient {
     }
   }
 
-  status(): { connected: boolean; base: string; email?: string; notice?: string } {
+  status(): { connected: boolean; base: string; email?: string; notice?: string; renewal?: SignInRenewal } {
     const c = this.loadConfig()
     // Fallback resolves to the user-configured base (Settings page) when there is
     // no live/last-logged-in base, so both login forms default to it. `login()`/
@@ -4154,7 +4166,8 @@ export class PixelOfficeClient {
       connected: this._authed,
       base: this.base || c?.baseUrl || getOfficeBaseUrl(),
       email: this._email || c?.email,
-      ...(this._patMemoryOnly ? { notice: PAT_MEMORY_ONLY_NOTICE } : {})
+      ...(this._patMemoryOnly ? { notice: PAT_MEMORY_ONLY_NOTICE } : {}),
+      ...(!this._authed && this._renewal ? { renewal: this._renewal } : {})
     }
   }
 
@@ -4215,6 +4228,7 @@ export class PixelOfficeClient {
       if (result.ep === this._epoch) result = await send()
     }
     if (result.status === 401 && result.ep === this._epoch && isSsoRenewalBody(result.body)) {
+      this._renewal = renewalOf(result.body)
       this.dropSavedToken(result.ep)
       return { ok: false, status: 401, message: SSO_BROWSER_SIGN_IN, resend: false }
     }
@@ -4225,6 +4239,7 @@ export class PixelOfficeClient {
     }
     if (result.cancelled) return { ok: false, status: 0, message: 'Cancelled.', resend: false, cancelled: true }
     if (result.status === 401 && result.ep === this._epoch && isSsoRenewalBody(result.body)) {
+      this._renewal = renewalOf(result.body)
       this.dropSavedToken(result.ep)
       return { ok: false, status: 401, message: SSO_BROWSER_SIGN_IN, resend: false }
     }

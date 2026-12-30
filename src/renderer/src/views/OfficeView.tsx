@@ -6,7 +6,7 @@ import { isWindowActive, subscribeWindowActive } from '@renderer/services/window
 import { useSidebar, onNewOfficeRequest } from '@renderer/services/sidebarSlot'
 import { OfficeNavigator, rowKey, type NavRowView, type NavState } from '../components/modern/OfficeNavigator'
 import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel'
-import { collapseOfficeHeader } from '../components/modern/officeHeader'
+import { collapseOfficeHeader, tightOfficeHeader } from '../components/modern/officeHeader'
 import { useWindowWidth } from '../components/modern/useWindowWidth'
 import { officeActions } from '../components/office/officeActions'
 import { GrokSignInModal } from '../modals/GrokSignInModal'
@@ -253,9 +253,6 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const navRowsRef = useRef<Map<string, NavRowView>>(new Map())
   const sidebar = useSidebar()
   const windowWidth = useWindowWidth()
-  // Narrow Modern windows keep this header on one line: the title ellipsizes and
-  // Stop all, events, and the other-account note move into the ··· menu.
-  const collapseHeader = modern && collapseOfficeHeader(windowWidth, sidebar.rail)
   const [officeDetailsOpen, setOfficeDetailsOpen] = useState(false)
   // Modern keeps its own Events choice: the panel is optional there and starts closed.
   const [modernEvents, setModernEvents] = useState<boolean>(() => {
@@ -959,6 +956,13 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     }
     return m
   }, [officeSections])
+
+  // Narrow Modern windows keep the office header on one line: the title ellipsizes and
+  // Stop all, events, and the other-account note move into the ··· menu. The note is
+  // long, so an office run under another account collapses at a wider window.
+  const collapseHeader = modern && collapseOfficeHeader(windowWidth, sidebar.rail, !!selectedGroup && otherAccountOf.has(selectedGroup.slug))
+  // Too narrow for the "2/3 live" count too (820 with the sidebar open): the title keeps the room.
+  const tightHeader = modern && tightOfficeHeader(windowWidth, sidebar.rail)
 
   // An auth error hit by an explicit action (operate/spawn/stop). Route it through the
   // service's list refresh so the SAME keep-alive-aware guard applies: an immediate
@@ -2232,10 +2236,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               {/* Name and counts on ONE line (the counts used to be a second line that
                   made the whole header taller); the name truncates first. */}
               <div className={modern ? 'md-ohead__id' : undefined} style={{ minWidth: modern ? 0 : 120, maxWidth: '100%', flex: '0 1 auto', display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                <div className={modern ? 'md-ohead__title' : undefined} title={selectedGroup.name} style={{ minWidth: 0, flex: '0 1 auto', fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div className={modern ? 'md-ohead__title' : undefined} title={selectedGroup.name} style={{ minWidth: modern ? 56 : 0, flex: '0 1 auto', fontSize: 'var(--fs-panel-title)', fontWeight: 700, color: 'var(--tx-hi)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {selectedGroup.name}
                 </div>
-                <div className={modern ? 'md-ohead__count' : undefined} title={`${total} character${total === 1 ? '' : 's'} · ${online} connected`} style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>
+                <div className={modern ? 'md-ohead__count' : undefined} hidden={tightHeader || undefined} title={`${total} character${total === 1 ? '' : 's'} · ${online} connected`} style={{ flex: 'none', fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-4)', whiteSpace: 'nowrap' }}>
                   {modern ? liveLabel(online, total) : `${online}/${total} connected`}
                 </div>
               </div>

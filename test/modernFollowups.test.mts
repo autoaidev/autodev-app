@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { needsYouCardTitle } from '../src/renderer/src/components/fleet/needsYouCopy.ts'
-import { collapseOfficeHeader, modernSideWidth } from '../src/renderer/src/components/modern/officeHeader.ts'
+import { collapseOfficeHeader, modernSideWidth, tightOfficeHeader } from '../src/renderer/src/components/modern/officeHeader.ts'
 
 const read = (rel: string): string => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
 
@@ -34,9 +34,16 @@ test('the office header collapses only when the content is under 900px', () => {
   assert.equal(collapseOfficeHeader(1040, false), true, 'portrait content is 792')
   assert.equal(collapseOfficeHeader(820, true), true, 'rail still leaves 764')
   assert.equal(collapseOfficeHeader(820, false), true)
+  assert.equal(collapseOfficeHeader(1440, false, true), true, 'the other-account note needs a wider window')
+  assert.equal(collapseOfficeHeader(1920, false, true), false)
+  assert.equal(tightOfficeHeader(820, false), true, '820 with the sidebar open drops the count')
+  assert.equal(tightOfficeHeader(820, true), false)
+  assert.equal(tightOfficeHeader(1040, false), false)
   const view = read('src/renderer/src/views/OfficeView.tsx')
   assert.match(view, /flexWrap: modern \? 'nowrap' : 'wrap'/)
-  assert.match(view, /const collapseHeader = modern && collapseOfficeHeader\(windowWidth, sidebar\.rail\)/)
+  assert.match(view, /const collapseHeader = modern && collapseOfficeHeader\(windowWidth, sidebar\.rail, !!selectedGroup && otherAccountOf\.has\(selectedGroup\.slug\)\)/)
+  assert.match(view, /hidden=\{tightHeader \|\| undefined\}/)
+  assert.match(view, /minWidth: modern \? 56 : 0/)
   assert.match(view, /!collapseHeader && running && !watchOnlyHere/)
   assert.match(view, /!collapseHeader && officeTab === 'team'/)
   assert.match(view, /label: stoppingOffice === selectedGroup\.slug \? 'Stopping…' : 'Stop all'/)

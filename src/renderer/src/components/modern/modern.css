@@ -623,6 +623,7 @@
    move into the ··· menu when the content is narrow (see officeHeader.ts). ── */
 .md-ohead { min-width: 0; flex-wrap: nowrap; }
 .md-ohead__id { min-width: 0; }
-.md-ohead__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Never squeezed to nothing: a few letters and the ellipsis always show. */
+.md-ohead__title { min-width: 56px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-ohead__actions { flex: none; flex-wrap: nowrap; }
 .md-ohead__count { font-family: var(--font-sans) !important; font-size: 13px !important; color: var(--tx-dim) !important; }

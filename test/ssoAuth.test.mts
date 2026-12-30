@@ -19,6 +19,7 @@ import {
   idpButtonName,
   parseSsoDiscoverBody,
   passwordLoginFailure,
+  renewalOf,
   signInWallMessage,
   SSO_BROWSER_SIGN_IN,
   SSO_DISCOVERY_FAILED,
@@ -123,23 +124,29 @@ test('discover label is the public button name and does not widen the provider c
   const long = 'L'.repeat(41)
   assert.equal(cleanPublicLabel(long), long, 'a public label may be longer than a provider name')
   assert.equal(cleanIdpName(long), null)
-  assert.equal(cleanPublicLabel('P'.repeat(81)), null)
+  // Pixel Office accepts 100 characters (mb_strlen): count code points.
+  assert.equal(cleanPublicLabel('P'.repeat(100)), 'P'.repeat(100))
+  assert.equal(cleanPublicLabel('é'.normalize('NFD').repeat(50)), 'é'.normalize('NFD').repeat(50))
+  assert.equal(cleanPublicLabel('🔐'.repeat(100)), '🔐'.repeat(100), 'astral characters count once')
+  assert.equal(cleanPublicLabel('P'.repeat(101)), null)
   assert.equal(cleanPublicLabel('bad\nlabel'), 'badlabel')
   assert.equal(parseSsoDiscoverBody({ success: true, data: { sso: true, idp_name: 'x'.repeat(41), label: long } }).label, long)
 })
 
-test('a browser renewal uses the organization sentence on the sign-in screen', () => {
+test('only an sso_reauth renewal uses the organization sentence on the sign-in screen', () => {
   const generic = 'Your office session expired — please sign in again.'
   assert.equal(SSO_ORG_SIGN_IN, 'Your organization requires you to sign in again in the browser.')
-  assert.equal(signInWallMessage(SSO_BROWSER_SIGN_IN, generic), SSO_ORG_SIGN_IN)
-  assert.equal(signInWallMessage(`office: ${SSO_BROWSER_SIGN_IN}`, generic), SSO_ORG_SIGN_IN)
-  assert.equal(signInWallMessage('Session expired — reconnect.', generic), generic)
-  assert.equal(signInWallMessage('', generic), generic)
+  assert.equal(renewalOf({ error_code: SSO_REAUTH }), 'sso')
+  assert.equal(renewalOf({ error_code: TOKEN_EXPIRED }), 'token')
+  assert.equal(renewalOf({ error: 'Unauthenticated.' }), null)
+  assert.equal(signInWallMessage('sso', generic), SSO_ORG_SIGN_IN)
+  assert.equal(signInWallMessage('token', generic), generic, 'a personal token expiry is not an organization rule')
+  assert.equal(signInWallMessage(undefined, generic), generic)
   const svc = readFileSync(new URL('../src/renderer/src/services/officeService.ts', import.meta.url), 'utf8')
-  assert.match(svc, /signInWallMessage\(reason, EXPIRED\)/)
-  assert.match(svc, /handleAuthError\(msg\)/)
-  assert.match(svc, /handleAuthError\(r\.error\)/)
-  assert.match(svc, /handleAuthError\(res\.error\)/)
+  // The reason comes from main's status, not from whichever error string lands last.
+  assert.match(svc, /renewal = \(await api\(\)\.officeStatus\(\)\)\?\.renewal/)
+  assert.match(svc, /signInWallMessage\(renewal, EXPIRED\)/)
+  assert.match(svc, /again\?\.renewal === 'sso'/)
   assert.equal(SSO_BROWSER_SIGN_IN, 'Session expired — sign in again in your browser.')
 })
 
@@ -544,6 +551,36 @@ describe('saved sign-in and SSO error codes', { concurrency: false }, () => {
     assert.equal(existsSync(c._cfg), true)
     assert.equal(jar.has('remember_web_xxx'), true)
     assert.equal(o.hits.some((h) => h.path === '/api/auth/me'), false)
+  })
+
+  test('status says why the saved sign-in was refused, only while signed out', async () => {
+    for (const [code, want] of [['sso_reauth', 'sso'], ['token_expired', 'token']] as const) {
+      const o = await office((_req, res, path) => {
+        if (path === '/api/account/cloud-agents') return send(res, 401, { error_code: code })
+        send(res, 404, {})
+      })
+      servers.push(o)
+      const c = client(o.base, 'pat_abcdefghijklmnop')
+      writeFileSync(c._cfg, JSON.stringify({ pat: 'pat_abcdefghijklmnop' }), { mode: 0o600 })
+      await c.cloudAgents()
+      assert.equal(c.status().renewal, want, code)
+      c.logout()
+      assert.equal(c.status().renewal, undefined, 'sign-out forgets it')
+    }
+  })
+
+  test('a launch-time 401 sso_reauth on /me is reported by status', async () => {
+    const o = await office((_req, res, path) => {
+      if (path === '/api/auth/me') return send(res, 401, { error_code: 'sso_reauth' })
+      send(res, 404, {})
+    })
+    servers.push(o)
+    const c = client(o.base, '')
+    c._pat = ''
+    c._authed = false
+    writeFileSync(c._cfg, JSON.stringify({ baseUrl: o.base, email: 'a@b.test', cookies: [['remember_web_xxx', 'tok']] }), { mode: 0o600 })
+    assert.equal(await c.autoConnect(), false)
+    assert.equal(c.status().renewal, 'sso')
   })
 
   test('a 401 sso_reauth on the retry after /me still clears the saved token', async () => {
