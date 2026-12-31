@@ -60,7 +60,7 @@
     "typescript": "^5.5.3",
     "vite": "^8.4.4"
   },
-  "//overrides": "Security floors for transitive build tools whose parents still pin a vulnerable range (electron-builder 26, node-gyp, c8). tar is held at ^8.2.3: 8.2.2 is the first release clear of GHSA-q375-c72j-q2hj and GHSA-h4px-73qx-fmc4, node-gyp accepts ^8, and tar 7 has no fix. minimatch 7 and newer is held at ^11.0.31: 11.0.25 fixes GHSA-p9q2-3w37-w9wr, and 10.x is still affected by GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 with no backport. htmlparser2 10 (via the pinned autodev-cli) still asks for domutils ^3.2.2; 3.x has no patch for GHSA-42h4-gpjh-8xhf / GHSA-qx47-vpjg-465w / GHSA-pvqx-4ghw-x6gp, so that edge is forced to 4.1.0 (first fixed release). Drop an entry once its parent asks for a fixed version itself.",
+  "//overrides": "Security floors for transitive dependencies whose parents still pin a vulnerable range (electron-updater 6.8, electron-builder 26, node-gyp, c8). js-yaml is pinned to 4.3.3: electron-updater 6.8.12 still asks for ^4.1.0, and 4.3.3 is the fix for GHSA-2xrw-5p2q-h55j. Stay on 4.x — the updater calls js-yaml v4 load(), and 5.x is a different API. glob is pinned to 15.0.20 (build tooling only): 14.0.9 is still inside GHSA-ph72-6qx5-m2gq (>= 10.4.0, <= 15.0.4) and 15.0.20 is the first release also clear of the later ignore-filter advisories; there is no 14.x backport. tar is held at ^8.2.3: 8.2.2 is the first release clear of GHSA-q375-c72j-q2hj and GHSA-h4px-73qx-fmc4, node-gyp accepts ^8, and tar 7 has no fix. minimatch 7 and newer is held at ^11.0.31: 11.0.25 fixes GHSA-p9q2-3w37-w9wr, and 10.x is still affected by GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 with no backport. htmlparser2 10 (via the pinned autodev-cli) still asks for domutils ^3.2.2; 3.x has no patch for GHSA-42h4-gpjh-8xhf / GHSA-qx47-vpjg-465w / GHSA-pvqx-4ghw-x6gp, so that edge is forced to 4.1.0 (first fixed release). Drop an entry once its parent asks for a fixed version itself.",
   "overrides": {
     "semver@^6.0.0": "^6.3.2",
     "semver@^7.0.0": "^7.8.6",
@@ -68,7 +68,8 @@
     "node-gyp": "^13.2.0",
     "tar": "^8.2.3",
     "minimatch@>=7": "^11.0.31",
-    "glob": "^14.0.9",
+    "js-yaml": "4.3.3",
+    "glob": "15.0.20",
     "@electron/asar": "^4.3.4",
     "@electron/universal": "^3.0.6",
     "htmlparser2": {
