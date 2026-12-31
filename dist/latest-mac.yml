@@ -1,17 +1,17 @@
-version: 0.3.184
+version: 0.3.185
 files:
-  - url: AutoDev-0.3.184-x64-mac.zip
-    sha512: GBq7HU4hfXwsBBTcm3551ZqBzVnb0s6VEwiGNHbP4PKoIGwE7OBwWI2eeRE0w9CY8hE+gkZRgV2lPYiJz5bmLQ==
-    size: 146002395
-  - url: AutoDev-0.3.184-arm64-mac.zip
-    sha512: 5xQY/6gh7sBlCNY4X2hUjvYI+roxEZOTZTHn82jQWwf2ZvgmuQEGHhDXAlWUX+3zgtkuowRPxeUq3M8fn5tEFw==
-    size: 141850292
-  - url: AutoDev-0.3.184-x64-mac.dmg
-    sha512: VxtL1oR2Hz8o/Vr0RS1XJhIoatmKG2vx36flDheEpcwJbCgxDxsMxPwhxsmd8fgv5hyAUFSWccqSgNuOuzx4bQ==
-    size: 149235683
-  - url: AutoDev-0.3.184-arm64-mac.dmg
-    sha512: SxBNtyc5jOXLeXlmWj3w4jaJ4GxcsgbI0dK5NNfERWjr0Uitt6SWiP/Z3CvB7vWNTcy7UEC6v5+hBhutCfNjbw==
-    size: 145037221
-path: AutoDev-0.3.184-x64-mac.zip
-sha512: GBq7HU4hfXwsBBTcm3551ZqBzVnb0s6VEwiGNHbP4PKoIGwE7OBwWI2eeRE0w9CY8hE+gkZRgV2lPYiJz5bmLQ==
-releaseDate: '2026-12-30T23:51:26.177Z'
+  - url: AutoDev-0.3.185-x64-mac.zip
+    sha512: IxogN25Hrcm3LCKeqL+1kI0LnJzIba/0cvuHjEydeSIP5uNhoMObrRS3OdHe+s2lugMFW29Y7+t4taaANkgv6A==
+    size: 146003425
+  - url: AutoDev-0.3.185-arm64-mac.zip
+    sha512: rSZ9Wkd/DzOsmOIgHI2lu0RYM21ZDHAOQapWDaPVeYVAS0N+pR5tDGqHc5ysBBz9MfnToIntCGbxFaXM1ZWCJQ==
+    size: 141851322
+  - url: AutoDev-0.3.185-x64-mac.dmg
+    sha512: 5miHGqAqdKcOUwoqrsgF4vyFPSm2mVbHM2MG/vlpO6YfmGw9h2Tna4yGMF1WH07JhBT/5Fk2Fz8NOZRSCzKacQ==
+    size: 149232405
+  - url: AutoDev-0.3.185-arm64-mac.dmg
+    sha512: X1a1SC0Bq9LPdDpTSVZsNz+XXz4pmdb3WGSa2vcF65nxsktMNpTdl56lQuzviF93g19R4joLBA6twHUzVm3exA==
+    size: 145037287
+path: AutoDev-0.3.185-x64-mac.zip
+sha512: IxogN25Hrcm3LCKeqL+1kI0LnJzIba/0cvuHjEydeSIP5uNhoMObrRS3OdHe+s2lugMFW29Y7+t4taaANkgv6A==
+releaseDate: '2026-12-31T01:34:07.031Z'
