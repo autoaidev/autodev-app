@@ -274,16 +274,6 @@ export function scrubUnsafeHookText(text: string, execPath: string, platform: No
   return { text: out, removed }
 }
 
-/** `autodev hooks --help` (or the parent help) advertises `hooks doctor`. */
-export function cliSupportsHooksDoctor(helpText: string): boolean {
-  return /\bhooks\b/i.test(helpText) && /\bdoctor\b/i.test(helpText)
-}
-
-/** The doctor subcommand accepts `--fix`. */
-export function hooksDoctorSupportsFix(helpText: string): boolean {
-  return cliSupportsHooksDoctor(helpText) && /--fix\b/.test(helpText)
-}
-
 export interface CliChildEnvOptions {
   /** This spawn's program is the app binary, so the CLI process needs the flag. */
   electronRuntime: boolean

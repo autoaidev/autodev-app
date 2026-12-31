@@ -133,8 +133,12 @@ entries name the same Node when there is one; otherwise they run the app binary 
 process only. When no Node.js is installed, AutoDev skips those hooks and says so. Shells
 opened for agents do not inherit `ELECTRON_RUN_AS_NODE`, so `code` and other Electron
 commands in that shell still open normally. On startup the app runs
-`autodev hooks doctor --fix` for workspaces it knows about when the bundled CLI provides
-that command; otherwise it reports hook commands that already point at an app binary.
+`autodev hooks doctor --fix` for workspaces it knows about that already contain a bad
+AutoDev hook entry, when the bundled CLI is new enough (`autodev --version`, or the
+version staged at build time) or when `autodev hooks doctor --json` says `--fix` is
+available. An older CLI is reported and the files are left unchanged. User hook
+entries are never edited. A CLI that still writes hooks when no Node.js is installed
+is checked only after that install step finishes, not on a timer.
 
 ---
 

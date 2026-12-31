@@ -17,19 +17,28 @@ import {
   agentShellEnv,
   buildHookCommand,
   cliChildEnv,
-  cliSupportsHooksDoctor,
   findUnsafeHookCommands,
   hookCommandIsUnsafe,
   hookNodeForCliRunner,
   hookSpawnOverlay,
-  hooksDoctorSupportsFix,
   mcpBridgeLaunch,
   mcpCommandNode,
   mergeSpawnEnv,
   resolveExternalNode,
   scrubUnsafeHookText
 } from '../src/main/hookRuntime.ts'
-import { auditHookWorkspaces, scheduleFreshHookScrub, scrubFreshUnsafeHooks } from '../src/main/hookDoctor.ts'
+import {
+  HOOKS_DOCTOR_MIN_VERSION,
+  auditHookWorkspaces,
+  bundledCliVersionFromEntry,
+  cliOutputMarksInstallDone,
+  decideHooksDoctorMode,
+  probeHooksDoctorSupport,
+  repairHooksAfterCliInstall,
+  resetHooksDoctorSupportCache,
+  scrubFreshUnsafeHooks,
+  whenInstallOutput
+} from '../src/main/hookDoctor.ts'
 import { testDir } from './_bundle.mts'
 import { installTempCleanup } from './tmp.mts'
 
@@ -297,74 +306,79 @@ test('fresh scrub leaves hooks that were already unsafe', () => {
   assert.equal(fs.readFileSync(file, 'utf8'), body)
 })
 
-test('a start with no node removes only the hooks that start wrote', async () => {
-  const dir = testDir('hooks-fresh-')
-  const file = path.join(dir, '.claude', 'settings.json')
+test('an old CLI version is report-only; a new one fixes only a bad entry', async () => {
+  const old = '1.10.29'
+  const neu = HOOKS_DOCTOR_MIN_VERSION
+  assert.equal(decideHooksDoctorMode({ versionText: `${old}\n--fix   rewrite hook commands\n`, bundledVersion: neu }), 'report', 'help text that mentions --fix is ignored')
+  assert.equal(decideHooksDoctorMode({ versionText: `autodev-cli ${old}`, bundledVersion: '9.9.9' }), 'report', '--version wins over the build-time copy')
+  assert.equal(decideHooksDoctorMode({ versionText: '', bundledVersion: neu }), 'fix', 'build-time version is the fallback')
+  assert.equal(decideHooksDoctorMode({ versionText: old, doctorJson: { command: 'hooks doctor', fix: true } }), 'fix', 'a JSON probe can grant --fix')
+  assert.equal(decideHooksDoctorMode({ versionText: neu, doctorJson: { supportsFix: false } }), 'report', 'a JSON probe can refuse --fix')
+  // A doctor REPORT printed as JSON says "fix": false for "this run did not fix".
+  // That is not a capability answer and must not switch repair off.
+  assert.equal(decideHooksDoctorMode({ versionText: neu, doctorJson: { fix: false, workspaces: [] } }), 'fix', 'a report-shaped fix:false is not a capability')
+  assert.equal(decideHooksDoctorMode({ versionText: 'not a version', doctorJson: null, bundledVersion: null }), 'report')
+
+  const dir = testDir('hooks-audit-')
+  const clean = testDir('hooks-audit-clean-')
+  const userOnly = testDir('hooks-audit-user-')
+  const file = path.join(dir, '.github', 'copilot', 'settings.json')
+  const userFile = path.join(userOnly, '.claude', 'settings.json')
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  let notices = 0
-  scheduleFreshHookScrub(dir, LINUX_APP, () => { notices += 1 }, 0, 30)
-  const body = JSON.stringify({
+  fs.mkdirSync(path.dirname(userFile), { recursive: true })
+  const badBody = JSON.stringify({
     hooks: {
-      PreToolUse: [
-        { __autodev_hooks__: true, hooks: [{ type: 'command', command: `ELECTRON_RUN_AS_NODE=1 ${LINUX_APP} ${SCRIPT}` }] },
-        { hooks: [{ type: 'command', command: 'echo stay' }] }
+      sessionStart: [
+        { type: 'command', bash: `ELECTRON_RUN_AS_NODE=1 ${LINUX_APP} ${SCRIPT}`, powershell: '"C:/Program Files/nodejs/node.exe" script' },
+        { type: 'command', bash: 'echo user-hook' }
       ]
     }
   })
-  fs.writeFileSync(file, body)
-  await new Promise((r) => setTimeout(r, 80))
-  const after = fs.readFileSync(file, 'utf8')
-  assert.match(after, /echo stay/)
-  assert.doesNotMatch(after, /lib\/autodev\/autodev/)
-  assert.equal(notices, 1)
-})
-
-test('hooks doctor --fix runs only when help advertises it, else the app reports', async () => {
-  assert.equal(cliSupportsHooksDoctor('Usage: autodev hooks\n  prune   remove stale hooks\n'), false)
-  assert.equal(hooksDoctorSupportsFix('hooks doctor\nRepair hook commands that point at an app binary.\n'), false)
-  const help = 'autodev hooks doctor\n  --fix   rewrite hook commands that point at an app binary\n'
-  assert.equal(cliSupportsHooksDoctor(help) && hooksDoctorSupportsFix(help), true)
-
-  const dir = testDir('hooks-audit-')
-  const file = path.join(dir, '.github', 'copilot', 'settings.json')
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, JSON.stringify({
-    hooks: { sessionStart: [{ type: 'command', bash: `ELECTRON_RUN_AS_NODE=1 ${LINUX_APP} ${SCRIPT}`, powershell: '"C:/Program Files/nodejs/node.exe" script' }] }
-  }))
+  const userBody = JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'echo stay' }] }] }, note: 'mine' })
+  fs.writeFileSync(file, badBody)
+  fs.writeFileSync(userFile, userBody)
 
   let fixes = 0
   const reported = await auditHookWorkspaces({
-    dirs: [dir, dir + '-missing'],
+    dirs: [dir, clean, userOnly],
     execPath: LINUX_APP,
     platform: 'linux',
-    help: async () => 'Usage: autodev hooks\n  prune\n',
+    versionText: old,
+    bundledVersion: neu,
     fix: async () => { fixes += 1; return { code: 0, stdout: '', stderr: '' } },
     notify: () => undefined
   })
   assert.equal(fixes, 0)
   assert.equal(reported.mode, 'report')
   assert.deepEqual(reported.reported, [dir])
+  assert.deepEqual(reported.fixed, [])
   assert.equal(reported.notice, HOOK_REPAIR_UNAVAILABLE_NOTICE)
+  assert.equal(fs.readFileSync(file, 'utf8'), badBody, 'report-only does not rewrite')
+  assert.equal(fs.readFileSync(userFile, 'utf8'), userBody, 'a user hook is not a bad entry')
 
   const calls: string[] = []
   const fixed = await auditHookWorkspaces({
-    dirs: [dir],
+    dirs: [dir, clean, userOnly],
     execPath: LINUX_APP,
-    help: async () => help,
+    platform: 'linux',
+    versionText: `v${neu}`,
     fix: async (d) => { calls.push(d); return { code: 0, stdout: 'repaired', stderr: '' } },
     notify: () => { throw new Error('no notice after a successful fix') }
   })
-  assert.deepEqual(calls, [dir])
+  assert.deepEqual(calls, [dir], 'only the folder with a bad AutoDev entry is fixed')
   assert.equal(fixed.mode, 'fix')
+  assert.deepEqual(fixed.fixed, [dir])
   assert.equal(fixed.notice, null)
+  assert.equal(fs.readFileSync(file, 'utf8'), badBody, 'the app does not edit the file; the doctor does')
+  assert.equal(fs.readFileSync(userFile, 'utf8'), userBody)
 
   // A clean workspace does not cost a CLI process at startup.
-  const clean = testDir('hooks-audit-clean-')
   const idle: string[] = []
   await auditHookWorkspaces({
-    dirs: [clean],
+    dirs: [clean, userOnly],
     execPath: LINUX_APP,
-    help: async () => help,
+    platform: 'linux',
+    mode: 'fix',
     fix: async (d) => { idle.push(d); return { code: 0, stdout: '', stderr: '' } },
     notify: () => undefined
   })
@@ -372,10 +386,10 @@ test('hooks doctor --fix runs only when help advertises it, else the app reports
 
   let second = false
   const fell = await auditHookWorkspaces({
-    dirs: [dir, dir + '2'],
+    dirs: [dir, clean],
     execPath: LINUX_APP,
     platform: 'linux',
-    help: async () => help,
+    mode: 'fix',
     fix: async () => {
       if (second) throw new Error('must stop after an unknown command')
       second = true
@@ -385,6 +399,104 @@ test('hooks doctor --fix runs only when help advertises it, else the app reports
   })
   assert.equal(fell.mode, 'report')
   assert.deepEqual(fell.reported, [dir])
+  assert.deepEqual(fell.fixed, [])
+})
+
+test('the doctor runs after the CLI install step, not on a timer', async () => {
+  const dir = testDir('hooks-after-install-')
+  const file = path.join(dir, '.claude', 'settings.json')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const body = JSON.stringify({
+    hooks: {
+      PreToolUse: [
+        { __autodev_hooks__: true, hooks: [{ type: 'command', command: `ELECTRON_RUN_AS_NODE=1 ${LINUX_APP} ${SCRIPT}` }] },
+        { hooks: [{ type: 'command', command: 'echo stay' }] }
+      ]
+    }
+  })
+  let release: (text: string) => void = () => undefined
+  const installed = whenInstallOutput((onChunk, onExit) => {
+    release = (text) => { onChunk(text); if (text === 'exit') onExit() }
+    return () => undefined
+  })
+  let fixes = 0
+  let notices = 0
+  const pending = repairHooksAfterCliInstall({
+    dir,
+    execPath: LINUX_APP,
+    platform: 'linux',
+    before: 0,
+    installed,
+    mode: async () => 'fix',
+    fix: async (d) => { fixes += 1; assert.equal(d, dir); return { code: 0, stdout: '', stderr: '' } },
+    notify: () => { notices += 1 }
+  })
+  fs.writeFileSync(file, body)
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(fixes, 0, 'nothing runs before the CLI says install finished')
+  assert.equal(fs.readFileSync(file, 'utf8'), body)
+  assert.equal(cliOutputMarksInstallDone('still starting'), false)
+  release('No TODO.md found — created a starter scaffold at /tmp/TODO.md\n')
+  await pending
+  assert.equal(fixes, 1)
+  assert.equal(notices, 0)
+  assert.match(fs.readFileSync(file, 'utf8'), /echo stay/, 'user hook bytes stay put')
+
+  const oldDir = testDir('hooks-after-install-old-')
+  const oldFile = path.join(oldDir, '.claude', 'settings.json')
+  fs.mkdirSync(path.dirname(oldFile), { recursive: true })
+  fs.writeFileSync(oldFile, body)
+  let oldFixes = 0
+  let oldNotices = 0
+  await repairHooksAfterCliInstall({
+    dir: oldDir,
+    execPath: LINUX_APP,
+    platform: 'linux',
+    before: 0,
+    installed: Promise.resolve(),
+    mode: async () => decideHooksDoctorMode({ versionText: '1.10.29', doctorJson: null }),
+    fix: async () => { oldFixes += 1; return { code: 0, stdout: '', stderr: '' } },
+    notify: () => { oldNotices += 1 }
+  })
+  assert.equal(oldFixes, 0)
+  assert.equal(oldNotices, 1)
+  assert.equal(fs.readFileSync(oldFile, 'utf8'), body)
+})
+
+test('hooks doctor --json is probed only when the version might know it', async () => {
+  resetHooksDoctorSupportCache()
+  const calls: string[][] = []
+  const old = await probeHooksDoctorSupport(async (args) => {
+    calls.push(args)
+    return { code: 0, stdout: '1.10.29\n', stderr: '' }
+  }, '1.10.29')
+  assert.equal(old, 'report')
+  assert.deepEqual(calls, [['--version']], 'an older CLI is not asked for a command it does not have')
+
+  calls.length = 0
+  const pre = await probeHooksDoctorSupport(async (args) => {
+    calls.push(args)
+    if (args[0] === '--version') return { code: 0, stdout: `${HOOKS_DOCTOR_MIN_VERSION}-beta.1\n`, stderr: '' }
+    return { code: 0, stdout: '{"supportsFix":true}\n', stderr: '' }
+  }, null)
+  assert.equal(pre, 'fix', 'a prerelease of the doctor release is still probed')
+  assert.deepEqual(calls[1], ['hooks', 'doctor', '--json'])
+
+  calls.length = 0
+  const neu = await probeHooksDoctorSupport(async (args) => {
+    calls.push(args)
+    if (args[0] === '--version') return { code: 0, stdout: `${HOOKS_DOCTOR_MIN_VERSION}\n`, stderr: '' }
+    return { code: 0, stdout: '{"supportsFix":true}\n', stderr: '' }
+  }, null)
+  assert.equal(neu, 'fix')
+  assert.deepEqual(calls[0], ['--version'])
+  assert.deepEqual(calls[1], ['hooks', 'doctor', '--json'])
+
+  const cliRoot = testDir('hooks-cli-ver-')
+  fs.mkdirSync(path.join(cliRoot, 'bin'), { recursive: true })
+  fs.writeFileSync(path.join(cliRoot, 'package.json'), JSON.stringify({ name: 'autodev-cli', version: HOOKS_DOCTOR_MIN_VERSION }))
+  assert.equal(bundledCliVersionFromEntry(path.join(cliRoot, 'bin', 'autodev.js')), HOOKS_DOCTOR_MIN_VERSION)
+  assert.equal(bundledCliVersionFromEntry(null), null)
 })
 
 test('the stable launcher names a hook node only on the electron branch', () => {
@@ -427,8 +539,17 @@ test('the app wires hook env into the CLI child, the PTY, and startup repair', (
   assert.match(pty, /mergeSpawnEnv/)
   const index = read('../src/main/index.ts')
   assert.match(index, /hookSpawnOverlay/)
-  assert.match(index, /scheduleFreshHookScrub/)
+  assert.match(index, /repairHooksAfterCliInstall/)
   assert.match(index, /auditHookWorkspaces/)
+  assert.match(index, /probeHooksDoctorSupport/)
+  assert.doesNotMatch(index, /scheduleFreshHookScrub/)
+  assert.doesNotMatch(index, /\['hooks', '--help'\]/)
+  const doctor = read('../src/main/hookDoctor.ts')
+  assert.doesNotMatch(doctor, /scheduleFreshHookScrub/)
+  assert.doesNotMatch(doctor, /--help/)
+  const manager = read('../src/main/agentManager.ts')
+  assert.match(manager, /whenInstallOutput/)
+  assert.doesNotMatch(manager, /scheduleFreshHookScrub/)
   const office = read('../src/main/pixelOffice.ts')
   assert.match(office, /mcpCommandNode/)
   assert.match(office, /mcpBridgeLaunch/)
