@@ -36,6 +36,36 @@ test('the installed js-yaml is the 4.3.3 fix electron-updater can still call', (
   assert.match(updater.dependencies['js-yaml'], /^\^4\./)
 })
 
+test('electron-updater itself resolves the patched js-yaml, not a nested copy', () => {
+  // The first test reads the hoisted copy. A later lockfile could nest an
+  // older js-yaml under electron-updater (AppUpdater and Provider require it)
+  // and that test would still pass, so resolve from the updater's own folder.
+  const updaterDir = path.dirname(require.resolve('electron-updater/package.json'))
+  const pkgPath = require.resolve('js-yaml/package.json', { paths: [updaterDir] })
+  const { version } = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version: string }
+  assert.equal(atLeast(version, 4, 3, 3), true, `${pkgPath} ${version}`)
+})
+
+test('parseUpdateInfo bounds alias fan-out in sequence keys (GHSA-2xrw-5p2q-h55j)', () => {
+  // Scaled-down form of the advisory PoC: one 20 KB anchored string repeated
+  // 4,000 times inside a flat sequence key. js-yaml 4.3.2 joins it into an
+  // 80,004,000-character property name (about 160 MB); 4.3.3 keeps it short.
+  const { parseUpdateInfo } = require('electron-updater/out/providers/Provider') as {
+    parseUpdateInfo: (raw: string, channelFile: string, channelFileUrl: string) => Record<string, unknown>
+  }
+  const raw =
+    `version: 0.3.184\ns0: &s0 "${'A'.repeat(20000)}"\n` +
+    `? [${Array(4000).fill('*s0').join(', ')}]\n: 0\n`
+  let longest = 0
+  try {
+    const info = parseUpdateInfo(raw, 'latest.yml', 'https://example.invalid/download/latest.yml')
+    longest = Math.max(...Object.keys(info).map((k) => k.length))
+  } catch {
+    // Rejecting the document outright is also a safe outcome.
+  }
+  assert.ok(longest < 100_000, `longest key ${longest} chars`)
+})
+
 test('electron-updater parseUpdateInfo reads real latest.yml, latest-mac.yml, and latest-linux.yml', () => {
   const { parseUpdateInfo, getFileList } = require('electron-updater/out/providers/Provider') as {
     parseUpdateInfo: (raw: string, channelFile: string, channelFileUrl: string) => UpdateInfo
