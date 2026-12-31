@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.185 — 2026-12-31
+
+### Security
+
+- The auto-updater's YAML parser, js-yaml, is now 4.3.3. It fixes GHSA-2xrw-5p2q-h55j, where a crafted update feed using alias fan-out inside sequence keys could use unbounded CPU and memory. electron-updater 6.8.12 still allowed older 4.x releases, so the app sets the floor itself.
+- Build tooling: glob is now 15.0.20 (GHSA-ph72-6qx5-m2gq). It is not part of the installed app.
+
 ## 0.3.184 — 2026-12-30
 
 ### Changed
