@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.186 — 2026-12-31
+
+### Changed
+
+- Bundles AutoDev CLI 1.10.31: two instant messages with the same text are both delivered, office workflows are documented for CLI agents, hook commands find Node.js in common install locations when it is not on `PATH`, and processes the CLI starts no longer inherit `ELECTRON_RUN_AS_NODE`.
 
 ### Fixed
 
