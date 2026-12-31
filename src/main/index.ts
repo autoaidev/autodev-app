@@ -14,8 +14,8 @@ import { resolveCliJs, resolveMcpCatalogJson, modelCatalogJsonCandidates, findSy
 import { canonicalPath, classifyAgentFolder, cliFolderCandidates, FOLDER_NOT_CONFIRMED, autodevWorkspaceDir, logIpcRefusal, pickedDirStillPinned, pinRegisteredRoot, samePathFold, sameResolvedPath, validateCliRun, validateOpenPath, validateOutputPath, validatePtySpawn } from './ipcGuard'
 import { sendProductPageView } from './productAnalytics'
 import { runMcpDoctor, reapMcpDoctors } from './mcpDoctor'
-import { auditHookWorkspaces, scheduleFreshHookScrub } from './hookDoctor'
-import { NO_NODE_HOOK_NOTICE, hookSpawnOverlay, SKIP_HOOKS_ENV } from './hookRuntime'
+import { auditHookWorkspaces, bundledCliVersionFromEntry, cachedHooksDoctorMode, countUnsafeHooks, probeHooksDoctorSupport, repairHooksAfterCliInstall, whenInstallOutput } from './hookDoctor'
+import { hookSpawnOverlay, SKIP_HOOKS_ENV } from './hookRuntime'
 import { ModelCatalogService, type ModelCatalog } from './modelCatalog'
 import { isSoftwareCompositing, GPU_SOFT_ARG } from './gpuMode'
 import { runAfterFirstLoad } from './deferredStart'
@@ -931,6 +931,8 @@ const operatePtys = new OperatePtys<Parameters<typeof manager.registerOperate>[1
     // A direct launch is the bundled CLI (`node <cli> start`). Give it the
     // hook node on PATH. The renderer cannot pass that env (the pty allow-list
     // would refuse it); this process adds it after the launch is validated.
+    let skipHooks = false
+    let unsafeBefore = 0
     if (opts.launch?.file) {
       const hook = hookSpawnOverlay(process.env, {
         externalNode: externalCommandNode(),
@@ -938,16 +940,51 @@ const operatePtys = new OperatePtys<Parameters<typeof manager.registerOperate>[1
         platform: process.platform
       })
       Object.assign(extra, hook)
-      if (hook[SKIP_HOOKS_ENV] === '1' && opts.cwd) {
-        scheduleFreshHookScrub(opts.cwd, process.execPath, () => {
-          console.warn(`[hooks] ${NO_NODE_HOOK_NOTICE}`)
-          try {
-            if (Notification.isSupported()) new Notification({ title: 'AutoDev hooks', body: NO_NODE_HOOK_NOTICE }).show()
-          } catch { /* no notification support */ }
-        })
+      skipHooks = hook[SKIP_HOOKS_ENV] === '1' && !!opts.cwd
+      if (skipHooks && opts.cwd) {
+        try { unsafeBefore = countUnsafeHooks(opts.cwd, process.execPath) } catch { unsafeBefore = 0 }
       }
     }
-    return ptys.spawn(id, opts, Object.keys(extra).length ? extra : undefined)
+    const spawned = ptys.spawn(id, opts, Object.keys(extra).length ? extra : undefined)
+    // No real node: wait until the CLI has finished installing hooks, then let
+    // the doctor repair a bad entry. An older CLI is reported and not rewritten.
+    if (skipHooks && opts.cwd && 'ok' in spawned) {
+      const cwd = opts.cwd
+      const before = unsafeBefore
+      const gen = spawned.gen
+      const installed = whenInstallOutput((onChunk, onExit) => {
+        const onData = (d: { id: string; data: string }): void => { if (d.id === id) onChunk(String(d.data ?? '')) }
+        const onPtyExit = (d: { id: string; gen?: number }): void => {
+          if (d.id !== id) return
+          if (typeof d.gen === 'number' && d.gen !== gen) return
+          onExit()
+        }
+        ptys.on('data', onData)
+        ptys.on('exit', onPtyExit)
+        return () => {
+          ptys.off('data', onData)
+          ptys.off('exit', onPtyExit)
+        }
+      })
+      void repairHooksAfterCliInstall({
+        dir: cwd,
+        execPath: process.execPath,
+        before,
+        installed,
+        mode: () => cachedHooksDoctorMode(() => probeHooksDoctorSupport(
+          (args) => manager.runCli(args),
+          bundledCliVersionFromEntry(resolveCliJs())
+        )),
+        fix: (dir) => manager.runCli(['hooks', 'doctor', '--fix', dir], dir),
+        notify: (body) => {
+          console.warn(`[hooks] ${body}`)
+          try {
+            if (Notification.isSupported()) new Notification({ title: 'AutoDev hooks', body: body.slice(0, 250) }).show()
+          } catch { /* no notification support */ }
+        }
+      })
+    }
+    return spawned
   },
   isLive: (id) => ptys.pidOf(id) !== undefined,
   // A folder whose character is run by the user's own session: only what
@@ -2556,13 +2593,17 @@ async function startupHookAudit(): Promise<void> {
   const dirs = hookWorkspaceDirs()
   if (!dirs.length) return
   try {
+    // Ask the CLI only when a known folder has a bad entry: the probe is one or
+    // two CLI processes, and most starts have nothing to repair.
+    if (!dirs.some((d) => { try { return countUnsafeHooks(d, process.execPath) > 0 } catch { return false } })) return
+    const mode = await cachedHooksDoctorMode(() => probeHooksDoctorSupport(
+      (args) => manager.runCli(args),
+      bundledCliVersionFromEntry(resolveCliJs())
+    ))
     const result = await auditHookWorkspaces({
       dirs,
       execPath: process.execPath,
-      help: async () => {
-        const r = await manager.runCli(['hooks', '--help'])
-        return `${r.stdout}\n${r.stderr}`
-      },
+      mode,
       fix: async (dir) => manager.runCli(['hooks', 'doctor', '--fix', dir], dir),
       notify: (body) => {
         console.warn(`[hooks] ${body}`)
@@ -2571,7 +2612,7 @@ async function startupHookAudit(): Promise<void> {
         } catch { /* no notification support */ }
       }
     })
-    if (result.mode === 'fix') console.log('[hooks] ran hook repair for', dirs.length, 'workspace(s)')
+    if (result.fixed.length) console.log('[hooks] ran hook repair for', result.fixed.length, 'workspace(s)')
     else if (result.reported.length) console.warn('[hooks] reported', result.reported.length, 'workspace(s) with hook commands pointed at an app binary')
   } catch (e) {
     console.warn('[hooks] startup check failed:', String((e as Error)?.message ?? e))
@@ -2625,8 +2666,9 @@ app.whenReady().then(() => {
     void startupTempPrune()
   })
   // Repair hook commands that name this app (or another Electron binary) instead
-  // of node. `hooks doctor --fix` runs only when the bundled CLI advertises it;
-  // otherwise the app reports the files and leaves them unchanged.
+  // of node. `hooks doctor --fix` runs only for folders that already have a bad
+  // entry, and only when the CLI version (or `hooks doctor --json`) says it can.
+  // An older CLI is reported and left unchanged.
   runAfterFirstLoad(firstWc, 8000, () => { void startupHookAudit() })
   // A GPU process that failed init can fall back to software compositing after the
   // window exists — re-derive the flag and push only a real change.

@@ -27,8 +27,8 @@ import { removeWorkspaceFolder } from './folderRemoval'
 import { ProcScanner, sameCandidates, matchCandidates, candidateMatches, parseLoopCmdline, type ProcCandidate, type ExtCandidate } from './procScan'
 import { EXIT_ROOT_BUSY, ROOT_BUSY_MESSAGE, RESTART_EXIT_WAIT_MS, classifyLoopExit } from './loopExit'
 import { loopLaunchEnv } from './loopLaunchEnv'
-import { NO_NODE_HOOK_NOTICE, agentShellEnv } from './hookRuntime'
-import { countUnsafeHooks, scheduleFreshHookScrub } from './hookDoctor'
+import { agentShellEnv } from './hookRuntime'
+import { bundledCliVersionFromEntry, cachedHooksDoctorMode, countUnsafeHooks, probeHooksDoctorSupport, repairHooksAfterCliInstall, whenInstallOutput } from './hookDoctor'
 import { buildPresenceIndex, identityPresence, folderEvidence, type FolderEvidence, type PresenceEntry, type PresenceInput } from './officePresenceIndex'
 import { attachedFolderReason, leaderStopPlan } from './leaderShare'
 import { claimTraceOutput, committedTraceFile, existingGrokTraceSiblings, finishGrokTraceFile, installTraceFile } from './grokTraceFile'
@@ -1841,15 +1841,41 @@ export class AgentManager extends EventEmitter {
     })
     this._watch(path)
     this.emit('changed')
-    // No real node: the CLI may have just written hook commands that name this
-    // app. If this start is what created them, take them back out and say so.
-    // Commands that were already on disk are left for the startup report.
+    // No real node: an older CLI may still write hook commands that name this
+    // app during its install step. Repair only after that step has finished
+    // (the CLI says so, or the process exits). A CLI without the doctor is
+    // reported and left unchanged.
     if (spawnEnv.AUTODEV_SKIP_HOOKS === '1') {
       const workspace = path
-      scheduleFreshHookScrub(workspace, process.execPath, () => {
-        this.emit('log', { path: workspace, line: `\n[hooks] ${NO_NODE_HOOK_NOTICE}\n` })
-        showHookNotice(NO_NODE_HOOK_NOTICE)
-      }, unsafeHooksBefore)
+      const installed = whenInstallOutput((onChunk, onExit) => {
+        const onData = (buf: Buffer): void => onChunk(buf.toString('utf8'))
+        child.stdout?.on('data', onData)
+        child.stderr?.on('data', onData)
+        const stop = (): void => onExit()
+        child.on('exit', stop)
+        child.on('error', stop)
+        return () => {
+          child.stdout?.off('data', onData)
+          child.stderr?.off('data', onData)
+          child.off('exit', stop)
+          child.off('error', stop)
+        }
+      })
+      void repairHooksAfterCliInstall({
+        dir: workspace,
+        execPath: process.execPath,
+        before: unsafeHooksBefore,
+        installed,
+        mode: () => cachedHooksDoctorMode(() => probeHooksDoctorSupport(
+          (args) => this.runCli(args),
+          bundledCliVersionFromEntry(resolveCliJs())
+        )),
+        fix: (dir) => this.runCli(['hooks', 'doctor', '--fix', dir], dir),
+        notify: (body) => {
+          this.emit('log', { path: workspace, line: `\n[hooks] ${body}\n` })
+          showHookNotice(body)
+        }
+      })
     }
     return { ok: true }
   }

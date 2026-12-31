@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Startup hook repair no longer decides from the CLI's help text whether `autodev hooks doctor --fix` exists. It uses the CLI version (`autodev --version`, or the version staged beside the CLI at build time): 1.10.30 and newer repair, older ones only report and leave the files unchanged. `hooks doctor --fix` runs only for known workspaces that contain a bad AutoDev hook entry, and the CLI is not asked anything when no workspace has one. User hook entries are never edited.
+- When no Node.js is installed, the app no longer waits two seconds and deletes the hook entries it guessed a CLI start had just written. It waits until the CLI has finished its own hook install (the install line, or the process exit) and then repairs with the doctor or reports.
+
 ## 0.3.185 — 2026-12-31
 
 ### Security
