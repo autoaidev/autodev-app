@@ -3,6 +3,7 @@ import { Pill, Button, Icon, AgentAvatar } from '@renderer/ui'
 import { OfficeAgent, ChatMessage, hhmm } from './officeTypes'
 import { renderMarkdown, renderMarkdownInline } from '../agent/useMarkdown'
 import '../agent/markdown.css'
+import { useSkin } from '@renderer/services/skin'
 import { sendNoteFor, deliveredNote, sendToneColor, sendNoteTtlMs, type SendNote, type SteerResult } from '../agent/sendOutcome'
 
 /**
@@ -60,6 +61,7 @@ export function AgentStream({
   advanced = false,
   hideHeader = false
 }: AgentStreamProps): React.JSX.Element {
+  const modern = useSkin().skin === 'modern'
   const [text, setText] = useState(() => drafts.get(agent.id) ?? '')
   const bodyRef = useRef<HTMLDivElement>(null)
   const atBottomRef = useRef(true)
@@ -255,15 +257,16 @@ export function AgentStream({
       )}
 
       {/* timeline */}
-      <div ref={bodyRef} onScroll={onScroll} style={{ flex: 1, overflow: 'auto', padding: '10px 14px', minHeight: 0 }}>
+      <div ref={bodyRef} onScroll={onScroll} className="as-feed" style={{ flex: 1, overflow: 'auto', padding: '10px 14px', minHeight: 0 }}>
         {messages.length === 0 && (
           <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-faint)', padding: '8px 0' }}>
             {agent.online ? 'Waiting for activity…' : 'This character is offline. Connect it to start.'}
           </div>
         )}
         {messages.map((m) => (
-          <div key={m.id} style={{ display: 'flex', gap: 12, padding: '5px 0', alignItems: 'baseline' }}>
+          <div key={m.id} className="as-row" style={{ display: 'flex', gap: 12, padding: '5px 0', alignItems: 'baseline' }}>
             <span
+              className="as-time"
               style={{
                 flex: 'none',
                 // A 12-hour clock ("08:08 AM") is wider than "08:08": let the gutter
@@ -277,7 +280,7 @@ export function AgentStream({
             >
               {hhmm(m.at)}
             </span>
-            <div style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-body)', color: bodyColor(m.role), lineHeight: 1.5, wordBreak: 'break-word' }}>
+            <div className="as-body" style={{ flex: 1, minWidth: 0, fontSize: 'var(--fs-body)', color: bodyColor(m.role), lineHeight: 1.5, wordBreak: 'break-word' }}>
               {m.author && m.role === 'a2a' && (
                 <span style={{ color: 'var(--role-violet)', fontWeight: 600, marginRight: 6 }}>{m.author}</span>
               )}
@@ -299,6 +302,7 @@ export function AgentStream({
       {lastSent && (
         <div
           data-last-sent={lastSent.state}
+          className="as-last"
           style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '0 16px 8px', fontSize: 'var(--fs-desc)', color: 'var(--tx-3)', minWidth: 0 }}
         >
           <span style={{ flex: 'none', color: 'var(--tx-4)' }}>You{lastSent.at ? ` · ${hhmm(lastSent.at)}` : ''}</span>
@@ -315,6 +319,7 @@ export function AgentStream({
           e.preventDefault()
           submit()
         }}
+        className="as-composer"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -346,10 +351,18 @@ export function AgentStream({
             fontSize: 'var(--fs-body)'
           }}
         />
-        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>{sending ? '…' : '⏎'}</span>
+        {modern ? (
+          // Modern: the same round send button as the agent chat, so every composer
+          // in the skin is sent the same way (Enter still works).
+          <button type="submit" className="md-send" aria-label={sending ? 'Sending' : 'Send message'} title="Send (Enter)" disabled={disabled || sending || !text.trim()}>
+            <Icon name={sending ? 'spinner' : 'arrow-up'} size={15} className={sending ? 'ad-spin' : undefined} />
+          </button>
+        ) : (
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>{sending ? '…' : '⏎'}</span>
+        )}
       </form>
       {note && (
-        <div role={note.tone === 'err' ? 'alert' : 'status'} style={{ margin: '0 16px 8px', fontSize: 'var(--fs-desc)', lineHeight: 1.45, color: sendToneColor(note.tone) }}>
+        <div role={note.tone === 'err' ? 'alert' : 'status'} className="as-note" style={{ margin: '0 16px 8px', fontSize: 'var(--fs-desc)', lineHeight: 1.45, color: sendToneColor(note.tone) }}>
           {note.text}
         </div>
       )}

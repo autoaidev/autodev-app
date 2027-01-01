@@ -127,14 +127,12 @@
   overflow-y: auto;
   padding: 0 8px 16px;
   scrollbar-gutter: stable;
-  /* A thin thumb that shows only while the list is pointed at or has focus: no
-     grey bar standing beside the names the rest of the time. */
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-  transition: scrollbar-color var(--dur) var(--ease);
+  --md-list-thumb: transparent;
 }
+/* Its thumb shows only while the list is pointed at or has focus (drawn by the
+   scrollbar rules in ui/skins/modern.css from this property). */
 .md-list:hover,
-.md-list:focus-within { scrollbar-color: var(--bd-field) transparent; }
+.md-list:focus-within { --md-list-thumb: var(--bd-field); }
 /* Room for the focus ring when a row is scrolled to the list's edge, and the ring
    drawn inside the row, so the list's edge never cuts it. */
 .md-list [data-nav] { scroll-margin: 6px 0; }
@@ -618,6 +616,16 @@
 .md-chead__role { overflow: hidden; text-overflow: ellipsis; }
 .md-chead__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); flex: none; }
 .md-chead__dot.is-live { background: var(--st-running); }
+/* The dot agrees with the word beside it: the same shape and colour per state as
+   the sidebar's .md-dot (a grey ring for Idle, not the green of Working). */
+.md-chead__dot[class*='is-'] { box-sizing: border-box; background: transparent; }
+.md-chead__dot.is-working,
+.md-chead__dot.is-live { background: var(--st-running); }
+.md-chead__dot.is-idle { border: 1.5px solid var(--tx-dim); }
+.md-chead__dot.is-attention { background: var(--st-needsyou); }
+.md-chead__dot.is-error { background: var(--st-error); }
+.md-chead__dot.is-waiting { border: 1.5px solid var(--st-needsyou); }
+.md-chead__dot.is-offline { border: 1.5px dashed var(--bd-field); }
 
 /* ── office header (Modern): one line. The title ellipsizes; secondary actions
    move into the ··· menu when the content is narrow (see officeHeader.ts). ── */
@@ -627,3 +635,31 @@
 .md-ohead__title { min-width: 56px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-ohead__actions { flex: none; flex-wrap: nowrap; }
 .md-ohead__count { font-family: var(--font-sans) !important; font-size: 13px !important; color: var(--tx-dim) !important; }
+
+/* ── empty state of a content pane (ModernEmpty) ──────────────────────────── */
+.md-empty {
+  margin: auto;
+  max-width: 400px;
+  padding: 32px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  font-family: var(--font-sans);
+}
+.md-empty__glyph {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  background: var(--surface-stage-2);
+  border: 1px solid var(--bd-1);
+  color: var(--tx-3);
+}
+.md-empty__title { font-size: 16px; font-weight: 600; letter-spacing: -.01em; color: var(--tx-hi); }
+.md-empty__body { font-size: 14px; line-height: 1.5; color: var(--tx-3); }
+.md-empty__action { margin-top: 12px; }
