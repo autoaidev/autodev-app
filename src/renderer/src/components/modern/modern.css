@@ -616,9 +616,16 @@
 .md-chead__role { overflow: hidden; text-overflow: ellipsis; }
 .md-chead__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--st-idle); flex: none; }
 .md-chead__dot.is-live { background: var(--st-running); }
-/* The dot agrees with the word beside it and with the sidebar's dot. */
+/* The dot agrees with the word beside it: the same shape and colour per state as
+   the sidebar's .md-dot (a grey ring for Idle, not the green of Working). */
+.md-chead__dot[class*='is-'] { box-sizing: border-box; background: transparent; }
+.md-chead__dot.is-working,
+.md-chead__dot.is-live { background: var(--st-running); }
+.md-chead__dot.is-idle { border: 1.5px solid var(--tx-dim); }
 .md-chead__dot.is-attention { background: var(--st-needsyou); }
 .md-chead__dot.is-error { background: var(--st-error); }
+.md-chead__dot.is-waiting { border: 1.5px solid var(--st-needsyou); }
+.md-chead__dot.is-offline { border: 1.5px dashed var(--bd-field); }
 
 /* ── office header (Modern): one line. The title ellipsizes; secondary actions
    move into the ··· menu when the content is narrow (see officeHeader.ts). ── */

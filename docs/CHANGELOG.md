@@ -8,8 +8,8 @@
 
 - Modern skin, design pass:
   - An office conversation (the Chat view, the feed under the cards and the table, and the Room) is laid out in the same 760px column as an agent's chat, with the same composer and round send button. It used to run the full width of the window with a monospace time gutter.
-  - A character that waits on you says so everywhere. The sidebar row, its dot, the Needs you block and the chat header now give the same "Needs you" the cards and the table already showed; before, they said "Idle".
-  - Empty panes say what to do next: "Pick an office", "No offices yet", and an empty office offers **Add character**.
+  - A character that waits on you says so everywhere. The sidebar row, its dot, the Needs you block and the chat header now give the same "Needs you" the cards and the table already showed; before, they said "Idle". The chat header's dot has the sidebar dot's shape and colour for every state, so an idle character is no longer shown with the green dot of a working one.
+  - Empty panes say what to do next: "Pick an office"; "No offices yet" offers **New office** and **Make app**; an empty office offers **Add character**.
   - The sidebar list keeps the skin's thin scrollbar on Windows and Linux (no arrow buttons), and the corner where two scrollbars meet is no longer a white square on a dark page.
 
 ### Fixed

@@ -264,7 +264,7 @@ export function AgentStream({
           </div>
         )}
         {messages.map((m) => (
-          <div key={m.id} className={'as-row' + (m.role === 'user' ? ' is-own' : '')} style={{ display: 'flex', gap: 12, padding: '5px 0', alignItems: 'baseline' }}>
+          <div key={m.id} className="as-row" style={{ display: 'flex', gap: 12, padding: '5px 0', alignItems: 'baseline' }}>
             <span
               className="as-time"
               style={{

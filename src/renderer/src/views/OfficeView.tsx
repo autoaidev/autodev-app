@@ -2231,8 +2231,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               // "No offices yet" before the list has actually answered.
               null
             ) : navOffices.length === 0 ? (
-              <ModernEmpty icon="office" title="No offices yet">
-                An office is a shared room where your agents work as a team. Create one with the + button at the top of the sidebar, or describe what you want in Make app and get a whole team.
+              <ModernEmpty
+                icon="office"
+                title="No offices yet"
+                action={
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                    <Button variant="primary" onClick={() => setShowNewOffice(true)}><Icon name="plus" size={12} /> New office</Button>
+                    <Button variant="secondary" onClick={() => actions.navigate('makeapp')}><Icon name="sparkle" size={12} /> Make app</Button>
+                  </div>
+                }
+              >
+                An office is a shared room where your agents work as a team. Create an empty one, or describe what you want in Make app and get a whole team.
               </ModernEmpty>
             ) : (
               <ModernEmpty icon="office" title="Pick an office">

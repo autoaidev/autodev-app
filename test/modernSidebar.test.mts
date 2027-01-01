@@ -53,6 +53,19 @@ test('a character the office says is waiting on a person: the same verdict as it
   assert.equal(nav.rowViewOf(base).status, 'Idle')
 })
 
+test('chat header dot: the same state as the sidebar dot', () => {
+  const base = { online: true, needsAuth: false, working: false }
+  // An idle character is a grey ring in the sidebar, so the header must not paint it green.
+  assert.equal(nav.chatHeadDotClass(nav.rowViewOf(base).dot, true), 'md-chead__dot is-idle')
+  assert.equal(nav.chatHeadDotClass(nav.rowViewOf({ ...base, working: true }).dot, true), 'md-chead__dot is-working')
+  assert.equal(nav.chatHeadDotClass(nav.rowViewOf({ ...base, waitingFor: 'Grok' }).dot, false), 'md-chead__dot is-waiting')
+  assert.equal(nav.chatHeadDotClass(nav.rowViewOf({ ...base, needsYou: true }).dot, false), 'md-chead__dot is-attention')
+  assert.equal(nav.chatHeadDotClass(nav.rowViewOf({ ...base, online: false }).dot, false), 'md-chead__dot is-offline')
+  // No dot given (an older caller): the live flag alone.
+  assert.equal(nav.chatHeadDotClass(undefined, true), 'md-chead__dot is-live')
+  assert.equal(nav.chatHeadDotClass(undefined, false), 'md-chead__dot')
+})
+
 test('status dot of a local agent', () => {
   const a = (o: Record<string, unknown>) => ({ path: '/w/x', name: 'x', running: true, activity: 'idle', tasks: { total: 0, remaining: 0, done: 0 }, ...o })
   assert.equal(side.agentDot(a({ activity: 'working' })), 'working')

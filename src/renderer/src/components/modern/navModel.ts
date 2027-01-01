@@ -137,6 +137,15 @@ export function rowViewOf(c: {
  */
 export type DotKind = 'working' | 'idle' | 'attention' | 'error' | 'waiting' | 'offline'
 
+/**
+ * The class of the dot in a character's chat header: the same state as its sidebar
+ * dot (`is-idle` is a grey ring, never the green of Working). `live` is the older
+ * working-or-idle flag, used only when the caller gives no dot.
+ */
+export function chatHeadDotClass(dot?: DotKind, live?: boolean): string {
+  return 'md-chead__dot' + (dot ? ` is-${dot}` : live ? ' is-live' : '')
+}
+
 /** Words for a dot, for screen readers and the collapsed rail's tooltips. */
 export function dotLabel(d: DotKind): string {
   switch (d) {

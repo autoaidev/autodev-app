@@ -4,6 +4,7 @@ import { OfficeAgent, ChatMessage, officeStatusWorking } from './officeTypes'
 import { ChatTab } from '@renderer/components/agent/ChatTab'
 import { AgentStream } from './AgentStream'
 import { ModernEmpty } from '../modern/ModernEmpty'
+import { chatHeadDotClass, type DotKind } from '../modern/navModel'
 
 /**
  * OfficeChat — the "Chat" view of the Office Team workspace (2c).
@@ -89,7 +90,7 @@ export interface OfficeChatProps {
    *  button that fixes it (a provider sign-in). Null when there is nothing to say. */
   renderNotice?: (a: OfficeAgent) => React.ReactNode
   /** The status word for that header (the cards' verdict); falls back to the office's. */
-  statusOf?: (a: OfficeAgent) => { label: string; live: boolean; dot?: 'working' | 'idle' | 'attention' | 'error' | 'waiting' | 'offline' }
+  statusOf?: (a: OfficeAgent) => { label: string; live: boolean; dot?: DotKind }
   /** Modern: opens "Add character". When given, the pane's empty states name the
    *  next step and offer it (Classic keeps its one-line notes). */
   onAddCharacter?: () => void
@@ -239,7 +240,8 @@ export function OfficeChat({
           {selected.isLeader && <LeaderBadge />}
         </div>
         <div className="md-chead__sub">
-          <span className={'md-chead__dot' + (st?.dot === 'attention' || st?.dot === 'waiting' ? ' is-attention' : st?.dot === 'error' ? ' is-error' : st?.live ? ' is-live' : '')} aria-hidden />
+          {/* The same dot as the character's sidebar row (navModel.rowViewOf). */}
+          <span className={chatHeadDotClass(st?.dot, st?.live)} aria-hidden />
           {st?.label}
           {selected.role ? <><span aria-hidden>·</span><span className="md-chead__role">{selected.role}</span></> : null}
           {selected.provider && <><span aria-hidden>·</span><ProviderChip provider={selected.provider} compact /></>}
