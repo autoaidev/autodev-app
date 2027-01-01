@@ -12,7 +12,7 @@
   ],
   "license": "MIT",
   "author": "Peter Ivanov <peter@microweber.com>",
-  "homepage": "https://autodev.code.aioffice.works",
+  "homepage": "https://app.pixeloffice.org",
   "bin": {
     "autodev-app": "bin/autodev-app.js"
   },

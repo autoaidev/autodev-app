@@ -20,7 +20,7 @@ autodev-app
 ## What you get
 
 A window that runs AutoDev agents for you: connect a character from your
-[office](https://autodev.code.aioffice.works), point it at a folder, and watch it
+[office](https://app.pixeloffice.org), point it at a folder, and watch it
 work — live output, sessions, and a file browser in one place. The `autodev` CLI is
 bundled, so you don't install it separately.
 
@@ -38,8 +38,8 @@ The `.deb` integrates with your desktop (menu entry, icon) and ships a properly
 `setuid` Chromium sandbox, which an unpacked AppImage cannot:
 
 ```bash
-wget https://autodev.code.aioffice.works/download/AutoDev-0.1.0-amd64.deb
-sudo apt install ./AutoDev-0.1.0-amd64.deb
+wget https://app.pixeloffice.org/download/AutoAIDev-desktop-latest.deb
+sudo apt install ./AutoAIDev-desktop-latest.deb
 ```
 
 ## Notes
@@ -48,8 +48,11 @@ sudo apt install ./AutoDev-0.1.0-amd64.deb
   package before anything is executed. A mismatch aborts.
 - **Disk**: the unpacked app is ~345 MB under `~/.cache/autodev-app/<version>/`.
   Delete that folder to reclaim it or to force a clean re-download.
+- **Download host**: the launcher fetches the release from
+  `https://app.pixeloffice.org/download`, the same public location the desktop
+  app's update feed uses.
 - **Self-hosting**: set `AUTODEV_APP_DOWNLOAD_BASE` to serve the artifact from your
-  own office (the pinned checksum still applies).
+  own host (the pinned checksum still applies). Trailing slashes are ignored.
 
 ## Why a launcher and not the app itself
 
