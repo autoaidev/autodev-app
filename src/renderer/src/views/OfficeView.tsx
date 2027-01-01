@@ -2265,11 +2265,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               </ModernEmpty>
             )
           ) : (
-          modern ? (
-          <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>
-            Select an office to view its characters.
-          </div>
-          ) : (
+          (
           // Classic: the stage says what the list on the left is showing, instead of
           // asking the user to pick from a list that is empty or failed to load.
           <div data-testid="office-stage-empty" role="status" style={{ margin: 'auto', maxWidth: 400, padding: 24, textAlign: 'center' }}>
