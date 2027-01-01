@@ -32,8 +32,17 @@ const ASSET = `AutoDev-${APP_VERSION}-x86_64.AppImage`;
 // before anything is executed — a truncated or tampered file must never run.
 const SHA256 = '240191a41f7a250e16d9761ea05780c00930a64cb6f2578d8d8085221eed76ab';
 
-// Overridable so a self-hosted office can serve its own build.
-const BASE = (process.env.AUTODEV_APP_DOWNLOAD_BASE || 'https://autodev.code.aioffice.works/download').replace(/\/+$/, '');
+// Public download host: the same generic update feed the desktop app publishes
+// to (electron-builder `publish.url`). A self-hosted copy overrides it with
+// AUTODEV_APP_DOWNLOAD_BASE. Trailing slashes are stripped so the asset path
+// is never `//`.
+const DEFAULT_DOWNLOAD_BASE = 'https://app.pixeloffice.org/download';
+
+function resolveDownloadBase(env = process.env) {
+  return String(env.AUTODEV_APP_DOWNLOAD_BASE || DEFAULT_DOWNLOAD_BASE).replace(/\/+$/, '');
+}
+
+const BASE = resolveDownloadBase();
 
 const CACHE = path.join(
   process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
@@ -274,7 +283,7 @@ async function main() {
   });
 }
 
-module.exports = { cleanEnv, sandboxPlan, sha256File, inUseByOther };
+module.exports = { cleanEnv, sandboxPlan, sha256File, inUseByOther, resolveDownloadBase, DEFAULT_DOWNLOAD_BASE };
 
 if (require.main === module) {
   main().catch((err) => die(err && err.stack ? err.stack : String(err)));

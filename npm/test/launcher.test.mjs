@@ -60,6 +60,39 @@ async function closedPort() {
   return port;
 }
 
+const PUBLIC_DOWNLOAD_BASE = 'https://app.pixeloffice.org/download';
+
+test('the default download base is the public update feed', () => {
+  const { resolveDownloadBase, DEFAULT_DOWNLOAD_BASE } = createRequire(import.meta.url)(BIN);
+  assert.strictEqual(DEFAULT_DOWNLOAD_BASE, PUBLIC_DOWNLOAD_BASE);
+  assert.strictEqual(resolveDownloadBase({}), PUBLIC_DOWNLOAD_BASE);
+  assert.strictEqual(resolveDownloadBase({ AUTODEV_APP_DOWNLOAD_BASE: '' }), PUBLIC_DOWNLOAD_BASE);
+  // The published package must not fall back to a development host.
+  assert.doesNotMatch(SRC, /aioffice\.works/);
+  const readme = fs.readFileSync(path.join(HERE, '..', 'README.md'), 'utf8');
+  assert.match(readme, new RegExp(PUBLIC_DOWNLOAD_BASE.replace(/[.]/g, '\\.')));
+  assert.doesNotMatch(readme, /aioffice\.works/);
+  assert.strictEqual(PKG.homepage, 'https://app.pixeloffice.org');
+  const feed = fs.readFileSync(path.join(HERE, '..', '..', 'electron-builder.yml'), 'utf8');
+  assert.match(
+    feed,
+    new RegExp(`url:\\s*${PUBLIC_DOWNLOAD_BASE.replace(/[.]/g, '\\.')}\\s*$`, 'm'),
+    'the launcher default must stay the electron-builder update feed'
+  );
+});
+
+test('AUTODEV_APP_DOWNLOAD_BASE overrides the download base', () => {
+  const { resolveDownloadBase } = createRequire(import.meta.url)(BIN);
+  assert.strictEqual(
+    resolveDownloadBase({ AUTODEV_APP_DOWNLOAD_BASE: 'https://example.test/releases/' }),
+    'https://example.test/releases'
+  );
+  assert.strictEqual(
+    resolveDownloadBase({ AUTODEV_APP_DOWNLOAD_BASE: 'http://127.0.0.1:9/download///' }),
+    'http://127.0.0.1:9/download'
+  );
+});
+
 test('the pinned version matches the app it downloads', () => {
   // ASSET is built from this version. Drift => a 404 on every first run.
   const app = JSON.parse(fs.readFileSync(path.join(HERE, '..', '..', 'package.json'), 'utf8'));
@@ -88,12 +121,19 @@ test('a file that fails the checksum is refused, not executed', async () => {
     res.end('not-a-app');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  // Trailing slash: the override must be stripped, and this host — not the
+  // public default — is the one the launcher actually fetches.
+  const base = `${origin}/`;
   const cache = scratch('autodev-launcher-');
   try {
     const r = await run({ AUTODEV_APP_DOWNLOAD_BASE: base, XDG_CACHE_HOME: cache });
     assert.strictEqual(r.status, 1, 'must exit non-zero on a checksum mismatch');
     assert.match(r.stderr, /checksum mismatch/i, 'must say why it refused');
+    assert.ok(
+      r.stderr.includes(`from ${origin}/AutoDev-${PKG.version}-x86_64.AppImage`),
+      'the env override, with its trailing slash removed, is the fetched URL'
+    );
     assert.ok(
       !fs.existsSync(path.join(cache, 'autodev-app', PKG.version, `AutoDev-${PKG.version}-x86_64.AppImage`)),
       'the rejected file must not be left behind where a later run could execute it'
@@ -108,9 +148,11 @@ test('an unreachable host explains itself instead of saying "fetch failed"', asy
   const cache = scratch('autodev-launcher-');
   try {
     const port = await closedPort();
-    const r = await run({ AUTODEV_APP_DOWNLOAD_BASE: `http://127.0.0.1:${port}`, XDG_CACHE_HOME: cache });
+    const override = `http://127.0.0.1:${port}/mirror/`;
+    const r = await run({ AUTODEV_APP_DOWNLOAD_BASE: override, XDG_CACHE_HOME: cache });
     assert.strictEqual(r.status, 1);
     assert.match(r.stderr, /could not reach/i, 'must name the failure');
+    assert.ok(r.stderr.includes('http://127.0.0.1:' + port + '/mirror'), 'the failure names the override host');
     assert.match(r.stderr, /ECONNREFUSED/, 'must surface the underlying cause, not just "fetch failed"');
   } finally {
     fs.rmSync(cache, { recursive: true, force: true });
