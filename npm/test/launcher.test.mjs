@@ -67,12 +67,24 @@ test('the default download base is the public update feed', () => {
   assert.strictEqual(DEFAULT_DOWNLOAD_BASE, PUBLIC_DOWNLOAD_BASE);
   assert.strictEqual(resolveDownloadBase({}), PUBLIC_DOWNLOAD_BASE);
   assert.strictEqual(resolveDownloadBase({ AUTODEV_APP_DOWNLOAD_BASE: '' }), PUBLIC_DOWNLOAD_BASE);
-  // The published package must not fall back to a development host.
-  assert.doesNotMatch(SRC, /aioffice\.works/);
   const readme = fs.readFileSync(path.join(HERE, '..', 'README.md'), 'utf8');
   assert.match(readme, new RegExp(PUBLIC_DOWNLOAD_BASE.replace(/[.]/g, '\\.')));
-  assert.doesNotMatch(readme, /aioffice\.works/);
   assert.strictEqual(PKG.homepage, 'https://app.pixeloffice.org');
+  // Everything the package ships names only the public host. An allowlist, so
+  // any other host (a development or staging one) fails here without this
+  // file having to name it.
+  const publicHost = new URL(PUBLIC_DOWNLOAD_BASE).host;
+  const shipped = { 'bin/autodev-app.js': SRC, 'README.md': readme, 'package.json': JSON.stringify(PKG) };
+  for (const [file, text] of Object.entries(shipped)) {
+    for (const [url] of text.matchAll(/https?:\/\/[^\s'"`)<>\]]+/g)) {
+      assert.strictEqual(new URL(url).host, publicHost, `${file} links to ${url}, not the public host`);
+    }
+  }
+  // A versioned file name in the README must be the current release (old ones
+  // are pruned from the host and 404).
+  for (const [name, version] of readme.matchAll(/AutoDev-(\d+\.\d+\.\d+)-/g)) {
+    assert.strictEqual(version, PKG.version, `README names ${name}, which is not the current release`);
+  }
   const feed = fs.readFileSync(path.join(HERE, '..', '..', 'electron-builder.yml'), 'utf8');
   assert.match(
     feed,

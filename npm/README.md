@@ -38,8 +38,8 @@ The `.deb` integrates with your desktop (menu entry, icon) and ships a properly
 `setuid` Chromium sandbox, which an unpacked AppImage cannot:
 
 ```bash
-wget https://app.pixeloffice.org/download/AutoDev-0.1.0-amd64.deb
-sudo apt install ./AutoDev-0.1.0-amd64.deb
+wget https://app.pixeloffice.org/download/AutoAIDev-desktop-latest.deb
+sudo apt install ./AutoAIDev-desktop-latest.deb
 ```
 
 ## Notes
