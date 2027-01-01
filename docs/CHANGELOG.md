@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.188 — 2027-01-01
+
+### Changed
+
+- Bundles AutoDev CLI 1.10.33: `autodev harness watch --task` prints a finished task's final state instead of exiting silently, and a reconnecting agent no longer rewrites or reloads skills the office sends again unchanged. The agent reports its skill version on connect, so an office that supports it answers with a short "unchanged" note instead of resending every skill.
+
 ## 0.3.187 — 2027-01-01
 
 ### Changed
