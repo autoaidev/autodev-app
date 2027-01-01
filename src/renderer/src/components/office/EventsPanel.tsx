@@ -4,6 +4,8 @@ import { OfficeAgent } from './officeTypes'
 import { EventRow, HEAD_KEEP, MAX_ROWS, cursorBefore, hasDetail as rowHasDetail, mergeEvents, slimEvent } from './eventsMerge'
 import { useOfficeEventsFeed } from '@renderer/services/officeEventsFeed'
 import { formatDateTime } from '@renderer/lib/dateFormat'
+import { useSkin } from '@renderer/services/skin'
+import { eventText } from './eventText'
 
 /**
  * EventsPanel — the office's LIVE server-side activity stream, with two views:
@@ -122,12 +124,14 @@ const detailPre: React.CSSProperties = {
  *  a poll that brings nothing new re-renders no rows at all. Pretty-JSON (the old
  *  70%-of-CPU hot spot) is computed ONLY while the row is expanded. */
 const EventItem = memo(function EventItem({
-  e, isOpen, showAgent, now, onToggle
+  e, isOpen, showAgent, now, plain, onToggle
 }: {
   e: EventRow
   isOpen: boolean
   showAgent: boolean
   now: number
+  /** Classic: say what a tool call did instead of its machine label (eventText). */
+  plain: boolean
   onToggle: (id: string) => void
 }): React.JSX.Element {
   const abs = absLabel(e.at)
@@ -175,7 +179,7 @@ const EventItem = memo(function EventItem({
         {expandable && (
           <span aria-hidden style={{ marginRight: 5, fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', display: 'inline-block', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform var(--dur) var(--ease)' }}>▸</span>
         )}
-        <span className="ev-text" style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', whiteSpace: isOpen ? 'pre-wrap' : 'normal' }}>{e.text}</span>
+        <span className="ev-text" style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-2)', wordBreak: 'break-word', whiteSpace: isOpen ? 'pre-wrap' : 'normal' }}>{plain ? eventText(e) : e.text}</span>
         {/* In All-events mode, tag each row with its agent name (muted, right-aligned). */}
         {showAgent && e.agentName && (
           <span className="ev-agent" style={{ display: 'block', marginTop: 1, textAlign: 'right', fontSize: 'var(--fs-tiny)', color: 'var(--tx-dim)', fontWeight: 600 }}>
@@ -245,6 +249,8 @@ export function EventsPanel({
   width?: number
 }): React.JSX.Element {
   const [mode, setMode] = useState<Mode>(lockAgent ? 'agent' : 'all')
+  // Classic words a tool event by what it did (eventText); Modern keeps its own text.
+  const plain = useSkin().skin !== 'modern'
   const [events, setEvents] = useState<EventRow[]>([])
   const [loaded, setLoaded] = useState(false)
   const [stale, setStale] = useState(false) // last poll failed → show "reconnecting…"
@@ -373,11 +379,13 @@ export function EventsPanel({
     if (!q) return events
     return events.filter((e) =>
       e.text.toLowerCase().includes(q) ||
+      // …and what the row actually shows, so a search for a command or a file finds it.
+      (plain && eventText(e).toLowerCase().includes(q)) ||
       (e.tool ?? '').toLowerCase().includes(q) ||
       evtLabel(e.evt).toLowerCase().includes(q) ||
       (e.agentName ?? '').toLowerCase().includes(q)
     )
-  }, [events, query])
+  }, [events, query, plain])
 
   // Newest-first: "follow newest" == stay pinned to the TOP. Only snap up when the
   // reader is already near the top, so a poll can't yank scrollback mid-read.
@@ -470,7 +478,7 @@ export function EventsPanel({
               </div>
             )}
             {filtered.map((e) => (
-              <EventItem key={e.id} e={e} isOpen={expanded.has(e.id)} showAgent={effectiveMode === 'all'} now={now} onToggle={toggleExpanded} />
+              <EventItem key={e.id} e={e} isOpen={expanded.has(e.id)} showAgent={effectiveMode === 'all'} now={now} plain={plain} onToggle={toggleExpanded} />
             ))}
             {trimmed && !query.trim() && (
               <div style={noticeStyle}>

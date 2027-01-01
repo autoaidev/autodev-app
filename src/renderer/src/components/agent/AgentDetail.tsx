@@ -465,7 +465,7 @@ function AgentDetailView({
         <>
         {/* header — the center pane's titled cap (agent name), on a lifted band with a
             strong seam so the stage announces itself as the primary work surface */}
-        <div style={{ padding: 'calc(var(--pad-head-y) + 1px) var(--pad-x) calc(var(--pad-head-y) - 1px)', background: 'var(--bg-detail-cap)', borderBottom: '1px solid var(--bd-seam)', overflow: 'hidden' }}>
+        <div className="ad-agent-head" style={{ padding: 'calc(var(--pad-head-y) + 1px) var(--pad-x) calc(var(--pad-head-y) - 1px)', background: 'var(--bg-detail-cap)', borderBottom: '1px solid var(--bd-seam)', overflow: 'hidden' }}>
           {/* min-width:0 lets the name column shrink+ellipsis; flexWrap lets the button
               cluster drop to a second line on a narrow window rather than overflowing and
               propagating a window-wide horizontal scrollbar. */}
@@ -511,8 +511,10 @@ function AgentDetailView({
                 <span style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-dim)' }}>done</span>
               </span>
             )}
-            {/* Wraps: at 1024px the row clipped "Open in Pixel Office" and hid the ··· menu. */}
-            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, rowGap: 4, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0 }}>
+            {/* One row of actions. When the pane is narrow the three secondary actions
+                keep their icon and drop their label (ui/skins/classic.css), so the
+                cluster stays on one line instead of wrapping ··· onto a row of its own. */}
+            <div className="ad-agent-head__actions" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, rowGap: 4, flexWrap: 'wrap', justifyContent: 'flex-end', minWidth: 0 }}>
               {/* ONE primary CTA per view — Start is the accent-gradient hero; every
                   other header action is demoted to ghost so the eye lands on Start.
                   Shared Start/Stop/Restart cluster (button variant) — same decision
@@ -530,8 +532,8 @@ function AgentDetailView({
                 onStop={onStop}
                 onRestart={onRestart}
               />
-              <Button size="sm" variant="ghost" onClick={onOpenFolder}>
-                <Icon name="folder" size={12} /> Open folder
+              <Button size="sm" variant="ghost" onClick={onOpenFolder} title="Open this agent’s folder" aria-label="Open folder">
+                <Icon name="folder" size={12} /> <span className="ad-act-label">Open folder</span>
               </Button>
               <span
                 title={remoteBlocked ? (remoteGate.reason ?? undefined) : undefined}
@@ -542,7 +544,7 @@ function AgentDetailView({
                 variant="ghost"
                 disabled={remoteBlocked}
                 onClick={() => { if (!remoteBlocked) setRemoteOpen(true) }}
-                aria-label={remoteBlocked && remoteGate.reason ? `Run remotely. ${remoteGate.reason}` : undefined}
+                aria-label={remoteBlocked && remoteGate.reason ? `Run remotely. ${remoteGate.reason}` : remoteRun?.phase === 'running' ? 'Remote run in progress' : remoteRun?.phase === 'succeeded' ? 'Remote run: pull request ready' : 'Run remotely'}
                 title={remoteBlocked ? undefined : 'Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login'}
                 style={remoteBlocked ? { pointerEvents: 'none' } : undefined}
               >
@@ -551,7 +553,7 @@ function AgentDetailView({
                 ) : remoteRun?.phase === 'succeeded' ? (
                   <><Icon name="check" size={12} color="var(--st-done)" /> PR ready</>
                 ) : (
-                  <><Icon name="office" size={12} /> Run remotely</>
+                  <><Icon name="office" size={12} /> <span className="ad-act-label">Run remotely</span></>
                 )}
               </Button>
               </span>
@@ -561,8 +563,9 @@ function AgentDetailView({
                   variant="ghost"
                   onClick={() => void window.api.openExternal(officeWebUrl)}
                   title="Open this office (and agent) in the Pixel Office web app"
+                  aria-label="Open in Pixel Office"
                 >
-                  <Icon name="external" size={12} /> Open in Pixel Office
+                  <Icon name="external" size={12} /> <span className="ad-act-label">Open in Pixel Office</span>
                 </Button>
               )}
               <Button size="sm" variant="ghost" onClick={(e) => onMenu(e as unknown as React.MouseEvent, agent)} aria-label="More actions">

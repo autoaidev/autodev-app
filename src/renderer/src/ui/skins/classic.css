@@ -1,0 +1,37 @@
+/*
+ * Classic skin — layout and polish rules that belong to the Classic look only.
+ *
+ * Classic's TOKENS stay in ui/theme.css (no skin attribute needed). This file holds
+ * the few rules that must not reach the Modern skin: either they target classes that
+ * only the Classic branch of a component renders (`.ad-agent-head`, …), or they are
+ * scoped with `:root:not([data-skin='modern'])` where the markup is shared.
+ */
+
+/* ── Agents: the agent header ────────────────────────────────────────────────────
+ * The header is its own size container, so its action row reacts to the width of
+ * the centre pane (which depends on the rail, the Inspector and the window), not to
+ * the window alone. The secondary actions sit a little closer together so the whole
+ * cluster fits one line at the default window size, and in a narrower pane they keep
+ * their icon and tooltip and drop their label: Stop, Restart and the ··· menu stay
+ * on one line with them instead of ··· wrapping onto a row of its own. */
+.ad-agent-head { container: ad-agent-head / inline-size; }
+.ad-agent-head__actions { gap: 4px !important; }
+.ad-agent-head__actions button { padding-inline: 8px !important; }
+@container ad-agent-head (max-width: 580px) {
+  .ad-agent-head__actions .ad-act-label { display: none; }
+}
+
+/* ── Chat (Agents → Chat, Office → Team → Chat) ──────────────────────────────────
+ * The feed is a size container: in a narrow conversation column a bubble may use
+ * nearly the whole width, instead of 82% of an already small pane (four words to a
+ * line). The composer's hint is one line, cut with an ellipsis, rather than a
+ * second placeholder line that made the one-row field show scroll arrows. */
+:root:not([data-skin='modern']) .dv-chat__feed { container: dv-chat-feed / inline-size; }
+@container dv-chat-feed (max-width: 520px) {
+  :root:not([data-skin='modern']) .dv-chat__row { max-width: 96%; }
+}
+:root:not([data-skin='modern']) .dv-chat__composer textarea::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

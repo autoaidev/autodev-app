@@ -78,6 +78,10 @@ export interface OfficeChatProps {
    * in the app sidebar, so the Chat view is the conversation alone.
    */
   hideList?: boolean
+  /** Width of the character list (Classic). Default 280. */
+  listWidth?: number
+  /** Show the character list as avatars only, for a narrow window (Classic). */
+  compactList?: boolean
   /**
    * The selected character's action controls (Operate / Stop / pin / ⋯ — the same
    * ones its card has). When given, ONE header with them sits above the pane in
@@ -97,12 +101,15 @@ function ChatListRow({
   selected,
   preview,
   time,
+  compact = false,
   onSelect
 }: {
   agent: OfficeAgent
   selected: boolean
   preview: string
   time: string
+  /** Avatar only: the name and the preview move into the tooltip. */
+  compact?: boolean
   onSelect: () => void
 }): React.JSX.Element {
   const [hover, setHover] = React.useState(false)
@@ -114,14 +121,16 @@ function ChatListRow({
       onClick={onSelect}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      title={agent.name}
+      title={compact ? `${agent.name} — ${preview}` : agent.name}
+      aria-label={compact ? `${agent.name}, ${preview}` : undefined}
       style={{
         display: 'flex',
         alignItems: 'center',
+        justifyContent: compact ? 'center' : undefined,
         gap: 10,
         width: '100%',
         textAlign: 'left',
-        padding: '9px 10px',
+        padding: compact ? '4px 0' : '9px 10px',
         borderRadius: 'var(--r-card)',
         border: `1px solid ${agent.isLeader && !selected ? 'var(--leader-bd)' : 'transparent'}`,
         background: selected ? 'var(--bg-accent-soft)' : hover ? 'var(--bg-hover)' : agent.isLeader ? 'var(--leader-wash)' : 'transparent',
@@ -143,7 +152,7 @@ function ChatListRow({
         online={agent.online}
         title={agent.name}
       />
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {!compact && <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span
             style={{
@@ -176,7 +185,7 @@ function ChatListRow({
         >
           {preview}
         </span>
-      </div>
+      </div>}
     </button>
   )
 }
@@ -198,6 +207,8 @@ export function OfficeChat({
   onOpenAgent,
   onSteer,
   hideList = false,
+  listWidth = 280,
+  compactList = false,
   renderActions,
   renderNotice,
   statusOf
@@ -254,7 +265,7 @@ export function OfficeChat({
       {/* LEFT — scrollable sidebar listing every character. */}
       {!hideList && <div
         style={{
-          width: 280,
+          width: listWidth,
           flex: 'none',
           borderRight: '1px solid var(--bd-2)',
           background: 'var(--bg-sidebar)',
@@ -264,8 +275,13 @@ export function OfficeChat({
         }}
       >
         <div
+          title={compactList ? `${agents.length} character${agents.length === 1 ? '' : 's'}` : undefined}
           style={{
-            padding: '11px 14px 9px',
+            padding: compactList ? '11px 0 9px' : '11px 14px 9px',
+            textAlign: compactList ? 'center' : undefined,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
             borderBottom: '1px solid var(--bd-2)',
             fontSize: 'var(--fs-desc)',
             fontWeight: 600,
@@ -274,14 +290,16 @@ export function OfficeChat({
             color: 'var(--tx-dim)'
           }}
         >
-          Characters · {agents.length}
+          {compactList ? agents.length : `Characters · ${agents.length}`}
         </div>
         <div
           role="listbox"
           aria-label="Office characters"
-          style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 3 }}
+          style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: compactList ? '8px 4px' : 8, display: 'flex', flexDirection: 'column', gap: 3 }}
         >
           {agents.length === 0 ? (
+            // The avatar-only column has no room for a sentence; the pane beside it says it.
+            compactList ? null :
             <div style={{ padding: '18px 10px', fontSize: 'var(--fs-desc)', color: 'var(--tx-5)' }}>
               No characters in this office yet.
             </div>
@@ -293,6 +311,7 @@ export function OfficeChat({
                 selected={a.id === selected?.id}
                 preview={previewFor(a)}
                 time={relAgo(lastActivity.get(a.id))}
+                compact={compactList}
                 onSelect={() => onSelect(a.id)}
               />
             ))

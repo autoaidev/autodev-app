@@ -3,6 +3,7 @@ import type { CSSProperties, DragEvent, FormEvent } from 'react'
 import { Button, Chip, Icon, IconButton, Modal, SearchInput, SegmentedTabs } from '@renderer/ui'
 import { urlChipLabel, type StartChip } from '../../../../shared/startFlow'
 import { useStartFlow, type StartFlowOptions } from './useStartFlow'
+import { useSkin } from '@renderer/services/skin'
 
 const field: CSSProperties = {
   width: '100%',
@@ -30,6 +31,10 @@ function chipText(chip: StartChip): string {
 }
 
 function Switch({ on, label, disabled, onClick }: { on: boolean; label: string; disabled?: boolean; onClick: () => void }): JSX.Element {
+  // Classic: the same switch the Settings rows use (grey knob when off, white on the
+  // accent when on). The knob used to be the heading colour in both states, so an
+  // off switch showed a black dot that read as "on" in the light theme.
+  const classic = useSkin().skin !== 'modern'
   return (
     <button
       type="button"
@@ -59,18 +64,20 @@ function Switch({ on, label, disabled, onClick }: { on: boolean; label: string; 
           height: 18,
           borderRadius: 99,
           background: on ? 'var(--accent)' : 'var(--bg-input)',
-          border: '1px solid var(--bd-1)'
+          border: `1px solid ${classic && on ? 'var(--accent)' : 'var(--bd-1)'}`,
+          transition: classic ? 'background var(--dur) var(--ease)' : undefined
         }}
       >
         <span
           style={{
             position: 'absolute',
             top: 1,
-            left: on ? 16 : 1,
+            left: on ? (classic ? 17 : 16) : 1,
             width: 14,
             height: 14,
             borderRadius: 99,
-            background: 'var(--tx-hi)'
+            background: classic ? (on ? 'var(--tx-onaccent)' : 'var(--tx-4)') : 'var(--tx-hi)',
+            transition: classic ? 'left var(--dur) var(--ease)' : undefined
           }}
         />
       </span>
