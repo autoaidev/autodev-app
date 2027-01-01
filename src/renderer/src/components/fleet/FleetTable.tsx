@@ -1,10 +1,10 @@
 import { memoRow } from '@renderer/lib/stableMemo'
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import { fleetColumns } from './fleetColumns'
 import { Icon, StatusPill, AgentAvatar, ProviderChip, LeaderBadge } from '@renderer/ui'
 import { ModelSelect } from '@renderer/components/ModelSelect'
 import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
-import { useModelCatalog, effectiveModelDisplay, modelsForFamily, type ModelCatalogEntry } from '@renderer/lib/providers'
+import { useModelCatalog, effectiveModelDisplay, type ModelCatalogEntry } from '@renderer/lib/providers'
 import { providerAccent } from '@renderer/services/identity'
 import {
   AgentState,
@@ -221,7 +221,6 @@ function ModelCell({
   const [draft, setDraft] = useState('')
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null)
   const vendor = a.provider || ''
-  const known = useMemo(() => new Set(modelsForFamily(catalog, vendor).map((m) => m.id)), [catalog, vendor])
 
   const commit = async (id: string, collapse: boolean): Promise<void> => {
     setSaving(true)
@@ -250,14 +249,17 @@ function ModelCell({
           compact
           vendor={vendor}
           value={draft}
-          onChange={(id) => {
+          onChange={(id, source) => {
             setDraft(id)
             if (debounce.current) {
               clearTimeout(debounce.current)
               debounce.current = null
             }
-            // '' (Provider default) or a known catalog id is a discrete pick.
-            if (id === '' || known.has(id)) void commit(id, true)
+            // A pick from the dropdown (Provider default or a listed model) saves
+            // and closes. Typing into Custom… always debounces, so a half-typed id
+            // that happens to be a listed model (claude-opus-5 on the way to
+            // claude-opus-5-5) is not saved and the editor stays open.
+            if (source === 'menu') void commit(id, true)
             else debounce.current = setTimeout(() => void commit(id, false), 500)
           }}
         />

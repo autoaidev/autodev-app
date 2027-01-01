@@ -72,7 +72,7 @@ export function anyRunning(agents: AgentState[]): boolean {
 }
 
 /**
- * The MODEL cell's text. The commonest value, "Provider default (Opus 4.8)", was cut
+ * The MODEL cell's text. The commonest value, "Provider default (Opus 5.5)", was cut
  * to "Provider default (…" at every window width — the one word that differs between
  * rows was the part that got cut. Lead with the model; the column stays narrow.
  */

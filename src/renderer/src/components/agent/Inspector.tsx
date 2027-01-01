@@ -511,7 +511,7 @@ function SetupSection({ agent, configRev, onEditSetup, onEditMcp }: { agent: Age
                 // committing-on-select isn't a surprise (the Setup modal batches; this
                 // inline control saves instantly).
                 // (the hint now sits under the dropdown: beside the value it cut
-                // "Provider default (Opus 4.8)" down to "Provider def…")
+                // "Provider default (Opus 5.5)" down to "Provider def…")
                 null
               ))}
           </div>
