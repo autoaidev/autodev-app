@@ -6,6 +6,16 @@
 
 - Claude model pickers list the current family: Fable 5.2 (`claude-fable-5-2`), Opus 5.5 (`claude-opus-5-5`), Sonnet 5.5 (`claude-sonnet-5-5`) and Haiku 5.5 (`claude-haiku-5-5`), each with a 1M context window. Opus 5.5 is the default. Opus 5, Opus 4.8, Sonnet 5 and Haiku 4.5 (200K) stay on the list after them. A saved older Claude model id is still recognised and is not rewritten.
 
+- Modern skin, design pass:
+  - An office conversation (the Chat view, the feed under the cards and the table, and the Room) is laid out in the same 760px column as an agent's chat, with the same composer and round send button. It used to run the full width of the window with a monospace time gutter.
+  - A character that waits on you says so everywhere. The sidebar row, its dot, the Needs you block and the chat header now give the same "Needs you" the cards and the table already showed; before, they said "Idle".
+  - Empty panes say what to do next: "Pick an office", "No offices yet", and an empty office offers **Add character**.
+  - The sidebar list keeps the skin's thin scrollbar on Windows and Linux (no arrow buttons), and the corner where two scrollbars meet is no longer a white square on a dark page.
+
+### Fixed
+
+- Escape closes an agent's "More actions" menu.
+
 ## 0.3.186 — 2026-12-31
 
 ### Changed

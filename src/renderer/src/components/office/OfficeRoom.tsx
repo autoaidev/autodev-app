@@ -304,7 +304,7 @@ export function OfficeRoom({
             }}
           />
           {modern ? (
-            <button type="submit" className="md-send" aria-label="Send message" title="Send (Enter)" disabled={disabled || !text.trim()}>
+            <button type="submit" className="md-send" aria-label="Send message" title="Send (Enter)" disabled={disabled || !(mentioned ? mentioned.rest : text).trim()}>
               <Icon name="arrow-up" size={15} />
             </button>
           ) : (

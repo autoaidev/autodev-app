@@ -2226,7 +2226,11 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               </div>
             </div>
           ) : modern ? (
-            navOffices.length === 0 ? (
+            navState !== 'ready' ? (
+              // Still loading, or the list failed: the sidebar says which. Never
+              // "No offices yet" before the list has actually answered.
+              null
+            ) : navOffices.length === 0 ? (
               <ModernEmpty icon="office" title="No offices yet">
                 An office is a shared room where your agents work as a team. Create one with the + button at the top of the sidebar, or describe what you want in Make app and get a whole team.
               </ModernEmpty>

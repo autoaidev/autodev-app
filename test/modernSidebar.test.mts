@@ -40,6 +40,19 @@ test('status dot of an office character: one state each', () => {
   for (const c of [{ ...base, needsAuth: true }, { ...base, online: false, paneEnd: 'error' as const }]) assert.equal(nav.rowViewOf(c).pin, true)
 })
 
+test('a character the office says is waiting on a person: the same verdict as its card', () => {
+  const base = { online: true, needsAuth: false, working: false }
+  const v = nav.rowViewOf({ ...base, needsYou: true, role: 'Frontend' })
+  assert.equal(v.status, 'Needs you', 'the word the card and the table show')
+  assert.equal(v.dot, 'attention')
+  assert.equal(v.pin, true, 'listed in the Needs you block')
+  // Offline wins (a stale flag on a character nobody runs), and so does an outage.
+  assert.equal(nav.rowViewOf({ ...base, online: false, needsYou: true }).status, 'Offline')
+  assert.equal(nav.rowViewOf({ ...base, needsYou: true, waitingFor: 'Grok' }).pin, false)
+  // Not said → unchanged.
+  assert.equal(nav.rowViewOf(base).status, 'Idle')
+})
+
 test('status dot of a local agent', () => {
   const a = (o: Record<string, unknown>) => ({ path: '/w/x', name: 'x', running: true, activity: 'idle', tasks: { total: 0, remaining: 0, done: 0 }, ...o })
   assert.equal(side.agentDot(a({ activity: 'working' })), 'working')

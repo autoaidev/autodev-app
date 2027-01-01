@@ -257,6 +257,16 @@
   background-clip: content-box;
 }
 :root[data-skin='modern'] ::-webkit-scrollbar-thumb:hover { background-color: var(--bd-field); }
+/* The sidebar list: the same thin thumb, shown only while the list is pointed at or has focus:
+   no grey bar standing beside the names the rest of the time. Drawn with the
+   -webkit- parts like every other scroll area of the skin (the standard
+   scrollbar-width / scrollbar-color switch the list to the system scrollbar, which
+   brings arrow buttons with it on Windows and Linux). The colour comes from a
+   property the list sets on itself (components/modern/modern.css): a scrollbar part
+   is only restyled when its list's own style changes, not on a bare :hover. */
+:root[data-skin='modern'] .md-list::-webkit-scrollbar-thumb { background-color: var(--md-list-thumb, transparent); }
+/* Where a horizontal and a vertical bar meet: no white square on a dark page. */
+:root[data-skin='modern'] ::-webkit-scrollbar-corner { background: transparent; }
 
 /* The focus ring is the one place a monochrome accent would vanish on a light
  * button, so it keeps a visible blue in both palettes. */
@@ -391,6 +401,7 @@
 :root[data-skin='modern'] .as-note { margin: 0 calc(max(24px, (100% - 760px) / 2) + 16px) 14px !important; }
 :root[data-skin='modern'] .as-dock { margin: 0 max(24px, calc((100% - 760px) / 2)) 20px !important; }
 :root[data-skin='modern'] .as-dock .as-composer { margin: 0 !important; }
+:root[data-skin='modern'] .as-feed .dv-md { font-size: 14px !important; line-height: 1.5 !important; }
 :root[data-skin='modern'] .as-roomsub { font-family: var(--font-sans) !important; color: var(--tx-dim) !important; }
 
 /* ---- agent detail: the composer of the Activity tab lines up with the chat ---- */

@@ -239,7 +239,7 @@ export function OfficeChat({
           {selected.isLeader && <LeaderBadge />}
         </div>
         <div className="md-chead__sub">
-          <span className={'md-chead__dot' + (st && 'dot' in st && (st.dot === 'attention' || st.dot === 'waiting') ? ' is-attention' : st && 'dot' in st && st.dot === 'error' ? ' is-error' : st?.live ? ' is-live' : '')} aria-hidden />
+          <span className={'md-chead__dot' + (st?.dot === 'attention' || st?.dot === 'waiting' ? ' is-attention' : st?.dot === 'error' ? ' is-error' : st?.live ? ' is-live' : '')} aria-hidden />
           {st?.label}
           {selected.role ? <><span aria-hidden>·</span><span className="md-chead__role">{selected.role}</span></> : null}
           {selected.provider && <><span aria-hidden>·</span><ProviderChip provider={selected.provider} compact /></>}
