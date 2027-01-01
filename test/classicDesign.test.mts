@@ -129,7 +129,12 @@ test('office error: the IPC wrapper and the endpoint never reach the user', () =
   assert.match(friendlyOfficeError('/api/agents → 403'), /not allowed/)
   assert.match(friendlyOfficeError('/api/agents → 418'), /error 418/)
   assert.doesNotMatch(friendlyOfficeError('/api/agents → 409'), /try again/i)
-  assert.equal(friendlyOfficeError('/api/agents → 302'), '/api/agents → 302')
+  // Every status says what to do next, and none shows the endpoint.
+  assert.match(friendlyOfficeError('/api/agents → 403'), /Ask the office owner|reconnect/)
+  assert.match(friendlyOfficeError('/api/offices → 404'), /Try again/)
+  const redirect = friendlyOfficeError('/api/agents → 302')
+  assert.match(redirect, /status 302/)
+  assert.doesNotMatch(redirect, /\/api\//)
 })
 
 test('office error: a message that is already a sentence is kept', () => {

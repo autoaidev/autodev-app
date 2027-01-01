@@ -544,7 +544,7 @@ function AgentDetailView({
                 variant="ghost"
                 disabled={remoteBlocked}
                 onClick={() => { if (!remoteBlocked) setRemoteOpen(true) }}
-                aria-label={remoteBlocked && remoteGate.reason ? `Run remotely. ${remoteGate.reason}` : remoteRun?.phase === 'running' ? 'Remote run in progress' : remoteRun?.phase === 'succeeded' ? 'Remote run: pull request ready' : 'Run remotely'}
+                aria-label={remoteBlocked && remoteGate.reason ? `Run remotely. ${remoteGate.reason}` : remoteRun?.phase === 'running' || remoteRun?.phase === 'succeeded' ? undefined : 'Run remotely'}
                 title={remoteBlocked ? undefined : 'Run a task on this folder on a cloud VM — the pull request is opened with your GitHub login'}
                 style={remoteBlocked ? { pointerEvents: 'none' } : undefined}
               >

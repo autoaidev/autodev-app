@@ -2253,7 +2253,10 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 <div style={{ margin: '6px 0 16px', fontSize: 'var(--fs-meta)', color: 'var(--tx-dim)', lineHeight: 1.55 }}>
                   {friendlyOfficeError(office.listError)} Agents on this computer keep running in the meantime.
                 </div>
-                <Button variant="primary" onClick={onRetry}><Icon name="restart" size={11} /> Try again</Button>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <Button variant="primary" onClick={onRetry}><Icon name="restart" size={11} /> Try again</Button>
+                  <Button variant="secondary" danger onClick={onReconnect}>Reconnect</Button>
+                </div>
               </>
             ) : office.loading && !office.loaded ? (
               <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-4)' }}>Loading your offices…</div>

@@ -4,6 +4,14 @@
 
 ### Changed
 
+- Classic skin, design pass:
+  - Office → Team → Chat keeps the conversation readable on a small window: the Events rail narrows first, then the character list gets narrower, then it shows avatars only. Before, at the default window size the conversation was under 300px wide.
+  - Event rows, character cards and the chat list say what a tool call did (the command, the file, the search) instead of a machine label such as `tool_start · Bash`.
+  - A failed office request is a plain sentence that says what to do (try again, reconnect, ask the owner) instead of an internal error with the endpoint and the status code.
+  - The Office stage says why it is empty: offices still loading, a list that could not be loaded (with **Try again** and **Reconnect**), or no offices yet (with **New office**).
+  - The agent header keeps its actions on one line in a narrow pane: Open folder, Run remotely and Open in Pixel Office keep their icon and tooltip and drop their label.
+  - The Start screen's switches are grey when off and light on the accent when on, like the Settings switches.
+
 - Claude model pickers list the current family: Fable 5.2 (`claude-fable-5-2`), Opus 5.5 (`claude-opus-5-5`), Sonnet 5.5 (`claude-sonnet-5-5`) and Haiku 5.5 (`claude-haiku-5-5`), each with a 1M context window. Opus 5.5 is the default. Opus 5, Opus 4.8, Sonnet 5 and Haiku 4.5 (200K) stay on the list after them. A saved older Claude model id is still recognised and is not rewritten.
 
 ## 0.3.186 — 2026-12-31

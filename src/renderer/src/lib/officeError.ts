@@ -22,11 +22,13 @@ export function friendlyOfficeError(raw: string | null | undefined): string {
   const m = text.match(ENDPOINT_STATUS)
   if (!m) return text
   const status = Number(m[1])
-  if (status < 400) return text
+  // A redirect or other non-error status where an answer was expected: usually the
+  // sign-in ended on the way. Never show the bare endpoint.
+  if (status < 400) return `Pixel Office gave an unexpected answer (status ${status}). Try again; if it keeps happening, reconnect.`
   if (status >= 500) return `Pixel Office had a problem on its side (error ${status}). Try again in a moment.`
   if (status === 429) return 'Pixel Office is getting too many requests from this account. Wait a minute, then try again.'
-  if (status === 404) return 'Pixel Office could not find that. It may have been deleted. Refresh the list.'
-  if (status === 403) return 'This account is not allowed to do that in Pixel Office.'
+  if (status === 404) return 'Pixel Office could not find that. It may have been deleted. Try again to refresh the list.'
+  if (status === 403) return 'This account is not allowed to do that in Pixel Office. Ask the office owner for access, or reconnect with another account.'
   if (status === 401) return 'Your Pixel Office sign-in has expired. Reconnect to sign in again.'
   return `Pixel Office could not do that (error ${status}).`
 }
