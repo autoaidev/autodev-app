@@ -3,6 +3,7 @@ import { AgentAvatar, Icon } from '@renderer/ui'
 import { OfficeAgent, authorColor, hhmm } from './officeTypes'
 import type { RoomEntry } from '@renderer/services/officeService'
 import { renderMarkdown } from '../agent/useMarkdown'
+import { useSkin } from '@renderer/services/skin'
 import '../agent/markdown.css'
 
 /**
@@ -104,7 +105,7 @@ const RoomFeedRow = React.memo(function RoomFeedRow({ e, a }: { e: RoomEntry; a:
           {e.msg.author && e.msg.role === 'a2a' && (
             <span style={{ fontSize: 'var(--fs-tiny)', color: 'var(--role-violet)' }}>{e.msg.author}</span>
           )}
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>
+          <span className="as-time" style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>
             {hhmm(e.msg.at)}
           </span>
         </div>
@@ -134,6 +135,7 @@ export function OfficeRoom({
   onSend,
   loading
 }: OfficeRoomProps): React.JSX.Element {
+  const modern = useSkin().skin === 'modern'
   const [text, setText] = useState('')
   // The composer's explicit target (a character id). Empty → fall back to the top
   // character (the PM). Retargeted by the dropdown or an @mention.
@@ -197,7 +199,7 @@ export function OfficeRoom({
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '11px 16px', borderBottom: '1px solid var(--bd-2)' }}>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ fontSize: 'var(--fs-body)', fontWeight: 700, color: 'var(--tx-hi)' }}>Room</div>
-          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--role-violet)', marginTop: 2 }}>
+          <div className="as-roomsub" style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--role-violet)', marginTop: 2 }}>
             #{officeName.toLowerCase().replace(/\s+/g, '-')} · {agents.length} character{agents.length === 1 ? '' : 's'}
           </div>
         </div>
@@ -222,7 +224,7 @@ export function OfficeRoom({
       </div>
 
       {/* unified stream */}
-      <div ref={bodyRef} onScroll={onScroll} style={{ flex: 1, overflow: 'auto', padding: '10px 16px', minHeight: 0 }}>
+      <div ref={bodyRef} onScroll={onScroll} className="as-feed" style={{ flex: 1, overflow: 'auto', padding: '10px 16px', minHeight: 0 }}>
         {entries.length === 0 && (
           <div style={{ fontSize: 'var(--fs-desc)', color: 'var(--tx-faint)', padding: '8px 0' }}>
             {loading ? 'Loading the room…' : 'No room chatter yet.'}
@@ -234,7 +236,7 @@ export function OfficeRoom({
       </div>
 
       {/* agent-targeted composer — NO broadcast: every message goes to ONE character */}
-      <div style={{ margin: '0 14px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="as-dock" style={{ margin: '0 14px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-desc)', color: 'var(--tx-4)' }}>
           <span>To</span>
           <select
@@ -272,6 +274,7 @@ export function OfficeRoom({
             e.preventDefault()
             submit()
           }}
+          className="as-composer"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -300,7 +303,13 @@ export function OfficeRoom({
               fontSize: 'var(--fs-body)'
             }}
           />
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>⏎</span>
+          {modern ? (
+            <button type="submit" className="md-send" aria-label="Send message" title="Send (Enter)" disabled={disabled || !text.trim()}>
+              <Icon name="arrow-up" size={15} />
+            </button>
+          ) : (
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-tiny)', color: 'var(--tx-ghost)' }}>⏎</span>
+          )}
         </form>
 
         {targetOffline && (

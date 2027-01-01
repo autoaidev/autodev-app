@@ -316,7 +316,8 @@
 :root[data-skin='modern'] .dv-chat__marker::before,
 :root[data-skin='modern'] .dv-chat__marker::after { background: transparent; }
 :root[data-skin='modern'] .dv-chat__composer,
-:root[data-skin='modern'] .ad-composer {
+:root[data-skin='modern'] .ad-composer,
+:root[data-skin='modern'] .as-composer {
   align-items: center !important;
   border-radius: 16px !important;
   background: var(--surface-card) !important;
@@ -334,9 +335,11 @@
   margin: 4px calc(max(24px, (100% - 760px) / 2) + 20px) -4px;
 }
 :root[data-skin='modern'] .dv-chat__composer:focus-within,
-:root[data-skin='modern'] .ad-composer:focus-within { border-color: var(--bd-field) !important; }
+:root[data-skin='modern'] .ad-composer:focus-within,
+:root[data-skin='modern'] .as-composer:focus-within { border-color: var(--bd-field) !important; }
 :root[data-skin='modern'] .dv-chat__composer textarea,
-:root[data-skin='modern'] .ad-composer input { font-size: 14px !important; }
+:root[data-skin='modern'] .ad-composer input,
+:root[data-skin='modern'] .as-composer input { font-size: 14px !important; }
 /* The attach control becomes the round "+" of a chat composer. */
 :root[data-skin='modern'] .dv-chat__composer > div > button,
 :root[data-skin='modern'] .ad-composer > div > button {
@@ -367,6 +370,28 @@
   color: var(--tx-ghost);
   cursor: not-allowed;
 }
+
+/* ---- office conversation (AgentStream, Room): the same 760px column as the agent
+   chat, with the same composer, so a character reads like any other conversation
+   instead of a full-width log with a monospace time gutter. ---- */
+:root[data-skin='modern'] .as-feed { padding: 24px max(24px, calc((100% - 760px) / 2)) 16px !important; }
+:root[data-skin='modern'] .as-row { gap: 16px !important; padding: 6px 0 !important; }
+:root[data-skin='modern'] .as-time {
+  font-family: var(--font-sans) !important;
+  font-size: 12px !important;
+  color: var(--tx-dim) !important;
+  font-feature-settings: var(--fvn-tabular);
+}
+:root[data-skin='modern'] .as-row > .as-time { min-width: 60px !important; }
+:root[data-skin='modern'] .as-body,
+:root[data-skin='modern'] .as-body .dv-md { font-size: 14px !important; line-height: 1.5 !important; }
+:root[data-skin='modern'] .as-last { margin: 0 calc(max(24px, (100% - 760px) / 2) + 4px) 8px !important; }
+:root[data-skin='modern'] .as-composer { margin: 0 max(24px, calc((100% - 760px) / 2)) 20px !important; }
+:root[data-skin='modern'] .as-composer:has(+ .as-note) { margin-bottom: 6px !important; }
+:root[data-skin='modern'] .as-note { margin: 0 calc(max(24px, (100% - 760px) / 2) + 16px) 14px !important; }
+:root[data-skin='modern'] .as-dock { margin: 0 max(24px, calc((100% - 760px) / 2)) 20px !important; }
+:root[data-skin='modern'] .as-dock .as-composer { margin: 0 !important; }
+:root[data-skin='modern'] .as-roomsub { font-family: var(--font-sans) !important; color: var(--tx-dim) !important; }
 
 /* ---- agent detail: the composer of the Activity tab lines up with the chat ---- */
 :root[data-skin='modern'] .ad-composer-dock {
