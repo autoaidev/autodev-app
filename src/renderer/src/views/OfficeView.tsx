@@ -6,6 +6,7 @@ import { isWindowActive, subscribeWindowActive } from '@renderer/services/window
 import { useSidebar, onNewOfficeRequest } from '@renderer/services/sidebarSlot'
 import { OfficeNavigator, rowKey, type NavRowView, type NavState } from '../components/modern/OfficeNavigator'
 import { looseAgents, liveLabel, rowViewOf } from '../components/modern/navModel'
+import { ModernEmpty } from '../components/modern/ModernEmpty'
 import { collapseOfficeHeader, tightOfficeHeader } from '../components/modern/officeHeader'
 import { useWindowWidth } from '../components/modern/useWindowWidth'
 import { officeActions } from '../components/office/officeActions'
@@ -48,6 +49,7 @@ import {
   OFFICE_SORTS,
   sortOffices,
   characterWorking,
+  tickFor,
   workingText,
   classifyOfficeLocality,
   type LocalLoopOwner
@@ -1592,6 +1594,7 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const ended = endedSessionFor(a)
     return rowViewOf({
       online: a.online,
+      needsYou: tickFor(a) === 'needs-you',
       needsAuth: w.needsAuth,
       working: w.working,
       waitingFor: w.wait?.label,
@@ -2238,6 +2241,29 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                 “{goneOffice.name}” is no longer in your offices. Its folders on this computer are kept; they are no office’s characters any more. Pick another office from the list.
               </div>
             </div>
+          ) : modern ? (
+            navState !== 'ready' ? (
+              // Still loading, or the list failed: the sidebar says which. Never
+              // "No offices yet" before the list has actually answered.
+              null
+            ) : navOffices.length === 0 ? (
+              <ModernEmpty
+                icon="office"
+                title="No offices yet"
+                action={
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                    <Button variant="primary" onClick={() => setShowNewOffice(true)}><Icon name="plus" size={12} /> New office</Button>
+                    <Button variant="secondary" onClick={() => actions.navigate('makeapp')}><Icon name="sparkle" size={12} /> Make app</Button>
+                  </div>
+                }
+              >
+                An office is a shared room where your agents work as a team. Create an empty one, or describe what you want in Make app and get a whole team.
+              </ModernEmpty>
+            ) : (
+              <ModernEmpty icon="office" title="Pick an office">
+                Choose an office in the sidebar to see its characters, chat with them and watch them work.
+              </ModernEmpty>
+            )
           ) : (
           modern ? (
           <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>
@@ -2792,7 +2818,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                     <CharacterActionBar agent={a} state={rowInfo(a)} handlers={characterHandlers(a)} advanced={advanced} onWatch={() => selectCharacter(a)} />
                   ) : undefined}
                   renderNotice={(a) => reauthNotice(a, modern)}
-                  statusOf={(a) => { const st = navRowView(a); return { label: workingFor(a).needsAuth && a.online ? 'Needs sign-in' : st.status, live: st.tone === 'working' || st.tone === 'idle' } }}
+                  onAddCharacter={modern ? () => setShowAddChar(true) : undefined}
+                  statusOf={(a) => { const st = navRowView(a); return { label: workingFor(a).needsAuth && a.online ? 'Needs sign-in' : st.status, live: st.tone === 'working' || st.tone === 'idle', dot: st.dot } }}
                   // Live instant-message to a watched character — routes through the
                   // office backend (officeService.steer → /api/agents/{id}/steer), so a
                   // character running on another PC is still messageable from here.

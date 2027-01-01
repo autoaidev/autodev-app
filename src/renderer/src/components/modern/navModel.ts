@@ -101,6 +101,9 @@ export function rowViewOf(c: {
   online: boolean
   needsAuth: boolean
   working: boolean
+  /** The office says it waits on a person (a question, an approval): the same flag
+   *  the cards and the table turn into "Needs you". */
+  needsYou?: boolean
   /** Provider label while it waits out an outage ("Grok"). */
   waitingFor?: string
   /** What it is working on. */
@@ -111,7 +114,7 @@ export function rowViewOf(c: {
   /** The human sentence for that end (sidebar preview). */
   endMessage?: string
 }): { status: string; tone: NavTone; preview: string; pin: boolean; dot: DotKind } {
-  const st = characterStatus({ online: c.online, needsYou: false, needsAuth: c.needsAuth, working: c.working, waitingFor: c.waitingFor, paneEnd: c.paneEnd })
+  const st = characterStatus({ online: c.online, needsYou: c.needsYou === true, needsAuth: c.needsAuth, working: c.working, waitingFor: c.waitingFor, paneEnd: c.paneEnd })
   const pin = st.key === 'sign-in' || st.key === 'needs-you' || st.key === 'error'
   const tone: NavTone = pin ? 'attention' : st.key === 'waiting' ? 'waiting' : st.key === 'working' ? 'working' : st.key === 'offline' ? 'offline' : 'idle'
   const preview = st.key === 'error'
@@ -133,6 +136,15 @@ export function rowViewOf(c: {
  * (amber), error (red), waiting out a provider outage (amber ring), offline (none).
  */
 export type DotKind = 'working' | 'idle' | 'attention' | 'error' | 'waiting' | 'offline'
+
+/**
+ * The class of the dot in a character's chat header: the same state as its sidebar
+ * dot (`is-idle` is a grey ring, never the green of Working). `live` is the older
+ * working-or-idle flag, used only when the caller gives no dot.
+ */
+export function chatHeadDotClass(dot?: DotKind, live?: boolean): string {
+  return 'md-chead__dot' + (dot ? ` is-${dot}` : live ? ' is-live' : '')
+}
 
 /** Words for a dot, for screen readers and the collapsed rail's tooltips. */
 export function dotLabel(d: DotKind): string {

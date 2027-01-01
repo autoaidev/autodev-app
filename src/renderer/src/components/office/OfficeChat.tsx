@@ -3,6 +3,8 @@ import { AgentAvatar, Button, Icon, ProviderChip, LeaderBadge } from '@renderer/
 import { OfficeAgent, ChatMessage, officeStatusWorking } from './officeTypes'
 import { ChatTab } from '@renderer/components/agent/ChatTab'
 import { AgentStream } from './AgentStream'
+import { ModernEmpty } from '../modern/ModernEmpty'
+import { chatHeadDotClass, type DotKind } from '../modern/navModel'
 
 /**
  * OfficeChat — the "Chat" view of the Office Team workspace (2c).
@@ -92,7 +94,10 @@ export interface OfficeChatProps {
    *  button that fixes it (a provider sign-in). Null when there is nothing to say. */
   renderNotice?: (a: OfficeAgent) => React.ReactNode
   /** The status word for that header (the cards' verdict); falls back to the office's. */
-  statusOf?: (a: OfficeAgent) => { label: string; live: boolean }
+  statusOf?: (a: OfficeAgent) => { label: string; live: boolean; dot?: DotKind }
+  /** Modern: opens "Add character". When given, the pane's empty states name the
+   *  next step and offer it (Classic keeps its one-line notes). */
+  onAddCharacter?: () => void
 }
 
 /** One sidebar row: avatar · name (bold) · preview (grey, truncated) · timestamp. */
@@ -211,7 +216,8 @@ export function OfficeChat({
   compactList = false,
   renderActions,
   renderNotice,
-  statusOf
+  statusOf,
+  onAddCharacter
 }: OfficeChatProps): React.JSX.Element {
   // Resolve the focused character, defaulting to the first so the pane is never
   // empty while the office has characters (mirrors the cards view's focus default).
@@ -245,7 +251,8 @@ export function OfficeChat({
           {selected.isLeader && <LeaderBadge />}
         </div>
         <div className="md-chead__sub">
-          <span className={'md-chead__dot' + (st?.live ? ' is-live' : '')} aria-hidden />
+          {/* The same dot as the character's sidebar row (navModel.rowViewOf). */}
+          <span className={chatHeadDotClass(st?.dot, st?.live)} aria-hidden />
           {st?.label}
           {selected.role ? <><span aria-hidden>·</span><span className="md-chead__role">{selected.role}</span></> : null}
           {selected.provider && <><span aria-hidden>·</span><ProviderChip provider={selected.provider} compact /></>}
@@ -324,9 +331,26 @@ export function OfficeChat({
         {selected && unifiedHeader}
         {selected && unifiedHeader && renderNotice?.(selected)}
         {!selected ? (
+          onAddCharacter ? (
+            // Modern: say what to do next and offer it, not a bare one-line note.
+            agents.length === 0 ? (
+              <ModernEmpty
+                icon="office"
+                title="This office has no characters yet"
+                action={<Button variant="primary" onClick={onAddCharacter}><Icon name="plus" size={12} /> Add character</Button>}
+              >
+                A character is one agent with a name and a role in this office. Add the first one to start working here.
+              </ModernEmpty>
+            ) : (
+              <ModernEmpty icon="office" title="Pick a character">
+                Choose a character in the sidebar to open its conversation.
+              </ModernEmpty>
+            )
+          ) : (
           <div style={{ margin: 'auto', color: 'var(--tx-5)', fontSize: 'var(--fs-meta)' }}>
             {agents.length === 0 ? 'This office has no characters yet.' : 'Select a character to chat.'}
           </div>
+          )
         ) : own ? (
           own
         ) : elsewhere ? (

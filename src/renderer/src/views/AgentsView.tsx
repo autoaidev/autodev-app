@@ -397,6 +397,22 @@ export function AgentsView({ visible = true }: { visible?: boolean } = {}): Reac
     setNewAgentOpen(true)
   }, [])
 
+  // Escape closes the agent menu, like every other menu and dialog of the app. The
+  // menu is opened by a pointer and never takes focus, so the key is heard here.
+  const menuOpen = menu !== null
+  React.useEffect(() => {
+    if (!menuOpen || !visible) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      // A dialog or the command palette on top closes first, with its own Escape.
+      if (document.querySelector('[role="dialog"]')) return
+      e.preventDefault()
+      e.stopPropagation()
+      setMenu(null)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [menuOpen, visible])
   const openMenu = React.useCallback((e: React.MouseEvent, agent: AgentState) => {
     e.preventDefault()
     e.stopPropagation()
