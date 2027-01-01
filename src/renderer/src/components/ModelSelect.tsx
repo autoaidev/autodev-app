@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
-import { useModelCatalog, modelsForFamily, isUnknownModel, fmtCtx, vendorOf } from '@renderer/lib/providers'
+import { useModelCatalog, offeredModels, isUnknownModel, fmtCtx, vendorOf } from '@renderer/lib/providers'
+import { canonicalClaudeId } from '../../../shared/claudeModels'
 import { NativeSelect } from '@renderer/components/NativeSelect'
 
 /**
@@ -41,13 +42,19 @@ export interface ModelSelectProps {
 
 export function ModelSelect({ vendor, value, onChange, id, compact }: ModelSelectProps): React.JSX.Element {
   const { catalog } = useModelCatalog()
-  const models = useMemo(() => modelsForFamily(catalog, vendor), [catalog, vendor])
-  const known = useMemo(() => new Set(models.map((m) => m.id)), [models])
+  const models = useMemo(() => offeredModels(catalog, vendor, value), [catalog, vendor, value])
+  // Match a saved id to a picker row case-insensitively, and match a gateway-prefixed
+  // Claude id to its canonical row, without rewriting the saved string.
+  const matched = useMemo(() => {
+    const canon = canonicalClaudeId(value).toLowerCase()
+    return models.find((m) => m.id === value || (!!canon && m.id.toLowerCase() === canon))
+  }, [models, value])
 
   // A persisted id that isn't in the catalog → show Custom… with the raw input so
   // the setting survives. `forceCustom` lets a user open Custom… while empty too.
+  // An older Claude id is appended by offeredModels, so it stays a real option.
   const [forceCustom, setForceCustom] = useState(false)
-  const custom = forceCustom || (!!value && !known.has(value))
+  const custom = forceCustom || (!!value && !matched)
 
   // #9 — validate a typed Custom id against the catalog ON BLUR (not per keystroke,
   // which would nag mid-type). A non-empty id the catalog doesn't know is NOT
@@ -64,7 +71,7 @@ export function ModelSelect({ vendor, value, onChange, id, compact }: ModelSelec
 
   return (
     <div>
-      <NativeSelect id={id} compact={compact} value={custom ? CUSTOM : value} onChange={(e) => onSelect(e.target.value)} aria-label="Model">
+      <NativeSelect id={id} compact={compact} value={custom ? CUSTOM : (matched?.id ?? value)} onChange={(e) => onSelect(e.target.value)} aria-label="Model">
         <option value="">Provider default</option>
         {models.map((m) => (
           <option key={m.id} value={m.id}>
@@ -78,7 +85,7 @@ export function ModelSelect({ vendor, value, onChange, id, compact }: ModelSelec
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onBlur={() => setTouched(true)}
-          placeholder="model id (e.g. claude-opus-4-8)"
+          placeholder="model id (e.g. claude-opus-5-5)"
           aria-label="Custom model id"
           aria-invalid={unknownCustom || undefined}
           autoFocus={forceCustom}

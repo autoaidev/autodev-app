@@ -11,7 +11,7 @@
  *
  * Shape is intentionally extensible. Two preferences are stored today:
  *  - `officeBaseUrl` — the Pixel Office server URL (see above).
- *  - `defaultModels` — a per-vendor default model id (`{ claude: 'claude-opus-4-8',
+ *  - `defaultModels` — a per-vendor default model id (`{ claude: 'claude-opus-5-5',
  *    grok: 'grok-4', … }`) the new-agent flows pre-select so a fleet inherits a
  *    house model without editing each agent. Empty/absent for a vendor = the
  *    provider's own default (today's behavior). It is a UI seed only — the app
