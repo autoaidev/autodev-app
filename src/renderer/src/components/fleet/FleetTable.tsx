@@ -4,7 +4,7 @@ import { fleetColumns } from './fleetColumns'
 import { Icon, StatusPill, AgentAvatar, ProviderChip, LeaderBadge } from '@renderer/ui'
 import { ModelSelect } from '@renderer/components/ModelSelect'
 import { AgentLifecycleControls } from '@renderer/components/agent/AgentLifecycleControls'
-import { useModelCatalog, effectiveModelDisplay, isUnknownModel, type ModelCatalogEntry } from '@renderer/lib/providers'
+import { useModelCatalog, effectiveModelDisplay, type ModelCatalogEntry } from '@renderer/lib/providers'
 import { providerAccent } from '@renderer/services/identity'
 import {
   AgentState,
@@ -249,15 +249,17 @@ function ModelCell({
           compact
           vendor={vendor}
           value={draft}
-          onChange={(id) => {
+          onChange={(id, source) => {
             setDraft(id)
             if (debounce.current) {
               clearTimeout(debounce.current)
               debounce.current = null
             }
-            // '' (Provider default), a picker id, or a recognised older Claude id
-            // is a discrete pick. A typed id the catalog doesn't know debounces.
-            if (!isUnknownModel(catalog, vendor, id)) void commit(id, true)
+            // A pick from the dropdown (Provider default or a listed model) saves
+            // and closes. Typing into Custom… always debounces, so a half-typed id
+            // that happens to be a listed model (claude-opus-5 on the way to
+            // claude-opus-5-5) is not saved and the editor stays open.
+            if (source === 'menu') void commit(id, true)
             else debounce.current = setTimeout(() => void commit(id, false), 500)
           }}
         />

@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Claude model pickers list the current family: Fable 5.2 (`claude-fable-5-2`), Opus 5.5 (`claude-opus-5-5`), Sonnet 5.5 (`claude-sonnet-5-5`) and Haiku 5.5 (`claude-haiku-5-5`), each with a 1M context window. Opus 5.5 is the default. Opus 5, Opus 4.8 and Sonnet 5 (1M) and Haiku 4.5 (200K) stay on the list. A saved older Claude model id is still recognised and is not rewritten.
+- Claude model pickers list the current family: Fable 5.2 (`claude-fable-5-2`), Opus 5.5 (`claude-opus-5-5`), Sonnet 5.5 (`claude-sonnet-5-5`) and Haiku 5.5 (`claude-haiku-5-5`), each with a 1M context window. Opus 5.5 is the default. Opus 5, Opus 4.8, Sonnet 5 and Haiku 4.5 (200K) stay on the list after them. A saved older Claude model id is still recognised and is not rewritten.
 
 ## 0.3.186 — 2026-12-31
 

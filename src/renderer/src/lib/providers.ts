@@ -208,7 +208,8 @@ export function fetchModelCatalog(): Promise<ModelCatalogEntry[]> {
 
 /** React hook: the full catalog (empty until loaded / on older CLI); live-updates. */
 export function useModelCatalog(): { catalog: ModelCatalogEntry[]; loading: boolean } {
-  const state = useSyncExternalStore(_catalogStore.subscribe, _catalogStore.getState)
+  // getState doubles as the server snapshot so the picker can render to a string in tests.
+  const state = useSyncExternalStore(_catalogStore.subscribe, _catalogStore.getState, _catalogStore.getState)
   useEffect(() => { void _catalogStore.fetch() }, [])
   return state
 }
@@ -235,13 +236,25 @@ export function modelsForFamily(catalog: ModelCatalogEntry[], vendor: string): M
 export function offeredModels(catalog: ModelCatalogEntry[], vendor: string, value: string): ModelInfo[] {
   const base = modelsForFamily(catalog, vendor)
   const v = value.trim()
-  if (!v) return base
-  const canon = canonicalClaudeId(v).toLowerCase()
-  if (base.some((m) => m.id === v || m.id.toLowerCase() === canon)) return base
-  if (vendorOf(vendor) !== 'claude') return base
+  if (!v || vendorOf(vendor) !== 'claude') return base
+  if (matchOfferedModel(base, vendor, v)) return base
   const described = describeClaudeModel(v)
   if (!described || base.some((m) => m.id === described.id)) return base
   return [...base, { id: v, label: described.label, contextLimit: described.contextLimit }]
+}
+
+/**
+ * The picker row a saved id selects, or undefined (→ Custom). Other families match
+ * the exact id only. Claude also matches case-insensitively and through a gateway
+ * prefix, a context tag or a date tag (`anthropic/claude-opus-5-5`,
+ * `claude-opus-5-5[1m]`), so the saved string keeps its row without being rewritten.
+ */
+export function matchOfferedModel(models: ModelInfo[], vendor: string, value: string): ModelInfo | undefined {
+  if (!value) return undefined
+  const exact = models.find((m) => m.id === value)
+  if (exact || vendorOf(vendor) !== 'claude') return exact
+  const canon = canonicalClaudeId(value).toLowerCase()
+  return canon ? models.find((m) => m.id.toLowerCase() === canon) : undefined
 }
 
 /**

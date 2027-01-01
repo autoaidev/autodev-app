@@ -18,6 +18,7 @@ import {
   modelLabel,
   modelsForFamily,
   offeredModels,
+  matchOfferedModel,
   providerDefaultLabel,
   type ModelCatalogEntry
 } from '../src/renderer/src/lib/providers.ts'
@@ -48,10 +49,9 @@ test('claude picker lists the current family, then the models still served', () 
   assert.deepEqual(CLAUDE_MODELS.map((m) => m.label), [
     'Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Opus 5', 'Opus 4.8', 'Sonnet 5', 'Haiku 4.5'
   ])
-  for (const m of CLAUDE_MODELS) {
-    if (m.id === 'claude-haiku-4-5') assert.equal(m.contextLimit, CONTEXT_200K)
-    else assert.equal(m.contextLimit, ONE_M)
-  }
+  assert.deepEqual(CLAUDE_MODELS.map((m) => m.contextLimit), [
+    ONE_M, ONE_M, ONE_M, ONE_M, CONTEXT_200K, CONTEXT_200K, CONTEXT_200K, CONTEXT_200K
+  ])
   assert.equal(fmtCtx(ONE_M), '1M')
   assert.equal(fmtCtx(CONTEXT_200K), '200k')
 })
@@ -107,4 +107,50 @@ test('saved legacy claude ids stay recognised and labelled, and are not rewritte
   assert.equal(isUnknownModel(STALE, 'grok', 'grok-4'), false)
   assert.equal(isUnknownModel(STALE, 'grok', 'grok-nope'), true)
   assert.equal(modelLabel(STALE, 'grok', 'grok-4', true), 'Grok 4 · 256k')
+})
+
+test('older models still served are 200K, not 1M', () => {
+  const ctx = Object.fromEntries(CLAUDE_MODELS.map((m) => [m.id, m.contextLimit]))
+  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) assert.equal(ctx[id], ONE_M, id)
+  for (const id of ['claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5', 'claude-haiku-4-5']) assert.equal(ctx[id], CONTEXT_200K, id)
+  assert.equal(modelLabel(STALE, 'claude', 'claude-opus-4-8', true), 'Opus 4.8 · 200k')
+  assert.equal(modelLabel(STALE, 'claude', 'claude-sonnet-5', true), 'Sonnet 5 · 200k')
+  assert.equal(modelLabel(STALE, 'claude', 'claude-fable-5-2', true), 'Fable 5.2 · 1M')
+  // No date suffixes on the picker ids.
+  for (const m of CLAUDE_MODELS) assert.doesNotMatch(m.id, /\d{8}/, m.id)
+})
+
+test('typos that only look like versions still warn', () => {
+  for (const id of ['claude-opus-55', 'claude-opus-5-5-5', 'claude-sonet-5-5', 'claude-opus-4.55', 'claude-35-sonnet']) {
+    assert.equal(isRecognisedClaudeModel(id), false, id)
+    assert.equal(isUnknownModel(STALE, 'claude', id), true, id)
+  }
+  // Gateways write the minor version with a dot; those saved ids still load.
+  for (const [id, label] of [['anthropic/claude-sonnet-4.5', 'Sonnet 4.5'], ['anthropic/claude-3.5-sonnet', 'Sonnet 3.5'], ['anthropic/claude-opus-4.1', 'Opus 4.1']]) {
+    assert.equal(isRecognisedClaudeModel(id), true, id)
+    assert.equal(claudeLabelFor(id), label, id)
+  }
+  // Dated legacy ids keep a short label.
+  assert.equal(claudeLabelFor('claude-opus-4-20250514'), 'Opus 4')
+  assert.equal(claudeLabelFor('claude-sonnet-4-5-20250929'), 'Sonnet 4.5')
+  assert.equal(claudeLabelFor('claude-3-5-sonnet-20241022'), 'Sonnet 3.5')
+})
+
+test('saved id matching: Claude is lenient, other families are exact', () => {
+  const claude = offeredModels(STALE, 'claude', '')
+  assert.equal(matchOfferedModel(claude, 'claude', 'claude-opus-5-5')?.id, 'claude-opus-5-5')
+  assert.equal(matchOfferedModel(claude, 'claude-tui', 'anthropic/claude-opus-5-5')?.id, 'claude-opus-5-5')
+  assert.equal(matchOfferedModel(claude, 'claude', 'Claude-Opus-5-5')?.id, 'claude-opus-5-5')
+  assert.equal(matchOfferedModel(claude, 'claude', 'claude-opus-5-5[1m]')?.id, 'claude-opus-5-5')
+  assert.equal(matchOfferedModel(claude, 'claude', ''), undefined)
+  assert.equal(matchOfferedModel(claude, 'claude', 'claude-nope'), undefined)
+  // A gateway-prefixed or differently-cased id for another family is its own
+  // setting, not the bare row with the same tail.
+  const oc: ModelCatalogEntry[] = [{ family: 'opencode', default: 'gpt-5', models: [{ id: 'gpt-5', label: 'GPT-5', contextLimit: 400000 }] }]
+  const ocModels = offeredModels(oc, 'opencode', 'openai/gpt-5')
+  assert.deepEqual(ocModels.map((m) => m.id), ['gpt-5'])
+  assert.equal(matchOfferedModel(ocModels, 'opencode', 'gpt-5')?.id, 'gpt-5')
+  assert.equal(matchOfferedModel(ocModels, 'opencode', 'openai/gpt-5'), undefined)
+  assert.equal(matchOfferedModel(ocModels, 'opencode', 'GPT-5'), undefined)
+  assert.equal(matchOfferedModel(ocModels, 'opencode', 'gpt-5:latest'), undefined)
 })

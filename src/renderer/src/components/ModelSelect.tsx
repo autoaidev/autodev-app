@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { useModelCatalog, offeredModels, isUnknownModel, fmtCtx, vendorOf } from '@renderer/lib/providers'
-import { canonicalClaudeId } from '../../../shared/claudeModels'
+import { useModelCatalog, offeredModels, matchOfferedModel, isUnknownModel, fmtCtx, vendorOf } from '@renderer/lib/providers'
 import { NativeSelect } from '@renderer/components/NativeSelect'
 
 /**
@@ -28,13 +27,17 @@ const inputStyle: React.CSSProperties = {
 }
 const customInputStyle: React.CSSProperties = { ...inputStyle, marginTop: 8, fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-meta)' }
 
+export type ModelChangeSource = 'menu' | 'typed'
+
 export interface ModelSelectProps {
   /** Provider family or full provider id (e.g. `claude` or `claude-tui`). */
   vendor: string
   /** The persisted raw model id ('' = provider default). */
   value: string
-  /** Called with the new raw model id ('' = provider default). */
-  onChange: (value: string) => void
+  /** Called with the new raw model id ('' = provider default). `source` is `menu`
+   *  for a pick from the dropdown and `typed` for a keystroke in the Custom… field,
+   *  so an inline editor can save a pick at once and debounce typing. */
+  onChange: (value: string, source: ModelChangeSource) => void
   /** Optional select id (for label association). */
   id?: string
   compact?: boolean
@@ -43,12 +46,9 @@ export interface ModelSelectProps {
 export function ModelSelect({ vendor, value, onChange, id, compact }: ModelSelectProps): React.JSX.Element {
   const { catalog } = useModelCatalog()
   const models = useMemo(() => offeredModels(catalog, vendor, value), [catalog, vendor, value])
-  // Match a saved id to a picker row case-insensitively, and match a gateway-prefixed
-  // Claude id to its canonical row, without rewriting the saved string.
-  const matched = useMemo(() => {
-    const canon = canonicalClaudeId(value).toLowerCase()
-    return models.find((m) => m.id === value || (!!canon && m.id.toLowerCase() === canon))
-  }, [models, value])
+  // The row the saved id selects. Claude also matches a differently-cased or
+  // gateway-prefixed id to its row; other families match the exact id only.
+  const matched = useMemo(() => matchOfferedModel(models, vendor, value), [models, vendor, value])
 
   // A persisted id that isn't in the catalog → show Custom… with the raw input so
   // the setting survives. `forceCustom` lets a user open Custom… while empty too.
@@ -66,7 +66,7 @@ export function ModelSelect({ vendor, value, onChange, id, compact }: ModelSelec
     if (v === CUSTOM) { setForceCustom(true); setTouched(false); return }
     setForceCustom(false)
     setTouched(false)
-    onChange(v)
+    onChange(v, 'menu')
   }
 
   return (
@@ -83,7 +83,7 @@ export function ModelSelect({ vendor, value, onChange, id, compact }: ModelSelec
       {custom && (
         <input
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => onChange(e.target.value, 'typed')}
           onBlur={() => setTouched(true)}
           placeholder="model id (e.g. claude-opus-5-5)"
           aria-label="Custom model id"

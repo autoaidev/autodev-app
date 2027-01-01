@@ -20,15 +20,15 @@ export interface ClaudeModel {
   contextLimit: number
 }
 
-/** Current family (1M), then models that are still served. */
+/** Current family (1M), then older models that are still served (200K). */
 export const CLAUDE_MODELS: readonly ClaudeModel[] = [
   { id: 'claude-fable-5-2', label: 'Fable 5.2', contextLimit: ONE_M },
   { id: 'claude-opus-5-5', label: 'Opus 5.5', contextLimit: ONE_M },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', contextLimit: ONE_M },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', contextLimit: ONE_M },
-  { id: 'claude-opus-5', label: 'Opus 5', contextLimit: ONE_M },
-  { id: 'claude-opus-4-8', label: 'Opus 4.8', contextLimit: ONE_M },
-  { id: 'claude-sonnet-5', label: 'Sonnet 5', contextLimit: ONE_M },
+  { id: 'claude-opus-5', label: 'Opus 5', contextLimit: CONTEXT_200K },
+  { id: 'claude-opus-4-8', label: 'Opus 4.8', contextLimit: CONTEXT_200K },
+  { id: 'claude-sonnet-5', label: 'Sonnet 5', contextLimit: CONTEXT_200K },
   { id: 'claude-haiku-4-5', label: 'Haiku 4.5', contextLimit: CONTEXT_200K }
 ]
 
@@ -61,9 +61,15 @@ export function canonicalClaudeId(raw: string | null | undefined): string {
   return id.trim()
 }
 
-const VERSIONED = /^claude-(opus|sonnet|haiku|fable)-\d+(?:[.-]\d+)*(?:-\d{8})?$/
+/**
+ * A Claude id: family, one-digit major, optional one-digit minor, optional 8-digit
+ * date (`claude-opus-4-1`, `claude-sonnet-4-5-20250929`). The minor may follow a
+ * dot, as gateways write it (`anthropic/claude-sonnet-4.5`). Kept tight so a typo
+ * such as `claude-opus-55` or `claude-opus-5-5-5` still warns.
+ */
+const VERSIONED = /^claude-(opus|sonnet|haiku|fable)-\d(?:[.-]\d)?(?:-\d{8})?$/
 /** Pre-4.x ids such as `claude-3-5-sonnet` and `claude-3-opus-20240229`. */
-const OLD_STYLE = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable)(?:-\d{8})?$/
+const OLD_STYLE = /^claude-(\d)(?:[.-](\d))?-(opus|sonnet|haiku)(?:-\d{8})?$/
 
 /** True for a current picker id, a bare alias, or an older dated/versioned Claude id. */
 export function isRecognisedClaudeModel(raw: string | null | undefined): boolean {
@@ -92,7 +98,7 @@ export function claudeLabelFor(raw: string | null | undefined): string | null {
   const listed = CLAUDE_MODELS.find((m) => m.id === id)
   if (listed) return listed.label
   if (ALIASES[id]) return ALIASES[id]
-  const m = id.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[.-](\d+))?/)
+  const m = id.match(/^claude-(opus|sonnet|haiku|fable)-(\d)(?:[.-](\d)(?!\d))?/)
   if (m) {
     const fam = m[1][0].toUpperCase() + m[1].slice(1)
     const ver = m[3] ? `${m[2]}.${m[3]}` : m[2]
