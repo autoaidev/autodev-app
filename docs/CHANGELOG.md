@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.187 — 2027-01-01
 
 ### Changed
+
+- Bundles AutoDev CLI 1.10.32: the Claude model catalog lists the current family first (Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5, all with a 1M context window), and the default Claude model is Opus 5.5 (`claude-opus-5-5`).
 
 - Classic skin, design pass:
   - Office → Team → Chat keeps the conversation readable on a small window: the Events rail narrows first, then the character list gets narrower, then it shows avatars only. Before, at the default window size the conversation was under 300px wide.
