@@ -13,6 +13,14 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createCatalogStore, type CatalogApi } from './modelCatalogStore'
+import {
+  CLAUDE_MODELS,
+  claudeDefaultId,
+  claudeLabelFor,
+  canonicalClaudeId,
+  describeClaudeModel,
+  isRecognisedClaudeModel
+} from '../../../shared/claudeModels'
 
 export interface ProviderOption {
   id: string
@@ -157,14 +165,21 @@ export const MODEL_KEY: Record<string, string> = {
 export const modelKeyFor = (p: string): string => MODEL_KEY[vendorOf(p)] ?? 'claudeModel'
 
 // ---------------------------------------------------------------------------
-// Model catalog — the REAL, per-family model list sourced from the bundled CLI
-// (`autodev models --json`, exposed as window.api.listModels()). This is the SOLE
-// source of truth for the model pickers. There is deliberately NO hand-written
-// model-id list here: a hardcoded fallback drifted (`claude-sonnet-5` vs the real
-// `claude-sonnet-4-5`, `grok-code-fast-1` vs `grok-code`) and was removed. main's
-// `models:list` already falls back to a GENERATED model-catalog.json shipped with
-// the bundled CLI, so this catalog is populated even offline; the `.length`
-// fallbacks below degrade to "provider default / Custom…" only if it is ever empty.
+// Model catalog — per-family model lists for the pickers.
+//
+// Grok, OpenCode, Copilot and Dummy come from the bundled CLI
+// (`autodev models --json`, exposed as window.api.listModels()), including the
+// generated model-catalog.json main serves when that command has not run yet.
+// There is no second hand-written list for those families.
+//
+// Claude is pinned in src/shared/claudeModels.ts. The CLI's static Claude list
+// lags the models Claude serves (it still leads with claude-opus-4-8 /
+// claude-sonnet-4-5). The picker shows the current family instead: Fable 5.2,
+// Opus 5.5, Sonnet 5.5 and Haiku 5.5, then Opus 5, Opus 4.8 and Sonnet 5 (all
+// 1M), and Haiku 4.5 (200K). The labelled default is Opus 5.5 unless the catalog's own
+// default is a Sonnet or Haiku, in which case the current model of that tier is
+// named. A saved older id (claude-sonnet-4-5, a dated id, opus/sonnet/haiku)
+// stays recognised and is not rewritten.
 // ---------------------------------------------------------------------------
 
 /** One model the picker can offer (contextLimit is optional for fallback ids). */
@@ -193,7 +208,8 @@ export function fetchModelCatalog(): Promise<ModelCatalogEntry[]> {
 
 /** React hook: the full catalog (empty until loaded / on older CLI); live-updates. */
 export function useModelCatalog(): { catalog: ModelCatalogEntry[]; loading: boolean } {
-  const state = useSyncExternalStore(_catalogStore.subscribe, _catalogStore.getState)
+  // getState doubles as the server snapshot so the picker can render to a string in tests.
+  const state = useSyncExternalStore(_catalogStore.subscribe, _catalogStore.getState, _catalogStore.getState)
   useEffect(() => { void _catalogStore.fetch() }, [])
   return state
 }
@@ -206,8 +222,39 @@ export function useModelCatalog(): { catalog: ModelCatalogEntry[]; loading: bool
  */
 export function modelsForFamily(catalog: ModelCatalogEntry[], vendor: string): ModelInfo[] {
   const fam = vendorOf(vendor)
+  // Claude's picker is the pinned current family, not the bundled CLI's stale list.
+  if (fam === 'claude') return CLAUDE_MODELS.map((m) => ({ id: m.id, label: m.label, contextLimit: m.contextLimit }))
   const entry = catalog.find((e) => e.family === fam)
   return entry && entry.models.length ? entry.models : []
+}
+
+/**
+ * Models to show in a picker. The current family, plus the agent's saved id when
+ * that id is an older Claude model the picker no longer lists — so the saved
+ * setting stays selected instead of falling through to Custom.
+ */
+export function offeredModels(catalog: ModelCatalogEntry[], vendor: string, value: string): ModelInfo[] {
+  const base = modelsForFamily(catalog, vendor)
+  const v = value.trim()
+  if (!v || vendorOf(vendor) !== 'claude') return base
+  if (matchOfferedModel(base, vendor, v)) return base
+  const described = describeClaudeModel(v)
+  if (!described || base.some((m) => m.id === described.id)) return base
+  return [...base, { id: v, label: described.label, contextLimit: described.contextLimit }]
+}
+
+/**
+ * The picker row a saved id selects, or undefined (→ Custom). Other families match
+ * the exact id only. Claude also matches case-insensitively and through a gateway
+ * prefix, a context tag or a date tag (`anthropic/claude-opus-5-5`,
+ * `claude-opus-5-5[1m]`), so the saved string keeps its row without being rewritten.
+ */
+export function matchOfferedModel(models: ModelInfo[], vendor: string, value: string): ModelInfo | undefined {
+  if (!value) return undefined
+  const exact = models.find((m) => m.id === value)
+  if (exact || vendorOf(vendor) !== 'claude') return exact
+  const canon = canonicalClaudeId(value).toLowerCase()
+  return canon ? models.find((m) => m.id.toLowerCase() === canon) : undefined
 }
 
 /**
@@ -220,6 +267,9 @@ export function modelsForFamily(catalog: ModelCatalogEntry[], vendor: string): M
 export function isUnknownModel(catalog: ModelCatalogEntry[], vendor: string, value: string): boolean {
   const v = value.trim()
   if (!v) return false
+  // Older Claude ids are still real settings. Anything else Claude-shaped that
+  // we don't recognise (a typo) keeps the warning.
+  if (vendorOf(vendor) === 'claude') return !isRecognisedClaudeModel(v)
   return !modelsForFamily(catalog, vendor).some((m) => m.id === v)
 }
 
@@ -280,6 +330,12 @@ export function fmtCtx(n?: number): string {
  */
 export function modelLabel(catalog: ModelCatalogEntry[], vendor: string, id: string, withCtx = false): string {
   if (!id) return ''
+  if (vendorOf(vendor) === 'claude') {
+    const label = claudeLabelFor(id)
+    if (!label) return id
+    const listed = CLAUDE_MODELS.find((m) => m.id === canonicalClaudeId(id).toLowerCase())
+    return withCtx && listed?.contextLimit ? `${label} · ${fmtCtx(listed.contextLimit)}` : label
+  }
   const m = modelsForFamily(catalog, vendor).find((x) => x.id === id)
   if (!m) return id
   return withCtx && m.contextLimit ? `${m.label} · ${fmtCtx(m.contextLimit)}` : m.label
@@ -288,7 +344,13 @@ export function modelLabel(catalog: ModelCatalogEntry[], vendor: string, id: str
 /** The provider's own default model as a friendly label (from `ModelCatalogEntry.default`),
  *  or '' when the catalog doesn't name one. */
 export function providerDefaultLabel(catalog: ModelCatalogEntry[], vendor: string): string {
-  const entry = catalog.find((e) => e.family === vendorOf(vendor))
+  const fam = vendorOf(vendor)
+  if (fam === 'claude') {
+    const entry = catalog.find((e) => e.family === 'claude')
+    const id = claudeDefaultId(entry?.default)
+    return claudeLabelFor(id) ?? id
+  }
+  const entry = catalog.find((e) => e.family === fam)
   if (!entry?.default) return ''
   return entry.models.find((x) => x.id === entry.default)?.label ?? entry.default
 }
