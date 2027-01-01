@@ -32,9 +32,12 @@ import { paneFor, tabAfterClose, existingSession, secondCopyNote } from '../comp
 import { EventsPanel } from '../components/office/EventsPanel'
 import { OfficeRoom } from '../components/office/OfficeRoom'
 import { OfficeChat } from '../components/office/OfficeChat'
+import { teamLayout, CHAT_LIST_W, SPLITTER_W, type TeamLayout } from '../components/office/chatLayout'
 import { SignInForm } from '../components/office/SignInForm'
 import { OfficeTargetLine, NewOfficeFolderHint, ChangeFolderLink } from '../components/office/OfficeTargetLine'
 import { isWorkspaceFolderError, localizeHint } from '../lib/workspace'
+import { friendlyOfficeError } from '../lib/officeError'
+import { eventPreview } from '../components/office/eventText'
 import { defaultWithLeader, leaderResultLine, leaderFirst, isLeaderRow, leaderControlsState } from '../lib/leader'
 import { LeaderToggle } from '../components/office/LeaderToggle'
 import { OfficeLeaderPicker, useLeaderChange } from '../components/office/LeaderControls'
@@ -749,14 +752,15 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
     const m = new Map<string, string>()
     for (const e of officeFeed.rows) {
       if (e.agentId && !m.has(e.agentId)) {
-        const label = e.tool ? `${e.tool}: ${e.text}` : e.text
+        // Classic says what the tool did ("Bash: npm test"), not its machine label.
+        const label = modern ? (e.tool ? `${e.tool}: ${e.text}` : e.text) : eventPreview(e)
         m.set(e.agentId, label.replace(/\s+/g, ' ').slice(0, 120))
       }
     }
     // Keep the SAME Map when nothing changed (a fresh Map re-renders the whole
     // OfficeView — 0.3.129 CPU fix).
     setLatestByAgent((prev) => (sameStringMap(prev, m) ? prev : m))
-  }, [latestOn, officeFeed.rows])
+  }, [latestOn, officeFeed.rows, modern])
 
   // ── Chat-view lookups (item: Cards ↔ Chat) — per-character, scoped to the selected
   //    office. `localPathById` maps an office character → the LOCAL workspace path of a
@@ -1571,6 +1575,17 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
 
   // ── Modern: the sidebar's office navigator (see the Modern note above) ──
   const eventsOn = modern ? modernEvents : showEvents
+  // Classic: the conversation keeps a readable width, so on a small window the
+  // Events rail and the character list give way first (chatLayout). Modern has no
+  // list here and sizes its own panes, so it keeps the widths as they are.
+  const teamCols: TeamLayout = modern
+    ? { listW: CHAT_LIST_W, compactList: false, eventsW }
+    : teamLayout(windowWidth - railW - SPLITTER_W, eventsW, eventsOn && officeTab === 'team', officeTab === 'team' && officeViewMode === 'chat')
+  // While the rail is held narrower than the saved width (small window), a drag may
+  // only make it narrower still: it cannot grow, and a no-op drag must not overwrite
+  // the saved width with the temporary one.
+  const eventsCapped = teamCols.eventsW < eventsW
+  const resizeEvents = (n: number): void => { if (!eventsCapped || n < teamCols.eventsW) setEventsW(n) }
   // Everything below is memoised: the navigator is a memo (memoRow) and must not
   // re-render on every OfficeView render — only when what it shows changed.
   const navOffices = useMemo(() => officeSections.flatMap((sec) => sec.offices), [officeSections])
@@ -2021,8 +2036,9 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
   const railNotices = (
     <>
           {boxErr && (
-            <div role="alert" style={{ padding: '9px 11px', background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', borderRadius: 'var(--r-card)', color: 'var(--st-error-bright)', fontSize: 'var(--fs-meta)' }}>
-              {localizeHint(boxErr)}
+            <div role="alert" style={{ padding: '9px 11px', background: 'var(--st-error-wash)', border: '1px solid var(--st-error-bd)', borderRadius: 'var(--r-card)', color: 'var(--st-error-bright)', fontSize: 'var(--fs-meta)', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+              {/* Classic says what went wrong in plain words (lib/officeError). */}
+              {modern ? localizeHint(boxErr) : friendlyOfficeError(localizeHint(boxErr))}
               {isWorkspaceFolderError(boxErr) ? (
                 // A workspace-folder problem (drive unplugged, folder unusable) — the fix
                 // is in Settings, not a reconnect.
@@ -2249,9 +2265,36 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
               </ModernEmpty>
             )
           ) : (
-          <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--tx-4)', fontSize: 'var(--fs-meta)' }}>
-            Select an office to view its characters.
+          (
+          // Classic: the stage says what the list on the left is showing, instead of
+          // asking the user to pick from a list that is empty or failed to load.
+          <div data-testid="office-stage-empty" role="status" style={{ margin: 'auto', maxWidth: 400, padding: 24, textAlign: 'center' }}>
+            {office.listError && grouped.length === 0 ? (
+              <>
+                <div style={{ fontSize: 'var(--fs-agent-name)', fontWeight: 700, color: 'var(--tx-hi)' }}>Your offices could not be loaded</div>
+                <div style={{ margin: '6px 0 16px', fontSize: 'var(--fs-meta)', color: 'var(--tx-dim)', lineHeight: 1.55 }}>
+                  {friendlyOfficeError(office.listError)} Agents on this computer keep running in the meantime.
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <Button variant="primary" onClick={onRetry}><Icon name="restart" size={11} /> Try again</Button>
+                  <Button variant="secondary" danger onClick={onReconnect}>Reconnect</Button>
+                </div>
+              </>
+            ) : office.loading && !office.loaded ? (
+              <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-4)' }}>Loading your offices…</div>
+            ) : office.loaded && grouped.length === 0 ? (
+              <>
+                <div style={{ fontSize: 'var(--fs-agent-name)', fontWeight: 700, color: 'var(--tx-hi)' }}>Create your first office</div>
+                <div style={{ margin: '6px 0 16px', fontSize: 'var(--fs-meta)', color: 'var(--tx-dim)', lineHeight: 1.55 }}>
+                  An office is a shared room for a team of agents. Each agent joins as a character, and you can watch them work and message them from here.
+                </div>
+                <Button variant="primary" onClick={() => setShowNewOffice(true)}><Icon name="plus" size={11} /> New office</Button>
+              </>
+            ) : (
+              <div style={{ fontSize: 'var(--fs-meta)', color: 'var(--tx-4)' }}>Select an office on the left to see its characters.</div>
+            )}
           </div>
+          )
           )
         ) : (
           <>
@@ -2765,6 +2808,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   // Modern: the characters are listed in the app sidebar, and the
                   // pane's header carries the SAME controls the character's card has.
                   hideList={modern}
+                  listWidth={teamCols.listW}
+                  compactList={teamCols.compactList}
                   renderActions={modern ? (a) => (
                     <CharacterActionBar agent={a} state={rowInfo(a)} handlers={characterHandlers(a)} advanced={advanced} onWatch={() => selectCharacter(a)} />
                   ) : undefined}
@@ -2797,8 +2842,8 @@ export function OfficeView({ visible = true }: { visible?: boolean } = {}): Reac
                   regardless of Cards/Chat mode whenever the user keeps events on. */}
               {officeTab === 'team' && eventsOn && (
                 <>
-                  <Splitter direction="col" sign={-1} label="Resize events panel" getSize={() => eventsW} onResize={setEventsW} defaultSize={320} />
-                  <EventsPanel agent={focusedChar ?? null} officeSlug={selectedGroup.slug} active={visible && officeTab === 'team'} width={eventsW} />
+                  <Splitter direction="col" sign={-1} label="Resize events panel" getSize={() => teamCols.eventsW} onResize={resizeEvents} defaultSize={320} />
+                  <EventsPanel agent={focusedChar ?? null} officeSlug={selectedGroup.slug} active={visible && officeTab === 'team'} width={teamCols.eventsW} />
                 </>
               )}
             </div>
