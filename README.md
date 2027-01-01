@@ -81,7 +81,7 @@ The window has four top-nav surfaces: **Agents** (🖥, default), **Spawn agents
   a prompt, optionally into a shared `.mcp.json` folder, then **Spawn & Run**.
 - **Model picker** — Claude lists the current family: Fable 5.2, Opus 5.5 (the
   default), Sonnet 5.5 and Haiku 5.5, each with a 1M context window, then the models
-  still served: Opus 5, Opus 4.8, Sonnet 5 and Haiku 4.5 (200K). A model already
+  still served: Opus 5, Opus 4.8 and Sonnet 5 (1M) and Haiku 4.5 (200K). A model already
   saved on an agent stays selected when it is an older id. Other providers take
   their lists from the bundled CLI.
 - **Per-agent MCP config** — read/write the agent's MCP file from the Config tab.

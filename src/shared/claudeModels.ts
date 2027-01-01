@@ -20,15 +20,15 @@ export interface ClaudeModel {
   contextLimit: number
 }
 
-/** Current family (1M), then older models that are still served (200K). */
+/** Current family, then older models that are still served. All are 1M except Haiku 4.5 (200K). */
 export const CLAUDE_MODELS: readonly ClaudeModel[] = [
   { id: 'claude-fable-5-2', label: 'Fable 5.2', contextLimit: ONE_M },
   { id: 'claude-opus-5-5', label: 'Opus 5.5', contextLimit: ONE_M },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', contextLimit: ONE_M },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', contextLimit: ONE_M },
-  { id: 'claude-opus-5', label: 'Opus 5', contextLimit: CONTEXT_200K },
-  { id: 'claude-opus-4-8', label: 'Opus 4.8', contextLimit: CONTEXT_200K },
-  { id: 'claude-sonnet-5', label: 'Sonnet 5', contextLimit: CONTEXT_200K },
+  { id: 'claude-opus-5', label: 'Opus 5', contextLimit: ONE_M },
+  { id: 'claude-opus-4-8', label: 'Opus 4.8', contextLimit: ONE_M },
+  { id: 'claude-sonnet-5', label: 'Sonnet 5', contextLimit: ONE_M },
   { id: 'claude-haiku-4-5', label: 'Haiku 4.5', contextLimit: CONTEXT_200K }
 ]
 

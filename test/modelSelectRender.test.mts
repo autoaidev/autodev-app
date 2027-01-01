@@ -17,7 +17,7 @@ test('claude menu lists the current family first, with context hints', () => {
     'claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5', 'claude-haiku-4-5', '__custom__'
   ])
   assert.match(html, />Opus 5\.5 · 1M ctx</)
-  assert.match(html, />Opus 4\.8 · 200k ctx</)
+  assert.match(html, />Opus 4\.8 · 1M ctx</)
   assert.match(html, />Haiku 4\.5 · 200k ctx</)
   assert.equal(selected(html), '')
 })

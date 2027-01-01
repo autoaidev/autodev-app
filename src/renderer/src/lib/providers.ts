@@ -175,8 +175,8 @@ export const modelKeyFor = (p: string): string => MODEL_KEY[vendorOf(p)] ?? 'cla
 // Claude is pinned in src/shared/claudeModels.ts. The CLI's static Claude list
 // lags the models Claude serves (it still leads with claude-opus-4-8 /
 // claude-sonnet-4-5). The picker shows the current family instead: Fable 5.2,
-// Opus 5.5, Sonnet 5.5 and Haiku 5.5 (1M), then Opus 5, Opus 4.8, Sonnet 5 and
-// Haiku 4.5 (200K). The labelled default is Opus 5.5 unless the catalog's own
+// Opus 5.5, Sonnet 5.5 and Haiku 5.5, then Opus 5, Opus 4.8 and Sonnet 5 (all
+// 1M), and Haiku 4.5 (200K). The labelled default is Opus 5.5 unless the catalog's own
 // default is a Sonnet or Haiku, in which case the current model of that tier is
 // named. A saved older id (claude-sonnet-4-5, a dated id, opus/sonnet/haiku)
 // stays recognised and is not rewritten.

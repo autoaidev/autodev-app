@@ -50,7 +50,7 @@ test('claude picker lists the current family, then the models still served', () 
     'Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Opus 5', 'Opus 4.8', 'Sonnet 5', 'Haiku 4.5'
   ])
   assert.deepEqual(CLAUDE_MODELS.map((m) => m.contextLimit), [
-    ONE_M, ONE_M, ONE_M, ONE_M, CONTEXT_200K, CONTEXT_200K, CONTEXT_200K, CONTEXT_200K
+    ONE_M, ONE_M, ONE_M, ONE_M, ONE_M, ONE_M, ONE_M, CONTEXT_200K
   ])
   assert.equal(fmtCtx(ONE_M), '1M')
   assert.equal(fmtCtx(CONTEXT_200K), '200k')
@@ -109,12 +109,13 @@ test('saved legacy claude ids stay recognised and labelled, and are not rewritte
   assert.equal(modelLabel(STALE, 'grok', 'grok-4', true), 'Grok 4 · 256k')
 })
 
-test('older models still served are 200K, not 1M', () => {
+test('still-served models keep their real context windows (only Haiku 4.5 is 200K)', () => {
   const ctx = Object.fromEntries(CLAUDE_MODELS.map((m) => [m.id, m.contextLimit]))
   for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) assert.equal(ctx[id], ONE_M, id)
-  for (const id of ['claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5', 'claude-haiku-4-5']) assert.equal(ctx[id], CONTEXT_200K, id)
-  assert.equal(modelLabel(STALE, 'claude', 'claude-opus-4-8', true), 'Opus 4.8 · 200k')
-  assert.equal(modelLabel(STALE, 'claude', 'claude-sonnet-5', true), 'Sonnet 5 · 200k')
+  for (const id of ['claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5']) assert.equal(ctx[id], ONE_M, id)
+  assert.equal(ctx['claude-haiku-4-5'], CONTEXT_200K)
+  assert.equal(modelLabel(STALE, 'claude', 'claude-opus-4-8', true), 'Opus 4.8 · 1M')
+  assert.equal(modelLabel(STALE, 'claude', 'claude-sonnet-5', true), 'Sonnet 5 · 1M')
   assert.equal(modelLabel(STALE, 'claude', 'claude-fable-5-2', true), 'Fable 5.2 · 1M')
   // No date suffixes on the picker ids.
   for (const m of CLAUDE_MODELS) assert.doesNotMatch(m.id, /\d{8}/, m.id)
