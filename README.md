@@ -172,12 +172,14 @@ If the CLI isn't a sibling folder, point the app at it:
 
 ```bash
 npm run typecheck    # tsc strict, both tsconfigs (node + web)
-npm run test         # node --test test/*.test.mts
+npm run test         # app unit tests, then the npm launcher suite
 ```
 
 Tests live in [`test/`](test) (cookie jar, fetch-error humanizing, office
-sanitization, session confinement, URL extraction). The launcher has its own suite:
-`cd npm && npm test`.
+sanitization, session confinement, URL extraction). `npm test` also runs the
+launcher suite in [`npm/test`](npm/test) via `npm run test:launcher`. That suite
+stays offline: it talks only to a local server and the files in this repo, and
+it does not install a published package. `cd npm && npm test` still runs it alone.
 
 ---
 

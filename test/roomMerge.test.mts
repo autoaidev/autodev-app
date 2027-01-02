@@ -72,16 +72,16 @@ test('roomEntries: only the room’s characters, ref = slug, consecutive repeats
 
 test('canonicalAgentRef: slug and id of one character resolve to ONE key (its id)', () => {
   const agents = [
-    { id: '0b1c-uuid', slug: 'backend-architect-6cb42', officeSlug: 'aioffice-email' },
-    { id: 'other-id', slug: 'lead', officeSlug: 'aioffice-email' },
+    { id: '0b1c-uuid', slug: 'backend-architect-6cb42', officeSlug: 'demo-office' },
+    { id: 'other-id', slug: 'lead', officeSlug: 'demo-office' },
     { id: 'foreign-lead', slug: 'lead', officeSlug: 'another-office' }
   ]
   const none = new Map<string, string>()
-  assert.equal(canonicalAgentRef(agents, none, 'aioffice-email', 'backend-architect-6cb42'), '0b1c-uuid')
-  assert.equal(canonicalAgentRef(agents, none, 'aioffice-email', '0b1c-uuid'), '0b1c-uuid')
-  assert.equal(canonicalAgentRef(agents, none, 'AIOFFICE-EMAIL', '0B1C-UUID'), '0b1c-uuid', 'case-insensitive')
+  assert.equal(canonicalAgentRef(agents, none, 'demo-office', 'backend-architect-6cb42'), '0b1c-uuid')
+  assert.equal(canonicalAgentRef(agents, none, 'demo-office', '0b1c-uuid'), '0b1c-uuid')
+  assert.equal(canonicalAgentRef(agents, none, 'DEMO-OFFICE', '0B1C-UUID'), '0b1c-uuid', 'case-insensitive')
   assert.equal(canonicalAgentRef(agents, none, 'another-office', 'lead'), 'foreign-lead', 'a shared slug resolves within ITS office')
-  assert.equal(canonicalAgentRef(agents, none, 'aioffice-email', ''), '')
+  assert.equal(canonicalAgentRef(agents, none, 'demo-office', ''), '')
 })
 
 test('canonicalAgentRef: falls back to a server-taught alias, else the ref itself', () => {

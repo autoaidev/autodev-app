@@ -23,6 +23,12 @@ const PKG = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'u
 const SRC = fs.readFileSync(BIN, 'utf8');
 const PINNED = /const SHA256 = '([a-f0-9]{64})'/.exec(SRC)?.[1];
 
+// The tests that start the launcher need the platform it supports. Anywhere
+// else it refuses before downloading (checked below), so the root `npm test`
+// on macOS or Windows skips them instead of failing.
+const ONLY_LINUX_X64 = (process.platform !== 'linux' || process.arch !== 'x64')
+  && `the launcher runs only on linux-x64, not ${process.platform}-${process.arch}`;
+
 // Every temp dir this file creates, removed in after() and again on exit.
 const made = [];
 function scratch(prefix) {
@@ -126,7 +132,7 @@ test('the pinned sha256 matches the published artifact', (t) => {
   assert.strictEqual(PINNED, want.get(asset), `pinned SHA256 must equal the published ${asset}`);
 });
 
-test('a file that fails the checksum is refused, not executed', async () => {
+test('a file that fails the checksum is refused, not executed', { skip: ONLY_LINUX_X64 }, async () => {
   // Serve something that is NOT the app. The launcher must notice and abort.
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-length': '9' });
@@ -156,7 +162,7 @@ test('a file that fails the checksum is refused, not executed', async () => {
   }
 });
 
-test('an unreachable host explains itself instead of saying "fetch failed"', async () => {
+test('an unreachable host explains itself instead of saying "fetch failed"', { skip: ONLY_LINUX_X64 }, async () => {
   const cache = scratch('autodev-launcher-');
   try {
     const port = await closedPort();
@@ -194,7 +200,7 @@ test('sha256File matches the known sha256 of abc', () => {
   assert.strictEqual(sha256File(file), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });
 
-test('a cached AppImage with the wrong sha256 is not executed', async () => {
+test('a cached AppImage with the wrong sha256 is not executed', { skip: ONLY_LINUX_X64 }, async () => {
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-length': '4' });
     res.end('nope');

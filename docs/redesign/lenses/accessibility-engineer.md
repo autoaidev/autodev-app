@@ -96,7 +96,7 @@ Robust
 4. Common Fixes
 Skip Navigation Link
 <!-- Must be the first focusable element on the page -->
-<a href="https://agents.tools.ooyes.net/agents/accessibility-engineer/#main-content" class="skip-link">Skip to main content</a>
+<a href="#main-content" class="skip-link">Skip to main content</a>
 
 <style>
 .skip-link {

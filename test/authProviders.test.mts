@@ -38,7 +38,7 @@ test('a providers payload is the three booleans, and a bad shape is null', async
     init = i
     return jsonResponse(OK)
   }) as typeof fetch
-  const got = await fetchAuthProviders('https://app.pixeloffice.org/office/x', { fetchImpl, cache })
+  const got = await fetchAuthProviders('https://app.pixeloffice.org/some/page', { fetchImpl, cache })
   assert.deepEqual(got, { google: true, github: false, signup: true })
   assert.equal(requested, 'https://app.pixeloffice.org/api/auth/providers')
   assert.equal(init?.credentials, 'omit')

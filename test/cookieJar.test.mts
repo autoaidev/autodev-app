@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Jar, splitSetCookie } from '../src/main/cookieJar.ts'
 
-// Real Laravel Set-Cookie lines observed from https://autodev.code.aioffice.works/api/csrf-token
+// Real Laravel Set-Cookie lines observed from https://example.com/api/csrf-token
 const XSRF_LINE =
   'XSRF-TOKEN=eyJpdiI6ImFiYyI%3D; expires=Mon, 13 Jul 2026 20:22:49 GMT; Max-Age=7200; path=/; secure; samesite=lax'
 const SESSION_LINE =

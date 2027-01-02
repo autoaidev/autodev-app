@@ -289,7 +289,7 @@ Node:  $(node -v 2>/dev/null || echo 'n/a')   npm: $(npm -v 2>/dev/null || echo 
 
 Run the unit tests (pure Node test runner — no display needed):
 
-    npm test        # node --test "test/*.test.mts"
+    npm test        # app unit tests, then the offline npm launcher suite
 
 Type-check:
 
