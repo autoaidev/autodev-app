@@ -40,25 +40,64 @@ const KEEP_RELEASES = 2;
 const DEV_DOWNLOAD_DIR = process.env.AUTODEV_DOWNLOAD_DIR
   || path.resolve(ROOT, '..', 'pixel-office', 'public', 'download');
 
-// Directory that serves the public download URL. Local rsync, no SSH.
-// Required: there is no default machine path.
-const PROD_DOWNLOAD_DIR = process.env.AUTODEV_PROD_DOWNLOAD_DIR || '';
+// repo-root-sibling CREDENTIALS.md (autodev-app's sibling in the GitHub dir).
+const CREDENTIALS_FILE = process.env.AUTODEV_CREDENTIALS
+  || path.resolve(ROOT, '..', 'CREDENTIALS.md');
 
-// Public release mirror (SSH). Port defaults to 22; set AUTODEV_MIRROR_PORT
-// when the mirror listens elsewhere.
-const HOST = process.env.AUTODEV_MIRROR_HOST || 'autoaidev.com';
-const PORT = process.env.AUTODEV_MIRROR_PORT || '22';
-const USER = process.env.AUTODEV_MIRROR_USER || 'autoaidev';
-// Remote releases directory on the mirror. Required: no default machine path.
-const REMOTE_RELEASES = process.env.AUTODEV_MIRROR_RELEASES || '';
+/** Lines of the "release mirror" block in CREDENTIALS.md; [] when unreadable. */
+function mirrorBlock() {
+  let text;
+  try {
+    text = fs.readFileSync(CREDENTIALS_FILE, 'utf8');
+  } catch {
+    return [];
+  }
+  const out = [];
+  let inBlock = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/release mirror/i.test(line)) { inBlock = true; continue; }
+    if (!inBlock) continue;
+    // Stop at the next block header so we never bleed into another section.
+    if (/^\S.*:\s*$/.test(line) && !/SSH /.test(line)) break;
+    out.push(line);
+  }
+  return out;
+}
+
+/** `<label>: value` from the release mirror block, or '' (never printed for secrets). */
+function mirrorField(label) {
+  const re = new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*(.+?)\\s*$`, 'i');
+  for (const line of mirrorBlock()) {
+    const m = re.exec(line);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+/** Settings distribute() cannot run without. Empty list = ready. */
+export function missingReleaseSettings() {
+  const missing = [];
+  if (!PROD_DOWNLOAD_DIR) missing.push('AUTODEV_PROD_DOWNLOAD_DIR (or "PROD download dir:" in the release mirror block)');
+  if (!REMOTE_RELEASES) missing.push('AUTODEV_MIRROR_RELEASES (or "Releases dir:" in the release mirror block)');
+  return missing;
+}
+
+// Release settings that depend on the machine: env first, then the private
+// "release mirror" block of the CREDENTIALS.md sibling (never in this repo),
+// then a generic default. Block lines: `SSH host:`, `SSH port:`, `SSH user:`,
+// `Releases dir:` (mirror) and `PROD download dir:` (local rsync target).
+// The two directories have no default: distribute stops before copying
+// anything when either is missing.
+const PROD_DOWNLOAD_DIR = process.env.AUTODEV_PROD_DOWNLOAD_DIR || mirrorField('PROD download dir') || '';
+const HOST = process.env.AUTODEV_MIRROR_HOST || mirrorField('SSH host') || 'autoaidev.com';
+const PORT = process.env.AUTODEV_MIRROR_PORT || mirrorField('SSH port') || '22';
+const USER = process.env.AUTODEV_MIRROR_USER || mirrorField('SSH user') || 'autoaidev';
+const REMOTE_RELEASES = process.env.AUTODEV_MIRROR_RELEASES || mirrorField('Releases dir') || '';
 // Remote helper that repoints the stable AutoAIDev-desktop-latest.* aliases to
 // the newest versioned files (lives on the release server; repo:
 // autoaidev.com/scripts/refresh-latest-aliases.sh).
 const REMOTE_ALIAS_REFRESH = process.env.AUTODEV_MIRROR_ALIAS_REFRESH || '~/refresh-latest-aliases.sh';
 
-// repo-root-sibling CREDENTIALS.md (autodev-app's sibling in the GitHub dir).
-const CREDENTIALS_FILE = process.env.AUTODEV_CREDENTIALS
-  || path.resolve(ROOT, '..', 'CREDENTIALS.md');
 
 // Public URLs to verify after distribution.
 const PROD_URL = process.env.AUTODEV_PROD_URL || 'https://app.pixeloffice.org/download';
@@ -266,12 +305,8 @@ function verify() {
 export function distribute() {
   say(`distribute v${VERSION}`);
 
-  if (!PROD_DOWNLOAD_DIR) {
-    die('set AUTODEV_PROD_DOWNLOAD_DIR to the directory that serves the public download URL');
-  }
-  if (!REMOTE_RELEASES) {
-    die('set AUTODEV_MIRROR_RELEASES to the mirror releases directory');
-  }
+  const missing = missingReleaseSettings();
+  if (missing.length) die(`missing release settings: ${missing.join('; ')}`);
   if (!commandExists('sshpass')) {
     die(`'sshpass' not found — install it (apt-get install sshpass); needed for the mirror.`);
   }

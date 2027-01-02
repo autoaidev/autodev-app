@@ -92,6 +92,14 @@ if (macArtifacts && runDistribute) {
   die('--mac-artifacts only stages mac files; it cannot --distribute (that path needs the Linux AppImage)');
 }
 
+// --distribute needs two machine-specific directories. Check them before the
+// build, not after it (scripts/distribute.mjs reads env, then CREDENTIALS.md).
+if (runDistribute) {
+  const { missingReleaseSettings } = await import('./distribute.mjs');
+  const missing = missingReleaseSettings();
+  if (missing.length) die(`--distribute is missing release settings: ${missing.join('; ')}`);
+}
+
 function sha256(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
