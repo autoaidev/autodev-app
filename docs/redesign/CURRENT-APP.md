@@ -4,7 +4,7 @@ Purpose: so the redesign (mockup-v2.html, screens 2a–2h) wires to **real** dat
 instead of mocks. Every screen below already has a data source in the running app —
 this document names the exact `window.api` method, the state shape, and the gotchas.
 
-Repo: `/home/autodev/Documents/GitHub/autodev-app` (electron-vite, React/TSX).
+Repo: this repository (electron-vite, React/TSX).
 Key files:
 - `src/preload/index.ts` — the `window.api` contextBridge surface (the ONLY renderer↔main channel).
 - `src/main/agentManager.ts` — `AgentState` shape + the `changed`/`log`/`agentUpdated` events.

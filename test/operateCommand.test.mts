@@ -183,7 +183,7 @@ function argsToCommandLine(file: string, args: string[]): string {
 }
 
 test('card Connect launches Node with argv; the quoted shell line is only the tooltip', () => {
-  const dir = 'C:\\Users\\Ada Lovelace\\offices\\social-post-app-laravel\\lead-9dc36'
+  const dir = 'C:\\Users\\Ada Lovelace\\offices\\my-web-app\\lead-4f2a1'
   const nodeCmd = 'C:\\Program Files\\nodejs\\node.exe'
   const cliJs = 'C:\\Program Files\\AutoDev\\resources\\autodev-cli\\bin\\autodev.js'
   const built = buildLoopOperateLaunch({
@@ -212,7 +212,7 @@ test('card Connect launches Node with argv; the quoted shell line is only the to
   // The new path: each path is its own argument. Spaces are quoted by node-pty;
   // no quote character was already inside an argument, so nothing becomes \".
   const direct = argsToCommandLine(built.launch.file, built.launch.args)
-  assert.match(direct, /"C:\\Users\\Ada Lovelace\\offices\\social-post-app-laravel\\lead-9dc36"/)
+  assert.match(direct, /"C:\\Users\\Ada Lovelace\\offices\\my-web-app\\lead-4f2a1"/)
   assert.equal(direct.includes('\\"'), false, direct)
   assert.match(direct, /"C:\\Program Files\\nodejs\\node.exe"/)
   assert.match(direct, /-p grok-acp/)
@@ -226,7 +226,7 @@ test('card Connect launches Node with argv; the quoted shell line is only the to
 })
 
 test('a system Node on Linux is a direct argv launch and drops ELECTRON_RUN_AS_NODE', () => {
-  const dir = '/home/u/offices/social-post-app-laravel/lead-9dc36'
+  const dir = '/home/u/offices/my-web-app/lead-4f2a1'
   const built = buildLoopOperateLaunch({
     nodeCmd: '/usr/bin/node', cliJs: '/opt/app/autodev.js', dir, provider: 'grok-acp',
     extraEnv: { AUTODEV_ATTACHED: '1' }

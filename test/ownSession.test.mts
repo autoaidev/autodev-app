@@ -197,7 +197,7 @@ test('Connect opens one terminal, however often it is clicked, in place of the r
 })
 
 test('a grok-acp Connect keeps the direct Node launch and the reason the session ended', async () => {
-  const dir = 'C:\\Users\\Ada Lovelace\\offices\\social-post-app-laravel\\lead-9dc36'
+  const dir = 'C:\\Users\\Ada Lovelace\\offices\\my-web-app\\lead-4f2a1'
   const launch = {
     file: 'C:\\Program Files\\nodejs\\node.exe',
     args: ['C:\\app\\autodev.js', 'start', dir, '-p', 'grok-acp'],
@@ -207,17 +207,17 @@ test('a grok-acp Connect keeps the direct Node launch and the reason the session
   const { reg } = await registry({
     officeOperate: async () => ({ ok: true, cwd: dir, command: 'set "ELECTRON_RUN_AS_NODE=1" && node', launch })
   })
-  const agent = { id: 'lead-9dc36', slug: 'lead', name: 'Lead', office: 'Social', officeSlug: 'social-post-app-laravel', provider: 'grok-acp', online: false }
-  const opened = await reg.operate('social-post-app-laravel', agent)
+  const agent = { id: 'lead-4f2a1', slug: 'lead', name: 'Lead', office: 'Social', officeSlug: 'my-web-app', provider: 'grok-acp', online: false }
+  const opened = await reg.operate('my-web-app', agent)
   assert.equal(opened.ok, true)
-  const term = reg.getTerms().find((t: { agentId: string }) => t.agentId === 'lead-9dc36')
+  const term = reg.getTerms().find((t: { agentId: string }) => t.agentId === 'lead-4f2a1')
   assert.deepEqual(term.launch, launch)
   const end = { exitCode: 1, summary: 'grok needs sign-in', detail: 'session ended — grok needs sign-in (exit 1)\nNot signed in', needsGrokSignIn: true }
   reg.markEnded(opened.id, end)
   assert.equal(reg.getSnapshot().exitById[opened.id].summary, 'grok needs sign-in')
   reg.markEnded(opened.id)
   assert.equal(reg.getSnapshot().exitById[opened.id].needsGrokSignIn, true, 'a later bare mark keeps the reason')
-  const again = await reg.operate('social-post-app-laravel', agent)
+  const again = await reg.operate('my-web-app', agent)
   assert.notEqual(again.id, opened.id)
   assert.equal(reg.getSnapshot().exitById[opened.id], undefined, 'reopening drops the old reason')
   assert.equal(reg.getSnapshot().endedIds.has(again.id), false)

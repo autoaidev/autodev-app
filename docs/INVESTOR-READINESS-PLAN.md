@@ -159,7 +159,7 @@ _Merges: security, devops, and Filament-admin UX lenses. The "zero security head
 
 ---
 
-### 2.4 Famous Fighters demo game (ff.epicmovies.net)
+### 2.4 Famous Fighters demo game
 
 _UX/visual + product-narrative lenses._
 
@@ -177,7 +177,7 @@ _UX/visual + product-narrative lenses._
 
 #### Presentation / narrative (game as demo proof)
 - [ ] [MAJOR] The payoff — actual combat — looks janky (tiny overlapping sprites, odd opponent card-frame, floating "74") next to the gorgeous character-select; investors equate output quality with agent capability. → Rehearse the click path to lead with the strongest slice (select → clean combo → super-meter cash-in) and cut before messy exchanges; file a real combat polish pass (sprite scale, hit-spark/damage-number layering). (S)
-- [ ] [MINOR] Off-brand hosting — the shipped game footer reads "ff.epicmovies.net". → Deploy to a clean on-brand URL (a pixeloffice.org subdomain) and update the footer before the demo. (S)
+- [ ] [MINOR] Off-brand hosting — the shipped game footer shows a personal host name. → Deploy to a clean on-brand URL (a pixeloffice.org subdomain) and update the footer before the demo. (S)
 
 ---
 
@@ -202,13 +202,13 @@ _Merges: customer-persona and tech-writer lenses._
 #### Copy / narrative / docs (investor questions)
 - [ ] [MAJOR] No business model anywhere — "free & private" is the only pricing signal next to a hosted SaaS + managed deployer; reads as an open-source hobby project. → Add a "Hosted vs self-host" band / Pricing tab: self-host = free & private, hosted = paid convenience tier for teams/fleet ("Free to self-host · Team plans for hosted fleets — talk to us"). (M)
 - [ ] [MAJOR] No contact / team / "book a demo" path — every CTA is self-serve "Open the app"; the fundraising visitor hits a dead end and there's no credibility anchor. → Footer contact + one "Talk to the team / Book a demo" CTA + a one-line "Built by the AutoDev team" with a link. (S)
-- [ ] [MAJOR] The strongest proof point — Famous Fighters, a real playable game shipped by the office (12 agents, 100 tasks, 22k events) — is buried on the Tutorial tab, never on the home page. → Add a "Proof: shipped by a Pixel Office" home-page band linking ff.epicmovies.net with the 12/100/22k stat trio. (M)
-- [ ] [MAJOR] Stale/internal files served from the public web root (a grok bug-report .md, "Pixel Office Frutiger Aero Redesign.zip", `index.html.bak-*`, `index_old.html`, `_dc-source`) — a confidentiality + hygiene red flag in DD. → Delete/move them out of public_html to a non-served backup; add a deploy step that publishes only canonical assets. (S)
+- [ ] [MAJOR] The strongest proof point — Famous Fighters, a real playable game shipped by the office (12 agents, 100 tasks, 22k events) — is buried on the Tutorial tab, never on the home page. → Add a "Proof: shipped by a Pixel Office" home-page band linking the live game with the 12/100/22k stat trio. (M)
+- [ ] [MAJOR] Stale files are served from the public site (a bug-report note, an old design archive, previous copies of the index). → Remove them from the published site and publish only canonical assets. (S)
 - [ ] [MAJOR] Headline agent/skin counts drift across pages (home "10 coworkers"/"7 skins", Tour "7 agents"/"9 of 10 online", Tutorial "12 agents"). → Pick canonical numbers everywhere: "up to 10 agents per office" as capability, 12 as a specific case study; reconcile the two adjacent "7"s. (S)
 - [ ] [MAJOR] Hero leads with the toy framing (pixel coworkers, XP, skins) instead of the category; the clear "what is this" lives only in the meta description. → Add a plain category line under the H1: "The observability and control layer for teams of autonomous AI agents — see, steer, and deploy them in the open." (S)
 - [ ] [MINOR] "MCP" and "A2A" used constantly but never expanded once (the string "Model Context Protocol" appears nowhere). → Expand "Model Context Protocol (MCP)" on first use + a half-sentence gloss for A2A ("agent-to-agent messaging"). (S)
 - [ ] [MINOR] Feature copy padded with aphorisms that assert rather than inform ("no yak-shaving", "Autonomy without a steering wheel is just risk"). → Cut the lead aphorism from each card; lead with the concrete capability + a verifiable specific (what, over what protocol, how fast); keep at most one voice line per page. (M)
-- [ ] [MINOR] Open-source credibility undercut by split ownership (flagship repo under personal `github.com/peter-mw` next to `github.com/autoaidev/*`) and a "Star on GitHub" with no star count. → Consolidate public repos under the org (or explain the split), verify all four resolve to populated repos, show a real star count or drop the implied-popularity CTA. (M)
+- [ ] [MINOR] Open-source credibility undercut by split ownership (a flagship repo under a personal account next to `github.com/autoaidev/*`) and a "Star on GitHub" with no star count. → Consolidate public repos under the org (or explain the split), verify all four resolve to populated repos, show a real star count or drop the implied-popularity CTA. (M)
 
 ---
 
@@ -231,7 +231,7 @@ The demo's job is to deliver the one emotion the product exists for — **"they'
 **Pre-flight (before anyone is in the room)**
 - Run `autodev office <demo-slug> --preflight`; confirm all provider tokens fresh, all characters bound, all CLIs authed. Refresh grok/Claude tokens now (they lapse).
 - Confirm the flagship demo office shows **green "N working now"**, agents seated and moving, tasks flowing — not "0 active".
-- Confirm all 4 GitHub repo links + the marketing hero CTA + ff.epicmovies.net resolve.
+- Confirm all 4 GitHub repo links + the marketing hero CTA + the live game URL resolve.
 - Pre-authenticate the Electron demo account so Office and Make-app land on live content, not a login/expired-session wall.
 - Open only branded tabs (favicons present); close anything with a raw framework error.
 

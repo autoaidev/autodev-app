@@ -98,7 +98,7 @@ Everything that mutates agent state shells out to the `autodev` CLI
 
 ## Architecture
 
-Standard Electron three-layer split (electron-vite + React):
+Standard Electron three-layer split (electron-vite + React). Why live terminals stay mounted, and where the layout notes live, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 - **[`src/main`](src/main)** — the privileged process.
   - [`agentManager.ts`](src/main/agentManager.ts): persisted registry of agent
