@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.189 — 2027-01-02
+
+### Changed
+
+- The npm launcher (`npx autodev-app`) downloads the desktop app from the same public location the app's update feeds use. `AUTODEV_APP_DOWNLOAD_BASE` still overrides it.
+- `npm test` also runs the npm launcher's own tests.
+- Internal operations notes were removed from the public docs, and the release distribute script reads its machine-specific directories and SSH port from the environment or the private credentials file and checks them before building.
+
+Still bundles AutoDev CLI 1.10.33.
+
 ## 0.3.188 — 2027-01-01
 
 ### Changed

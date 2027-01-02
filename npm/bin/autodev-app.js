@@ -30,7 +30,7 @@ const ASSET = `AutoDev-${APP_VERSION}-x86_64.AppImage`;
 
 // sha256 of ASSET, pinned at publish time. The download is verified against this
 // before anything is executed — a truncated or tampered file must never run.
-const SHA256 = '240191a41f7a250e16d9761ea05780c00930a64cb6f2578d8d8085221eed76ab';
+const SHA256 = '37d8550fdbd9d11be731240d020060b8b82735f3257db6386016dc6e12fed9c8';
 
 // Public download host: the same generic update feed the desktop app publishes
 // to (electron-builder `publish.url`). A self-hosted copy overrides it with
