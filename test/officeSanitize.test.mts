@@ -58,7 +58,7 @@ test('safeSeg never yields a path separator', () => {
 test('isSecureBaseUrl requires https except for loopback hosts', () => {
   // https anywhere is fine
   assert.ok(isSecureBaseUrl('https://office.example.com'))
-  assert.ok(isSecureBaseUrl('https://autodev.code.aioffice.works'))
+  assert.ok(isSecureBaseUrl('https://example.com'))
   // plain http off-loopback is rejected (cleartext password/token/key)
   assert.ok(!isSecureBaseUrl('http://office.example.com'))
   assert.ok(!isSecureBaseUrl('http://192.168.1.10'))

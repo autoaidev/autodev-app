@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { extractFlagUrl, extractSetupUrl } from '../src/renderer/src/urlExtract.ts'
 
-const SETUP = 'https://autodev.code.aioffice.works/api/cli/setup/80080e1234abcd'
+const SETUP = 'https://example.com/api/cli/setup/80080e1234abcd'
 const WS = 'wss://host/ws?token=abc123&endpoint=xyz'
 
 test('extractSetupUrl pulls the URL out of a full copied command', () => {
