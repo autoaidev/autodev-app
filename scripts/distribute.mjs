@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { pruneDownloads } from './prune-downloads.mjs';
 import { REQUIRED_ALIASES, devDownloadUrl, isServedDownload, refreshAliases } from './download-aliases.mjs';
 import { FEED_FILES, feedsLast } from './feed-files.mjs';
+import { planFeedRelease, verifyFeedRelease } from './release-versions.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -155,20 +156,28 @@ function commandExists(cmd) {
   } catch { return false; }
 }
 
-// Current-version files to distribute: every AutoDev-<ver>-* artifact present in
-// the DEV dir (AppImage/deb/exe + blockmaps, and any mac zip if one was staged)
-// plus whichever of the three yml feeds exist.
+// Files to distribute. Linux and Windows names come from their own feeds (or from
+// AutoDev-<package version>- when a feed has not been written yet). Mac dmg/zip
+// names come from latest-mac.yml — never from the Linux version prefix. Feeds
+// whose versions disagree throw before any file list is uploaded.
 function filesToDistribute() {
-  if (!fs.existsSync(DEV_DOWNLOAD_DIR)) die(`DEV download dir not found: ${DEV_DOWNLOAD_DIR} — run scripts/publish.mjs first`);
-  const all = fs.readdirSync(DEV_DOWNLOAD_DIR);
-  const verPrefix = `AutoDev-${VERSION}-`;
-  const artifacts = all.filter((f) => f.startsWith(verPrefix));
-  if (!artifacts.includes(APPIMAGE)) {
+  let plan;
+  try {
+    plan = planFeedRelease({ fs, dir: DEV_DOWNLOAD_DIR, packageVersion: VERSION, root: ROOT });
+  } catch (err) {
+    die(err.message);
+  }
+  const names = new Set();
+  for (const release of plan.releases) {
+    for (const name of release.fileNames) names.add(name);
+  }
+  if (!names.has(APPIMAGE)) {
     die(`DEV dir ${DEV_DOWNLOAD_DIR} has no ${APPIMAGE} — current version is ${VERSION}; stage it first (scripts/publish.mjs)`);
   }
-  const feeds = YML_FEEDS.filter((f) => all.includes(f));
+  const feeds = YML_FEEDS.filter((f) => fs.existsSync(path.join(DEV_DOWNLOAD_DIR, f)));
   if (feeds.length === 0) die(`DEV dir ${DEV_DOWNLOAD_DIR} has none of ${YML_FEEDS.join(', ')} — nothing to distribute`);
-  return [...artifacts, ...feeds].map((f) => path.join(DEV_DOWNLOAD_DIR, f));
+  for (const feed of feeds) names.add(feed);
+  return [...names].map((f) => path.join(DEV_DOWNLOAD_DIR, f));
 }
 
 // ── 1. PROD /download (local rsync, no SSH) ───────────────────────────────────
@@ -307,6 +316,18 @@ export function distribute() {
 
   const missing = missingReleaseSettings();
   if (missing.length) die(`missing release settings: ${missing.join('; ')}`);
+  // package.json, the feeds' artifact versions, and the git tag — before rsync.
+  try {
+    verifyFeedRelease({
+      fs,
+      child_process: { execFileSync },
+      root: ROOT,
+      dir: DEV_DOWNLOAD_DIR,
+      packageVersion: VERSION,
+    });
+  } catch (err) {
+    die(err.message);
+  }
   if (!commandExists('sshpass')) {
     die(`'sshpass' not found — install it (apt-get install sshpass); needed for the mirror.`);
   }

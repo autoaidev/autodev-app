@@ -40,6 +40,13 @@ import { fileURLToPath } from 'node:url';
 import { pruneDownloads } from './prune-downloads.mjs';
 import { refreshAliases } from './download-aliases.mjs';
 import { copyAtomic, isFeedFile } from './feed-files.mjs';
+import {
+  artifactVersion,
+  assertPlatformsAgree,
+  feedFileNames,
+  platformRelease,
+  verifyBeforeUpload,
+} from './release-versions.mjs';
 
 // How many past release versions to retain in a /download dir. Older versioned
 // AutoDev-* binaries are pruned after staging so the dir can't balloon (it hit
@@ -115,14 +122,12 @@ function findDist(suffix) {
   return path.join(distDir, hits[0]);
 }
 
-// File names a latest*.yml feed tells clients to download (`url:` / `path:`).
-function feedFileNames(text) {
-  const names = [];
-  for (const line of text.split('\n')) {
-    const m = /^\s*(?:-\s*)?(?:url|path):\s*['"]?([^'"\s#]+)['"]?\s*$/.exec(line);
-    if (m && !/^[a-z][a-z0-9+.-]*:\/\//i.test(m[1])) names.push(m[1]);
-  }
-  return names;
+// A built artifact that already carries AutoDev-<version>- keeps THAT name.
+// Only a legacy file with no version in its name (stub.AppImage, an old
+// electron-builder spelling) is staged under the package.json canonical name.
+// Mac dmg/zip names never take this fallback — they come from the mac build.
+function publishedName(srcBase, canonName) {
+  return artifactVersion(srcBase) ? srcBase : canonName;
 }
 
 // ── 1. Build ────────────────────────────────────────────────────────────────
@@ -146,22 +151,74 @@ if (macArtifacts) {
   }
 }
 
-// ── 2. Stage artifacts under the download dir (built name == served name) ─────
+// ── 2. Versions, then stage (built name == served name) ───────────────────────
+// Each platform's file names come from that platform's own artifacts and feed.
+// Linux's version is not copied onto mac dmg/zip names or into latest-mac.yml.
+// Platforms staged together must be one version. The git tag is checked before
+// any upload (--distribute), not against itself and not after the upload.
+if (!fs.existsSync(distDir)) die('no dist/ — run a build first (omit --skip-build)');
+const distEntries = fs.readdirSync(distDir);
+const readDistFeed = (name) => (
+  distEntries.includes(name) ? fs.readFileSync(path.join(distDir, name), 'utf8') : ''
+);
+let macRelease = { platform: 'mac', version: null, fileNames: [] };
+let linuxRelease = { platform: 'linux', version: null, fileNames: [] };
+let winRelease = { platform: 'win', version: null, fileNames: [] };
+try {
+  // --mac-artifacts publishes only the mac build. A dist/ that also holds a
+  // Linux or Windows feed must not be read as a second platform, and must not
+  // lend its version to the mac file names.
+  macRelease = platformRelease({ platform: 'mac', dirEntries: distEntries, feedText: readDistFeed('latest-mac.yml') });
+  if (!macArtifacts) {
+    linuxRelease = platformRelease({ platform: 'linux', dirEntries: distEntries, feedText: readDistFeed('latest-linux.yml') });
+    winRelease = platformRelease({ platform: 'win', dirEntries: distEntries, feedText: readDistFeed('latest.yml') });
+  }
+} catch (err) {
+  die(err.message);
+}
+if (!macArtifacts) {
+  const publishing = [{ platform: 'linux', version: linuxRelease.version || VERSION }];
+  if (winRelease.version) publishing.push({ platform: 'win', version: winRelease.version });
+  if (macRelease.version) publishing.push({ platform: 'mac', version: macRelease.version });
+  try {
+    assertPlatformsAgree(publishing);
+  } catch (err) {
+    die(err.message);
+  }
+}
+if (runDistribute) {
+  try {
+    verifyBeforeUpload({
+      fs,
+      child_process: { execFileSync },
+      root: ROOT,
+      dir: distDir,
+      packageVersion: VERSION,
+    });
+  } catch (err) {
+    die(err.message);
+  }
+}
+
 // Every copy is temp + rename (a client mid-download never reads a half-written
 // file), and the latest*.yml feeds go LAST, after every file they point at.
 fs.mkdirSync(downloadDir, { recursive: true });
 
 let appimageSha = null;
 let debSha = null;
+let appimageName = null;
+let debName = null;
 if (!macArtifacts) {
   const appimageSrc = findDist('.AppImage');
   const debSrc = findDist('.deb');
-  const appimageDst = path.join(downloadDir, CANON.appimage);
-  const debDst = path.join(downloadDir, CANON.deb);
+  appimageName = publishedName(path.basename(appimageSrc), CANON.appimage);
+  debName = publishedName(path.basename(debSrc), CANON.deb);
+  const appimageDst = path.join(downloadDir, appimageName);
+  const debDst = path.join(downloadDir, debName);
   copyAtomic(appimageSrc, appimageDst);
   copyAtomic(debSrc, debDst);
-  say(`• staged ${path.basename(appimageSrc)} → ${CANON.appimage}`);
-  say(`• staged ${path.basename(debSrc)} → ${CANON.deb}`);
+  say(`• staged ${path.basename(appimageSrc)} → ${appimageName}`);
+  say(`• staged ${path.basename(debSrc)} → ${debName}`);
   appimageSha = sha256(appimageDst);
   debSha = sha256(debDst);
 }
@@ -177,8 +234,10 @@ function copyIfExists(fileName, label) {
   say(`• staged ${fileName}`);
   return dst;
 }
-const winSetupDst = macArtifacts ? null : copyIfExists(CANON.winSetup, 'Windows setup.exe');
-const winPortableDst = macArtifacts ? null : copyIfExists(CANON.winPortable, 'Windows portable.exe');
+const winSetupName = winRelease.fileNames.find((name) => name.endsWith('-setup.exe')) || CANON.winSetup;
+const winPortableName = winRelease.fileNames.find((name) => name.endsWith('-portable.exe')) || CANON.winPortable;
+const winSetupDst = macArtifacts ? null : copyIfExists(winSetupName, 'Windows setup.exe');
+const winPortableDst = macArtifacts ? null : copyIfExists(winPortableName, 'Windows portable.exe');
 
 // Copy every blockmap (so electron-updater can resolve deltas), then the update
 // feeds. These sit NEXT TO the artifacts they reference; their `path:`/`url:` are
@@ -187,8 +246,7 @@ const winPortableDst = macArtifacts ? null : copyIfExists(CANON.winPortable, 'Wi
 // is complete without a manual copy step (they used to be hand-staged each release).
 // The feeds are copied in a second pass: a yml must never point at a file that is
 // not there yet.
-if (!fs.existsSync(dist)) die(`no dist/ — run a build first (omit --skip-build)`);
-const distFiles = fs.readdirSync(dist);
+const distFiles = distEntries;
 const stagedMac = [];
 if (macArtifacts) {
   const zips = distFiles.filter((fileName) => fileName.endsWith('-mac.zip'));
@@ -199,8 +257,10 @@ if (macArtifacts) {
   if (missing.length) die(`latest-mac.yml points at files that are not in dist/: ${missing.join(', ')}`);
 }
 for (const f of distFiles) {
-  const macBin = f.endsWith('-mac.zip') || f.endsWith('-mac.dmg');
-  const macBlock = f.endsWith('.blockmap') && f.includes('-mac.');
+  // Names come from the mac build's own artifacts/feed (macRelease), never from
+  // the Linux package version. A mac file at a different version is not staged.
+  const macBin = (f.endsWith('-mac.zip') || f.endsWith('-mac.dmg')) && macRelease.fileNames.includes(f);
+  const macBlock = f.endsWith('.blockmap') && f.includes('-mac.') && macRelease.fileNames.includes(f);
   // Linux/Windows publish still ships every blockmap. --mac-artifacts ships only
   // mac binaries and the blockmaps that belong to them, so a dist/ that also
   // holds latest.yml cannot drag Linux installers into a mac-only stage.
@@ -270,10 +330,10 @@ const addSum = (fileName) => {
   sumEntries.push(`${sha256(filePath)}  ${fileName}`);
 };
 if (!macArtifacts) {
-  addSum(CANON.appimage);
-  addSum(CANON.deb);
-  if (winSetupDst) addSum(CANON.winSetup);
-  if (winPortableDst) addSum(CANON.winPortable);
+  addSum(appimageName);
+  addSum(debName);
+  if (winSetupDst) addSum(winSetupName);
+  if (winPortableDst) addSum(winPortableName);
 }
 for (const fileName of stagedMac) addSum(fileName);
 // Merge so a Linux publish does not erase mac lines from --mac-artifacts, and
@@ -322,6 +382,20 @@ if (macArtifacts) {
 
 // ── 7. Optionally push the staged build outward (--distribute) ────────────────
 if (runDistribute) {
+  // The build dir was checked before staging. Check it again in case the
+  // process is re-entered, then distribute() checks the download dir
+  // (package.json, each feed's own file names, and the git tag) before rsync.
+  try {
+    verifyBeforeUpload({
+      fs,
+      child_process: { execFileSync },
+      root: ROOT,
+      dir: distDir,
+      packageVersion: VERSION,
+    });
+  } catch (err) {
+    die(err.message);
+  }
   say(`\n• --distribute: pushing v${VERSION} to PROD + the autoaidev mirror…`);
   const { distribute } = await import('./distribute.mjs');
   distribute();
