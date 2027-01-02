@@ -88,7 +88,7 @@ test('the banner keeps the last lines, strips ANSI, and drops secrets', () => {
     'https://example.test/mcp?token=' + secret,
     'ghp_' + 'abcdefghij',
     'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghij',
-    'plain path C:\\Users\\Ada Lovelace\\offices\\lead-9dc36'
+    'plain path C:\\Users\\Ada Lovelace\\offices\\lead-4f2a1'
   ]
   const end = describeSessionEnd(2, lines.join('\n'))
   assert.equal(end.needsGrokSignIn, false)
