@@ -85,14 +85,14 @@ test('status sort: most urgent first ascending, names break ties', () => {
 })
 
 test('folder labels: home becomes ~, long paths keep their last two folders', () => {
-  assert.equal(folderLabel('/home/peter/AutoDev/atlas/ada'), '…/atlas/ada')
-  assert.equal(folderLabel('/home/peter/code/site'), '~/code/site')
+  assert.equal(folderLabel('/home/user/AutoDev/atlas/ada'), '…/atlas/ada')
+  assert.equal(folderLabel('/home/user/code/site'), '~/code/site')
   assert.equal(folderLabel('/Users/sam/site'), '~/site')
   assert.equal(folderLabel('C:\\Users\\Sam\\AutoDev\\x\\y'), '…\\x\\y')
   assert.equal(folderLabel('C:\\Users\\Sam\\x'), '~\\x')
   assert.equal(folderLabel('/srv/projects/app'), '/srv/projects/app')
   assert.equal(folderLabel('/tmp/claude-1002/scratch/h/home/projects/website-redesign'), '…/projects/website-redesign')
-  assert.equal(folderLabel('/home/peterx'), '~')
+  assert.equal(folderLabel('/home/userx'), '~')
   assert.equal(folderLabel('/homework/a'), '/homework/a')
   assert.equal(folderLabel(''), '')
 })

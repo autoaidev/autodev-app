@@ -58,8 +58,8 @@ const PROVIDER_GROUPS: Array<{ vendor: string; options: Array<{ id: string; labe
 const PROVIDER_HINT = 'interactive = a terminal you can watch/log into · CLI = headless · SDK = needs an API key'
 
 // Compact workspace label for the sidebar row: the last two path segments
-// (parent/name), e.g. /home/epicmovies/public_html/homm_team/director →
-// "homm_team/director". Enough to tell which agent lives where when several
+// (parent/name), e.g. /path/to/project/team/director →
+// "team/director". Enough to tell which agent lives where when several
 // share a parent folder; the full path is the row's title tooltip.
 const shortPath = (p?: string): string => {
   if (!p) return ''

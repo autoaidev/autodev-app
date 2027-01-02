@@ -33,23 +33,24 @@ import { FEED_FILES, feedsLast } from './feed-files.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// ── Paths / hosts (top-of-file constants, env-overridable; match the
-//    autoaidev.com/scripts/deploy-site.sh conventions) ─────────────────────────
+// ── Paths / hosts (env-overridable; no machine-specific paths) ───────────────
 const KEEP_RELEASES = 2;
 
 // DEV download dir publish.mjs stages into — the source of this distribution.
 const DEV_DOWNLOAD_DIR = process.env.AUTODEV_DOWNLOAD_DIR
   || path.resolve(ROOT, '..', 'pixel-office', 'public', 'download');
 
-// PROD /download dir on this same box (no SSH — a local rsync).
-const PROD_DOWNLOAD_DIR = process.env.AUTODEV_PROD_DOWNLOAD_DIR
-  || '/home/autodev/domains/app.pixeloffice.org/pixel-office/public/download';
+// Directory that serves the public download URL. Local rsync, no SSH.
+// Required: there is no default machine path.
+const PROD_DOWNLOAD_DIR = process.env.AUTODEV_PROD_DOWNLOAD_DIR || '';
 
-// autoaidev.com release mirror (SSH).
+// Public release mirror (SSH). Port defaults to 22; set AUTODEV_MIRROR_PORT
+// when the mirror listens elsewhere.
 const HOST = process.env.AUTODEV_MIRROR_HOST || 'autoaidev.com';
-const PORT = process.env.AUTODEV_MIRROR_PORT || '22339';
+const PORT = process.env.AUTODEV_MIRROR_PORT || '22';
 const USER = process.env.AUTODEV_MIRROR_USER || 'autoaidev';
-const REMOTE_RELEASES = process.env.AUTODEV_MIRROR_RELEASES || '~/public_html/releases';
+// Remote releases directory on the mirror. Required: no default machine path.
+const REMOTE_RELEASES = process.env.AUTODEV_MIRROR_RELEASES || '';
 // Remote helper that repoints the stable AutoAIDev-desktop-latest.* aliases to
 // the newest versioned files (lives on the release server; repo:
 // autoaidev.com/scripts/refresh-latest-aliases.sh).
@@ -265,6 +266,12 @@ function verify() {
 export function distribute() {
   say(`distribute v${VERSION}`);
 
+  if (!PROD_DOWNLOAD_DIR) {
+    die('set AUTODEV_PROD_DOWNLOAD_DIR to the directory that serves the public download URL');
+  }
+  if (!REMOTE_RELEASES) {
+    die('set AUTODEV_MIRROR_RELEASES to the mirror releases directory');
+  }
   if (!commandExists('sshpass')) {
     die(`'sshpass' not found — install it (apt-get install sshpass); needed for the mirror.`);
   }
