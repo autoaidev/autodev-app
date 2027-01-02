@@ -50,8 +50,8 @@ Prefer a real system install (desktop menu entry, icon, and a properly `setuid`
 Chromium sandbox that an unpacked AppImage can't provide):
 
 ```bash
-wget https://pixeloffice.org/download/AutoDev-0.1.0-amd64.deb
-sudo apt install ./AutoDev-0.1.0-amd64.deb
+wget https://autoaidev.com/releases/AutoAIDev-desktop-latest.deb
+sudo apt install ./AutoAIDev-desktop-latest.deb
 ```
 
 Currently built for **Linux x64** only. See [`npm/README.md`](npm/README.md) for the
